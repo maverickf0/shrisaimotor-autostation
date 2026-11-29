@@ -1,0 +1,21 @@
+# Dependencies & Build Outputs
+node_modules/
+dist/
+dist-release/
+out/
+
+# NEVER commit live shop data, bills, customer info, PINs, or backups to a public repo!
+data/
+*.ssmbak
+*.db
+*.sqlite
+
+# OS, Logs & Tooling
+.agents/
+skills-lock.json
+.DS_Store
+Thumbs.db
+*.log
+npm-debug.log*
+.env
+.env.local

@@ -1,0 +1,1720 @@
+import React, { useState, useEffect, useRef } from 'react';
+import {
+  Receipt, Plus, Printer, Trash2, Search, ArrowRightLeft, Edit3,
+  FileText, X, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive
+} from 'lucide-react';
+import {
+  fetchInvoicesApi,
+  createInvoiceApi,
+  updateInvoiceApi,
+  deleteInvoiceApi,
+  convertEstimateToBillApi,
+  updateItemDetailsApi,
+  updateGlobalSettings,
+  searchArchivesApi
+} from '../api';
+import {
+  DEFAULT_TAX_SLABS,
+  normalizePricingMode,
+  resolveBrandRule,
+  formatExactCurrency
+} from '../utils/pricing';
+import ConfirmModal from './ConfirmModal';
+import CustomSelectField from './CustomSelectField';
+import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
+import { backdropCloseProps } from '../utils/modalHelper';
+
+const DEFAULT_VEHICLE_TYPES = [
+  'Tractor',
+  'Car / SUV',
+  'Truck / Commercial',
+  'Harvester',
+  'Rotavator / Implement',
+  '2-Wheeler',
+  '3-Wheeler / Auto',
+  'Inverter / Home UPS'
+];
+
+const DEFAULT_VEHICLE_MODELS = [
+  'Mahindra 575 DI',
+  'Mahindra Arjun 555 DI',
+  'Swaraj 744 FE',
+  'Swaraj 855 FE',
+  'John Deere 5310',
+  'Sonalika DI 750 III',
+  'Eicher 380',
+  'Farmtrac 60',
+  'New Holland 3630',
+  'Mahindra Bolero Pickup',
+  'Tata Ace Gold',
+  'Maruti Swift / Dzire'
+];
+
+const getTodayDmy = () => {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+};
+
+const emptyLineItem = (defaultGst = '18%') => ({
+  partCode: '',
+  description: '',
+  subDescription: '',
+  qty: 1,
+  rate: 0,
+  gst: defaultGst,
+  total: 0,
+  catalogOriginalRate: null,
+  catalogMrp: null,
+  catalogNdp: null,
+  catalogBrand: '',
+  catalogMode: 'TIP_MARKUP',
+  catalogProfitPct: 15
+});
+
+function estimateReverseNdp(targetSellingPrice, gstStr, mode, profitPct) {
+  const target = Number(targetSellingPrice) || 0;
+  const gstRate = parseFloat(String(gstStr || '0').replace('%', '')) || 0;
+  const pct = Number(profitPct) || 0;
+  const factor = 1 + pct / 100;
+  if (target <= 0 || factor <= 0) return 0;
+
+  if (mode === 'NDP_INCL_GST') {
+    return Number((target / factor).toFixed(2));
+  }
+  if (mode === 'FIXED_PROFIT') {
+    const tipNeeded = Math.max(0, target - pct);
+    return gstRate > 0 ? Number((tipNeeded / (1 + gstRate / 100)).toFixed(2)) : Number(tipNeeded.toFixed(2));
+  }
+  // TIP_MARKUP or MRP_MARKUP fallback
+  const tipNeeded = target / factor;
+  return gstRate > 0 ? Number((tipNeeded / (1 + gstRate / 100)).toFixed(2)) : Number(tipNeeded.toFixed(2));
+}
+
+export default function BillingManager({
+  allProducts = {},
+  branchDetails = {},
+  settings = {},
+  isOwner = false,
+  onCatalogUpdated,
+  onOpenBranchModal
+}) {
+  const taxSlabs = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0
+    ? settings.taxSlabs
+    : DEFAULT_TAX_SLABS;
+
+  const vehicleTypeOptions = Array.isArray(settings?.vehicleTypes) && settings.vehicleTypes.length > 0
+    ? settings.vehicleTypes
+    : DEFAULT_VEHICLE_TYPES;
+
+  const vehicleModelOptions = Array.isArray(settings?.vehicleModels) && settings.vehicleModels.length > 0
+    ? settings.vehicleModels
+    : DEFAULT_VEHICLE_MODELS;
+
+  const handleSaveCustomVehicleOption = async (settingKey, fallbackList, newValue) => {
+    const clean = String(newValue || '').trim();
+    if (!clean) return;
+    const base = Array.isArray(settings?.[settingKey]) && settings[settingKey].length > 0
+      ? settings[settingKey]
+      : fallbackList;
+    if (base.some(v => String(v || '').trim().toLowerCase() === clean.toLowerCase())) return;
+    await updateGlobalSettings({
+      ...settings,
+      [settingKey]: [...base, clean]
+    });
+    if (onCatalogUpdated) await onCatalogUpdated();
+  };
+
+  const [invoices, setInvoices] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [search, setSearch] = useState('');
+  const [includeArchived, setIncludeArchived] = useState(true);
+  const [archivedHits, setArchivedHits] = useState([]);
+  const [docTypeFilter, setDocTypeFilter] = useState('ALL'); // 'ALL' | 'ESTIMATE' | 'BILL'
+  const [showNewModal, setShowNewModal] = useState(false);
+  const [editingInvoiceNumber, setEditingInvoiceNumber] = useState(null); // null = create new, string = edit existing
+  const [activePrintInvoice, setActivePrintInvoice] = useState(null);
+  const [invoiceToDelete, setInvoiceToDelete] = useState(null);
+
+  // Estimate / Bill Form State
+  const [docType, setDocType] = useState('ESTIMATE'); // 'ESTIMATE' | 'BILL'
+  const [manualBillNumber, setManualBillNumber] = useState('');
+  const [chalanNumber, setChalanNumber] = useState('');
+  const [documentDate, setDocumentDate] = useState(getTodayDmy);
+  const [customerName, setCustomerName] = useState('');
+  const [customerPhone, setCustomerPhone] = useState('');
+  const [customerAddress, setCustomerAddress] = useState('');
+  const [vehicleType, setVehicleType] = useState('');
+  const [vehicleModel, setVehicleModel] = useState('');
+  const [vehicleNumber, setVehicleNumber] = useState('');
+  const [billDescription, setBillDescription] = useState('');
+  const [validityText, setValidityText] = useState('');
+  const [paymentMode, setPaymentMode] = useState('UPI'); // CASH, UPI, CARD, CREDIT
+  const [paymentStatus, setPaymentStatus] = useState('PAID');
+  const [includeBankDetails, setIncludeBankDetails] = useState(true);
+  const [notes, setNotes] = useState('');
+  const [lineItems, setLineItems] = useState([emptyLineItem()]);
+  const [activeSuggestRowIdx, setActiveSuggestRowIdx] = useState(null);
+
+  // Owner-only Catalog MRP / Price Sync Prompt when bill rate differs from catalog rate
+  const [catalogSyncPrompt, setCatalogSyncPrompt] = useState(null); // { pendingInvoice, changes: [{ idx, partCode, description, oldRate, newRate, oldMrp, oldNdp, gst, action: 'FIXED_PRICE' | 'SET_NDP' | 'SKIP', customNdp }] }
+  const [isSavingBill, setIsSavingBill] = useState(false);
+
+  const formRef = useRef(null);
+  const suggestWrapRef = useRef(null);
+
+  useEffect(() => {
+    loadInvoices();
+  }, []);
+
+  useEffect(() => {
+    const q = search.trim();
+    if (!includeArchived || !q) {
+      setArchivedHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      try {
+        const res = await searchArchivesApi({ q, type: 'INVOICE', includeActive: false, limit: 100 });
+        if (!cancelled) setArchivedHits(res.results?.invoices || []);
+      } catch (_) {
+        if (!cancelled) setArchivedHits([]);
+      }
+    }, 180);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [search, includeArchived]);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (suggestWrapRef.current && !suggestWrapRef.current.contains(e.target)) {
+        setActiveSuggestRowIdx(null);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const loadInvoices = async () => {
+    setLoading(true);
+    try {
+      const res = await fetchInvoicesApi();
+      if (res && res.success) {
+        setInvoices(res.invoices || []);
+      }
+    } catch (e) {
+      console.error(e);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const hasBankConfigured = Boolean(
+    branchDetails?.bankName || branchDetails?.bankAccountNumber || branchDetails?.bankIfsc || branchDetails?.bankUpiId
+  );
+
+  const productsArr = Object.values(allProducts || {});
+
+  const getSuggestedDocNumber = (type) => {
+    const year = new Date().getFullYear();
+    const prefix = type === 'ESTIMATE' ? `EST-${year}-` : `INV-${year}-`;
+    let maxSeq = 0;
+    for (const inv of invoices || []) {
+      const numStr = String(inv?.invoiceNumber || '');
+      if (numStr.startsWith(prefix)) {
+        const tail = Number(numStr.slice(prefix.length));
+        if (!Number.isNaN(tail) && tail > maxSeq) maxSeq = tail;
+      }
+    }
+    return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+  };
+
+  const resetForm = () => {
+    setEditingInvoiceNumber(null);
+    setDocType('ESTIMATE');
+    setManualBillNumber('');
+    setChalanNumber('');
+    setDocumentDate(getTodayDmy());
+    setCustomerName('');
+    setCustomerPhone('');
+    setCustomerAddress('');
+    setVehicleType('');
+    setVehicleModel('');
+    setVehicleNumber('');
+    setBillDescription('');
+    setValidityText('');
+    setPaymentMode('UPI');
+    setPaymentStatus('PAID');
+    setIncludeBankDetails(true);
+    setNotes('');
+    setLineItems([emptyLineItem()]);
+    setActiveSuggestRowIdx(null);
+  };
+
+  const openCreatorWithType = (type) => {
+    resetForm();
+    setDocType(type);
+    setManualBillNumber(getSuggestedDocNumber(type));
+    setPaymentStatus(type === 'ESTIMATE' ? 'ESTIMATE' : 'PAID');
+    setShowNewModal(true);
+  };
+
+  const openEditInvoice = (inv) => {
+    const isEst = inv?.docType === 'ESTIMATE' || String(inv?.invoiceNumber || '').startsWith('EST-');
+    setEditingInvoiceNumber(inv.invoiceNumber);
+    setManualBillNumber(inv.invoiceNumber || '');
+    setChalanNumber(inv.chalanNumber || '');
+    setDocType(isEst ? 'ESTIMATE' : 'BILL');
+    setDocumentDate(inv.documentDate || getTodayDmy());
+    setCustomerName(inv.customerName || '');
+    setCustomerPhone(inv.customerPhone || '');
+    setCustomerAddress(inv.customerAddress || '');
+    setVehicleType(inv.vehicleType || '');
+    setVehicleModel(inv.vehicleModel || '');
+    setVehicleNumber(inv.vehicleNumber || '');
+    setBillDescription(inv.billDescription || '');
+    setValidityText(inv.validityText || '');
+    setPaymentMode(inv.paymentMode || 'UPI');
+    setPaymentStatus(inv.paymentStatus || (isEst ? 'ESTIMATE' : 'PAID'));
+    setIncludeBankDetails(inv.includeBankDetails !== false);
+    setNotes(inv.notes || '');
+
+    const mappedItems = Array.isArray(inv.items) && inv.items.length > 0
+      ? inv.items.map(it => {
+          const catProd = it.partCode ? allProducts?.[String(it.partCode).trim().toUpperCase()] : null;
+          return {
+            partCode: it.partCode || '',
+            description: it.description || '',
+            subDescription: it.subDescription || '',
+            qty: Number(it.qty) || 1,
+            rate: Number(it.rate) || 0,
+            gst: it.gst || '18%',
+            total: Number(it.total ?? ((Number(it.qty) || 1) * (Number(it.rate) || 0))),
+            catalogOriginalRate: catProd ? (catProd.finalPriceWithTax || catProd.mrp || 0) : null,
+            catalogMrp: catProd ? (catProd.mrp || 0) : null,
+            catalogNdp: catProd ? (catProd.ndp || 0) : null,
+            catalogBrand: catProd?.brand || ''
+          };
+        })
+      : [emptyLineItem()];
+
+    setLineItems(mappedItems);
+    setActiveSuggestRowIdx(null);
+    setShowNewModal(true);
+  };
+
+  const calculateLineTotal = (item) => {
+    const qty = Number(item.qty) || 1;
+    const rate = Number(item.rate) || 0;
+    return Number((qty * rate).toFixed(2));
+  };
+
+  const handleLineItemChange = (idx, field, value) => {
+    setLineItems(prev => {
+      const updated = [...prev];
+      updated[idx] = { ...updated[idx], [field]: value };
+      if (field === 'qty' || field === 'rate') {
+        updated[idx].total = calculateLineTotal(updated[idx]);
+      }
+      return updated;
+    });
+  };
+
+  const handleSelectCatalogForRow = (idx, prod) => {
+    const rate = Number(prod.finalPriceWithTax || prod.mrp || 0);
+    const brandRule = resolveBrandRule(settings, prod.brand || 'MG India');
+    const effMode = normalizePricingMode(prod.pricingOverride?.mode || brandRule?.mode || settings?.calculationMode || 'TIP_MARKUP');
+    const effPct = prod.pricingOverride ? Number(prod.pricingOverride.value || 0) : (brandRule ? Number(brandRule.profitPercent || 0) : Number(settings?.defaultProfitPercent ?? 15));
+
+    setLineItems(prev => {
+      const updated = [...prev];
+      const existingSub = updated[idx]?.subDescription || '';
+      const existingQty = Number(updated[idx]?.qty) || 1;
+      updated[idx] = {
+        partCode: prod.partCode,
+        description: prod.description || prod.partCode,
+        subDescription: existingSub,
+        qty: existingQty,
+        rate,
+        gst: prod.gst || '18%',
+        total: Number((existingQty * rate).toFixed(2)),
+        catalogOriginalRate: rate,
+        catalogMrp: Number(prod.mrp || 0),
+        catalogNdp: Number(prod.ndp || 0),
+        catalogBrand: prod.brand || 'MG India',
+        catalogMode: effMode,
+        catalogProfitPct: effPct
+      };
+      return updated;
+    });
+    setActiveSuggestRowIdx(null);
+  };
+
+  const getRowCatalogMatches = (queryStr) => {
+    const q = String(queryStr || '').trim().toLowerCase();
+    if (!q) return productsArr.slice(0, 25);
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return productsArr
+      .filter(p => {
+        const hay = `${p.partCode || ''} ${p.description || ''} ${p.brand || ''} ${(p.previousPartCodes || []).join(' ')}`.toLowerCase();
+        return tokens.every(t => hay.includes(t));
+      })
+      .slice(0, 25);
+  };
+
+  const handleAddLine = (focusNewRow = false) => {
+    const nextIdx = lineItems.length;
+    setLineItems(prev => [...prev, emptyLineItem()]);
+    if (focusNewRow) {
+      setTimeout(() => {
+        const el = formRef.current?.querySelector(`[data-part-search="${nextIdx}"]`);
+        if (el) el.focus();
+      }, 30);
+    }
+  };
+
+  const handleRemoveLine = (idx) => {
+    if (lineItems.length === 1) return;
+    setLineItems(prev => prev.filter((_, i) => i !== idx));
+  };
+
+  const grandTotal = lineItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+  const subtotal = Number(
+    lineItems.reduce((acc, it) => {
+      const ratePct = parseFloat(String(it.gst || '0').replace('%', '')) || 0;
+      const lineTotal = Number(it.total) || 0;
+      const base = ratePct > 0 ? lineTotal / (1 + ratePct / 100) : lineTotal;
+      return acc + base;
+    }, 0).toFixed(2)
+  );
+  const totalTax = Number((grandTotal - subtotal).toFixed(2));
+
+  const persistInvoicePayload = async (payload) => {
+    setIsSavingBill(true);
+    try {
+      const res = editingInvoiceNumber
+        ? await updateInvoiceApi(editingInvoiceNumber, payload)
+        : await createInvoiceApi(payload);
+
+      if (res && res.success) {
+        setShowNewModal(false);
+        resetForm();
+        await loadInvoices();
+        setActivePrintInvoice(res.invoice);
+      }
+    } catch (err) {
+      alert(`Error saving ${docType.toLowerCase()}: ` + err.message);
+    } finally {
+      setIsSavingBill(false);
+    }
+  };
+
+  const handleSubmitBillForm = async (e) => {
+    e.preventDefault();
+    const cleanedItems = lineItems
+      .filter(it => (it.partCode && it.partCode.trim()) || (it.description && it.description.trim()))
+      .map(it => ({
+        partCode: (it.partCode || '').trim(),
+        description: (it.description || it.partCode || '').trim(),
+        subDescription: (it.subDescription || '').trim(),
+        qty: Number(it.qty) || 1,
+        rate: Number(it.rate) || 0,
+        gst: it.gst || '18%',
+        total: Number(it.total) || 0
+      }));
+
+    if (cleanedItems.length === 0) {
+      alert('Please add at least one item');
+      return;
+    }
+
+    const payload = {
+      invoiceNumber: manualBillNumber.trim() || undefined,
+      chalanNumber: chalanNumber.trim(),
+      docType,
+      documentDate: documentDate.trim() || getTodayDmy(),
+      customerName,
+      customerPhone,
+      customerAddress,
+      vehicleType,
+      vehicleModel,
+      vehicleNumber,
+      billDescription,
+      validityText: docType === 'ESTIMATE' ? validityText : '',
+      paymentMode,
+      paymentStatus: docType === 'ESTIMATE' ? 'ESTIMATE' : paymentStatus,
+      includeBankDetails,
+      notes,
+      items: cleanedItems,
+      subtotal,
+      totalTax,
+      grandTotal: Number(grandTotal.toFixed(2))
+    };
+
+    // Check if Owner modified MRP/Rate of any catalog-linked item -> Ask whether to sync main list!
+    if (isOwner) {
+      const modifiedCatalogItems = [];
+      lineItems.forEach((it, idx) => {
+        if (!it.partCode) return;
+        const catProd = allProducts?.[String(it.partCode).trim().toUpperCase()];
+        if (!catProd) return;
+        const baseCatalogRate = Number(catProd.finalPriceWithTax || catProd.mrp || 0);
+        const newRate = Number(it.rate) || 0;
+        if (Math.abs(newRate - baseCatalogRate) > 0.01 && newRate > 0) {
+          const brandRule = resolveBrandRule(settings, catProd.brand || 'MG India');
+          const effMode = normalizePricingMode(catProd.pricingOverride?.mode || brandRule?.mode || settings?.calculationMode || 'TIP_MARKUP');
+          const effPct = catProd.pricingOverride ? Number(catProd.pricingOverride.value || 0) : (brandRule ? Number(brandRule.profitPercent || 0) : Number(settings?.defaultProfitPercent ?? 15));
+          const suggestedNdp = estimateReverseNdp(newRate, catProd.gst || it.gst, effMode, effPct);
+
+          modifiedCatalogItems.push({
+            idx,
+            partCode: catProd.partCode,
+            description: catProd.description || it.description,
+            oldRate: baseCatalogRate,
+            newRate,
+            oldMrp: Number(catProd.mrp || 0),
+            oldNdp: Number(catProd.ndp || 0),
+            gst: it.gst || catProd.gst || '18%',
+            action: 'FIXED_PRICE', // 'FIXED_PRICE' | 'SET_NDP' | 'SKIP'
+            customNdp: suggestedNdp
+          });
+        }
+      });
+
+      if (modifiedCatalogItems.length > 0) {
+        setCatalogSyncPrompt({ pendingPayload: payload, changes: modifiedCatalogItems });
+        return;
+      }
+    }
+
+    await persistInvoicePayload(payload);
+  };
+
+  const handleConfirmCatalogSyncAndSaveBill = async () => {
+    if (!catalogSyncPrompt) return;
+    const { pendingPayload, changes } = catalogSyncPrompt;
+    setIsSavingBill(true);
+    try {
+      let updatedCatalogAny = false;
+      for (const chg of changes) {
+        if (chg.action === 'FIXED_PRICE') {
+          await updateItemDetailsApi(chg.partCode, {
+            mrp: Number(chg.newRate),
+            pricingOverride: { mode: 'FIXED_PRICE', value: Number(chg.newRate) }
+          });
+          updatedCatalogAny = true;
+        } else if (chg.action === 'SET_NDP') {
+          await updateItemDetailsApi(chg.partCode, {
+            mrp: Number(chg.newRate),
+            ndp: Number(chg.customNdp) || 0,
+            pricingOverride: null
+          });
+          updatedCatalogAny = true;
+        }
+      }
+      if (updatedCatalogAny && onCatalogUpdated) {
+        await onCatalogUpdated();
+      }
+      setCatalogSyncPrompt(null);
+      await persistInvoicePayload(pendingPayload);
+    } catch (err) {
+      alert('Error updating catalog prices: ' + err.message);
+      setIsSavingBill(false);
+    }
+  };
+
+  // Enter-key focus navigation across Billing form inputs & selects (#13)
+  const handleBillFormKeyDown = (e) => {
+    if (e.key !== 'Enter') return;
+    const tag = e.target?.tagName;
+    const type = e.target?.type;
+    if (tag === 'TEXTAREA' || type === 'submit' || tag === 'BUTTON') return;
+
+    // If typing in a row's catalog search with open dropdown & matches, let Enter select first match instead of jumping away
+    const rowSearchAttr = e.target?.getAttribute?.('data-part-search');
+    if (rowSearchAttr !== null && rowSearchAttr !== undefined && activeSuggestRowIdx !== null) {
+      const idx = Number(rowSearchAttr);
+      const q = String(lineItems[idx]?.partCode || '').trim();
+      const matches = q ? getRowCatalogMatches(q) : [];
+      if (matches.length > 0 && activeSuggestRowIdx === idx) {
+        e.preventDefault();
+        handleSelectCatalogForRow(idx, matches[0]);
+        const nextTitleEl = formRef.current?.querySelector(`[data-row-qty="${idx}"]`);
+        if (nextTitleEl) nextTitleEl.focus();
+        return;
+      }
+    }
+
+    e.preventDefault();
+    const formEl = formRef.current;
+    if (!formEl) return;
+    const focusables = Array.from(
+      formEl.querySelectorAll('input:not([disabled]):not([type="hidden"]), select:not([disabled])')
+    ).filter(el => el.offsetParent !== null);
+
+    const curIdx = focusables.indexOf(e.target);
+    if (curIdx !== -1 && curIdx + 1 < focusables.length) {
+      focusables[curIdx + 1].focus();
+      if (typeof focusables[curIdx + 1].select === 'function' && focusables[curIdx + 1].tagName === 'INPUT') {
+        focusables[curIdx + 1].select();
+      }
+    }
+  };
+
+  const handleConvertEstimateToBill = async (estimateNumber) => {
+    try {
+      const res = await convertEstimateToBillApi(estimateNumber);
+      if (res && res.success) {
+        await loadInvoices();
+        setActivePrintInvoice(res.invoice);
+      }
+    } catch (err) {
+      alert('Error converting estimate to bill: ' + err.message);
+    }
+  };
+
+  const executeDeleteInvoice = async () => {
+    if (!invoiceToDelete) return;
+    try {
+      await deleteInvoiceApi(invoiceToDelete);
+      setInvoiceToDelete(null);
+      await loadInvoices();
+    } catch (err) {
+      alert('Error: ' + err.message);
+    }
+  };
+
+  const isDocEstimate = (doc) =>
+    doc?.docType === 'ESTIMATE' || String(doc?.invoiceNumber || '').startsWith('EST-');
+
+  const filteredInvoices = invoices.filter(inv => {
+    if (docTypeFilter === 'ESTIMATE' && !isDocEstimate(inv)) return false;
+    if (docTypeFilter === 'BILL' && isDocEstimate(inv)) return false;
+    const q = search.trim().toLowerCase();
+    if (!q) return true;
+    const itemsText = (inv.items || [])
+      .map(it => `${it.partCode || ''} ${it.description || ''} ${it.subDescription || it.subNote || it.note || ''}`)
+      .join(' ');
+    const hay = [
+      inv.invoiceNumber,
+      inv.chalanNumber,
+      inv.convertedFromEstimate,
+      inv.documentDate,
+      inv.customerName,
+      inv.customerAddress,
+      inv.customerPhone,
+      inv.vehicleNumber,
+      inv.vehicleType,
+      inv.vehicleModel,
+      inv.billDescription,
+      inv.notes,
+      itemsText
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return tokens.every(t => hay.includes(t));
+  });
+
+  const activeNumbers = new Set(filteredInvoices.map(i => i.invoiceNumber));
+  const filteredArchivedInvoices = archivedHits.filter(inv => {
+    if (activeNumbers.has(inv.invoiceNumber)) return false;
+    if (docTypeFilter === 'ESTIMATE' && !isDocEstimate(inv)) return false;
+    if (docTypeFilter === 'BILL' && isDocEstimate(inv)) return false;
+    return true;
+  });
+  const displayedInvoices = [...filteredInvoices, ...filteredArchivedInvoices];
+
+  const estimateCount = invoices.filter(isDocEstimate).length;
+  const billCount = invoices.length - estimateCount;
+
+  return (
+    <div className="space-y-5 pb-16">
+
+      {/* Module Header Bar */}
+      <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 print:hidden">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white flex items-center justify-center shadow-xs">
+            <Receipt className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-bold text-zinc-900">
+              Estimate &amp; Billing (Counter GST Bills)
+            </h2>
+            <p className="text-xs text-zinc-500">
+              Create &amp; edit Estimates or Tax Bills, search by tyre serial / vehicle / notes, press Enter to jump fields
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
+          {onOpenBranchModal && (
+            <button
+              type="button"
+              onClick={onOpenBranchModal}
+              className="px-3 py-2 border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
+              title="Add or edit your Bank Details, GSTIN and Store Address"
+            >
+              <Landmark className="w-3.5 h-3.5" />
+              <span>Bank &amp; Store Details</span>
+            </button>
+          )}
+          <button
+            onClick={loadInvoices}
+            className="p-2 border border-zinc-200 hover:bg-zinc-50 text-zinc-600 rounded-xl transition cursor-pointer"
+            title="Refresh"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
+          <button
+            onClick={() => openCreatorWithType('ESTIMATE')}
+            className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>New Estimate</span>
+          </button>
+          <button
+            onClick={() => openCreatorWithType('BILL')}
+            className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Tax Bill</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Filter & Search Strip */}
+      <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 print:hidden">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto flex-1">
+          <div className="bg-zinc-100 p-1 rounded-xl inline-flex items-center gap-1 text-xs font-bold">
+            {[
+              { id: 'ALL', label: `All (${invoices.length})` },
+              { id: 'ESTIMATE', label: `Estimates (${estimateCount})` },
+              { id: 'BILL', label: `Tax Bills (${billCount})` }
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setDocTypeFilter(tab.id)}
+                className={`px-3 py-1 rounded-lg cursor-pointer transition ${
+                  docTypeFilter === tab.id ? 'bg-zinc-900 text-white shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative flex-1 min-w-[240px] max-w-md">
+            <Search className="w-4 h-4 absolute left-3 top-2 text-zinc-400" />
+            <input
+              type="text"
+              placeholder="Search bill #, chalan #, name, item note / bill desc, vehicle, part #..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              className="w-full pl-9 pr-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-medium text-zinc-900 focus:outline-none focus:border-zinc-900"
+            />
+          </div>
+
+          <label
+            className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-xl cursor-pointer whitespace-nowrap"
+            title="Include past archived financial years when searching"
+          >
+            <input
+              type="checkbox"
+              checked={includeArchived}
+              onChange={(e) => setIncludeArchived(e.target.checked)}
+            />
+            <Archive className="w-3.5 h-3.5 text-amber-700" />
+            <span>Old Years Archive</span>
+          </label>
+        </div>
+
+        <div className="flex items-center gap-3 text-xs text-zinc-500">
+          <span>
+            Total Value: <strong className="font-mono text-zinc-900">
+              ₹{displayedInvoices.reduce((a, b) => a + (b.grandTotal || 0), 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+            </strong>
+          </span>
+        </div>
+      </div>
+
+      {/* Estimates & Bills Table */}
+      <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs print:hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 font-semibold uppercase tracking-wider text-[11px]">
+                <th className="py-3 px-4">Type / Doc #</th>
+                <th className="py-3 px-4">Date</th>
+                <th className="py-3 px-4">Customer, Vehicle &amp; Bill Description</th>
+                <th className="py-3 px-4">Items</th>
+                <th className="py-3 px-4">Mode / Status</th>
+                <th className="py-3 px-4 text-right">Amount (₹)</th>
+                <th className="py-3 px-4 text-center">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-zinc-100">
+              {loading ? (
+                <tr>
+                  <td colSpan={7} className="py-12 text-center text-zinc-400">Loading Estimates &amp; Bills...</td>
+                </tr>
+              ) : displayedInvoices.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-16 text-center text-zinc-400">
+                    <Receipt className="w-8 h-8 mx-auto mb-2 opacity-50" />
+                    <p className="text-sm font-semibold text-zinc-700">No Estimates or Bills Found</p>
+                    <p className="text-xs text-zinc-400 mt-0.5">Click &quot;New Estimate&quot; or &quot;New Tax Bill&quot; above to create one.</p>
+                  </td>
+                </tr>
+              ) : (
+                displayedInvoices.map(inv => {
+                  const est = isDocEstimate(inv);
+                  const isArchived = Boolean(inv._archiveFy);
+                  return (
+                    <tr
+                      key={`${inv._archiveFy || 'active'}_${inv.invoiceNumber}`}
+                      onDoubleClick={() => (isArchived ? setActivePrintInvoice(inv) : openEditInvoice(inv))}
+                      title={isArchived ? 'Archived record — double-click to view & print' : 'Double-click row to edit this Bill / Estimate'}
+                      className={`hover:bg-zinc-50/70 transition cursor-pointer ${isArchived ? 'bg-amber-50/25' : ''}`}
+                    >
+                      <td className="py-3 px-4">
+                        <div className="flex items-center gap-1.5">
+                          <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${
+                            est ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          }`}>
+                            {est ? 'ESTIMATE' : 'BILL'}
+                          </span>
+                          <span className="font-mono font-bold text-zinc-900">{inv.invoiceNumber}</span>
+                        </div>
+                        {inv.chalanNumber && (
+                          <div className="mt-1">
+                            <span className="inline-block text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                              Chalan: {inv.chalanNumber}
+                            </span>
+                          </div>
+                        )}
+                        {isArchived && (
+                          <div className="mt-1">
+                            <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                              Archive: {inv._archiveLabel}
+                            </span>
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-zinc-600 font-mono whitespace-nowrap">
+                        {inv.documentDate || new Date(inv.createdAt).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })}
+                      </td>
+                      <td className="py-3 px-4">
+                        <div className="font-semibold text-zinc-900">{inv.customerName}</div>
+                        <div className="text-[10px] text-zinc-500 flex flex-wrap items-center gap-2 mt-0.5">
+                          {inv.customerPhone && <span className="font-mono">📞 {inv.customerPhone}</span>}
+                          {inv.customerAddress && <span>📍 {inv.customerAddress}</span>}
+                          {(inv.vehicleType || inv.vehicleModel || inv.vehicleNumber) && (
+                            <span className="font-mono text-blue-800 bg-blue-50 px-1.5 py-0.2 rounded">
+                              🚜 {[inv.vehicleType, inv.vehicleModel, inv.vehicleNumber].filter(Boolean).join(' • ')}
+                            </span>
+                          )}
+                        </div>
+                        {inv.billDescription && (
+                          <div className="text-[11px] font-semibold text-purple-900 bg-purple-50 border border-purple-200 px-2 py-0.5 rounded mt-1 inline-block">
+                            {inv.billDescription}
+                          </div>
+                        )}
+                        {(inv.items || []).some(it => it.subDescription) && (
+                          <div className="flex flex-wrap gap-1 mt-1">
+                            {(inv.items || [])
+                              .filter(it => it.subDescription)
+                              .map((it, noteIdx) => (
+                                <span
+                                  key={noteIdx}
+                                  className="text-[10px] text-zinc-700 bg-zinc-100 border border-zinc-200 px-1.5 py-0.5 rounded"
+                                >
+                                  {it.subDescription}
+                                </span>
+                              ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 font-mono text-zinc-600">
+                        {inv.items?.length || 0} items
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-zinc-100 text-zinc-700 border-zinc-200">
+                          {inv.paymentMode} • {est ? 'ESTIMATE' : inv.paymentStatus}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 text-right font-mono font-bold text-zinc-950 text-sm">
+                        ₹{inv.grandTotal?.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </td>
+                      <td className="py-3 px-4 text-center" onDoubleClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-center gap-1">
+                          {!isArchived && (
+                            <button
+                              onClick={() => openEditInvoice(inv)}
+                              className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition cursor-pointer"
+                              title="Edit Bill / Estimate"
+                            >
+                              <Edit3 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          <button
+                            onClick={() => setActivePrintInvoice(inv)}
+                            className="p-1.5 text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 rounded-lg transition cursor-pointer"
+                            title="Print Preview / Save PDF"
+                          >
+                            <Printer className="w-3.5 h-3.5" />
+                          </button>
+                          {!isArchived && est && (
+                            <button
+                              onClick={() => handleConvertEstimateToBill(inv.invoiceNumber)}
+                              className="px-2 py-1 text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer flex items-center gap-1"
+                              title="Convert this Estimate into a Tax Bill"
+                            >
+                              <ArrowRightLeft className="w-3 h-3" /> Bill
+                            </button>
+                          )}
+                          {!isArchived && (
+                            <button
+                              onClick={() => setInvoiceToDelete(inv.invoiceNumber)}
+                              className="p-1.5 text-zinc-400 hover:text-red-600 hover:bg-red-50 rounded-lg transition cursor-pointer"
+                              title="Delete"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Create / Edit Estimate or Bill Modal */}
+      {showNewModal && (
+        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 backdrop-blur-xs p-3 sm:p-4 animate-pop print:hidden">
+          <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[94vh]">
+            <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50 shrink-0">
+              <div className="flex items-center gap-2.5">
+                <div className={`w-8 h-8 rounded-lg text-white flex items-center justify-center ${docType === 'ESTIMATE' ? 'bg-amber-600' : 'bg-zinc-900'}`}>
+                  {docType === 'ESTIMATE' ? <FileText className="w-4 h-4" /> : <Receipt className="w-4 h-4" />}
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-zinc-900">
+                    {editingInvoiceNumber
+                      ? `Editing ${editingInvoiceNumber}`
+                      : (docType === 'ESTIMATE' ? 'Create Bill-Format Customer ESTIMATE' : 'Create Counter Tax Bill / Invoice')}
+                  </h3>
+                  <p className="text-[11px] text-zinc-500">
+                    Press <kbd className="px-1 bg-zinc-200 rounded font-mono text-[10px]">Enter</kbd> to jump to next field • Search &amp; add parts directly inside each row
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setShowNewModal(false)} className="text-zinc-400 hover:text-zinc-700 p-1 rounded cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form
+              ref={formRef}
+              onSubmit={handleSubmitBillForm}
+              onKeyDown={handleBillFormKeyDown}
+              className="p-6 space-y-4 overflow-y-auto flex-1 text-xs"
+            >
+              {/* Mode Selector + Manual Bill Number + Date */}
+              <div className="flex flex-wrap items-center justify-between gap-3 bg-zinc-50 border border-zinc-200 rounded-xl p-2.5">
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDocType('ESTIMATE');
+                      setPaymentStatus('ESTIMATE');
+                      if (!editingInvoiceNumber && (!manualBillNumber.trim() || /^(INV|EST)-\d{4}-\d+$/.test(manualBillNumber.trim()))) {
+                        setManualBillNumber(getSuggestedDocNumber('ESTIMATE'));
+                      }
+                    }}
+                    className={`px-3.5 py-1.5 rounded-lg font-extrabold cursor-pointer transition ${
+                      docType === 'ESTIMATE' ? 'bg-amber-600 text-white shadow-xs' : 'bg-white text-zinc-700 border border-zinc-200'
+                    }`}
+                  >
+                    ESTIMATE (Bill Layout)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDocType('BILL');
+                      setPaymentStatus('PAID');
+                      if (!editingInvoiceNumber && (!manualBillNumber.trim() || /^(INV|EST)-\d{4}-\d+$/.test(manualBillNumber.trim()))) {
+                        setManualBillNumber(getSuggestedDocNumber('BILL'));
+                      }
+                    }}
+                    className={`px-3.5 py-1.5 rounded-lg font-extrabold cursor-pointer transition ${
+                      docType === 'BILL' ? 'bg-zinc-900 text-white shadow-xs' : 'bg-white text-zinc-700 border border-zinc-200'
+                    }`}
+                  >
+                    TAX BILL / INVOICE
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="flex items-center gap-1.5">
+                    <label className="font-semibold text-zinc-600 whitespace-nowrap">
+                      {docType === 'ESTIMATE' ? 'Estimate #:' : 'Bill #:'}
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Auto or Manual #"
+                      value={manualBillNumber}
+                      onChange={(e) => setManualBillNumber(e.target.value)}
+                      className="w-32 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold uppercase text-zinc-900"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <label
+                      className="font-semibold text-zinc-600 whitespace-nowrap"
+                      title="Internal manual chalan reference (not printed on bill)"
+                    >
+                      Chalan #:
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="Optional Chalan #"
+                      value={chalanNumber}
+                      onChange={(e) => setChalanNumber(e.target.value)}
+                      title="Optional manual chalan number for internal lookup (not printed on bill)"
+                      className="w-32 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold uppercase text-zinc-900"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <Calendar className="w-3.5 h-3.5 text-zinc-400" />
+                    <label className="font-semibold text-zinc-600">Date:</label>
+                    <input
+                      type="text"
+                      placeholder="DD/MM/YYYY"
+                      value={documentDate}
+                      onChange={(e) => setDocumentDate(e.target.value)}
+                      className="w-28 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold text-zinc-900"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Customer Details + Vehicle Type / Model / Reg # */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Customer Name *</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. Ramesh Patel"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Phone Number</label>
+                  <input
+                    type="text"
+                    placeholder="+91 98765 43210"
+                    value={customerPhone}
+                    onChange={(e) => setCustomerPhone(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900 font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Customer Address</label>
+                  <input
+                    type="text"
+                    placeholder="Village / Area / City"
+                    value={customerAddress}
+                    onChange={(e) => setCustomerAddress(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Vehicle Type</label>
+                  <CustomSelectField
+                    value={vehicleType}
+                    onChange={setVehicleType}
+                    options={vehicleTypeOptions}
+                    placeholder="-- Select Vehicle Type --"
+                    customOptionLabel="+ Add Custom Vehicle Type..."
+                    customInputPlaceholder="e.g. Harvester, Combine, JCB..."
+                    onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Vehicle Model (Make)</label>
+                  <CustomSelectField
+                    value={vehicleModel}
+                    onChange={setVehicleModel}
+                    options={vehicleModelOptions}
+                    placeholder="-- Select Vehicle Model --"
+                    customOptionLabel="+ Add Custom Vehicle Model..."
+                    customInputPlaceholder="e.g. Mahindra Novo 605, Swaraj 963..."
+                    onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
+                  />
+                </div>
+                <div>
+                  <label className="font-semibold text-zinc-700 block mb-1">Vehicle Reg #</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. MP 12 AB 1234"
+                    value={vehicleNumber}
+                    onChange={(e) => setVehicleNumber(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900 font-mono uppercase"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="font-semibold text-purple-950 block mb-1">
+                  Bill Description / Tyre Number / Serials (Searchable in Bills List)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Rear Tyre 13.6-28 S/N MRF-99412, Fitted on right side..."
+                  value={billDescription}
+                  onChange={(e) => setBillDescription(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-purple-50/40 border border-purple-200 rounded-xl focus:bg-white focus:border-purple-600 font-medium"
+                />
+              </div>
+
+              {/* Merged Inline Catalog Search + Part # + Description + Sub-Description Line Items */}
+              <div className="space-y-2 pt-2 border-t border-zinc-100">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-zinc-900">Line Items (Type or Search Catalog Inside Row)</span>
+                  <button
+                    type="button"
+                    onClick={() => handleAddLine(true)}
+                    className="px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200 rounded-lg text-xs font-bold text-zinc-800 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Row
+                  </button>
+                </div>
+
+                <div ref={suggestWrapRef} className="border border-zinc-200 rounded-xl overflow-visible">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 font-semibold uppercase text-[10px]">
+                      <tr>
+                        <th className="py-2 px-3">Part #, Title &amp; Small Description</th>
+                        <th className="py-2 px-2 w-16 text-center">Qty</th>
+                        <th className="py-2 px-3 w-32 text-right">Rate (₹)</th>
+                        <th className="py-2 px-2 w-20 text-center">GST %</th>
+                        <th className="py-2 px-3 w-28 text-right">Total (₹)</th>
+                        <th className="py-2 px-2 w-8"></th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-zinc-100">
+                      {lineItems.map((item, idx) => {
+                        const rowQuery = item.partCode || item.description;
+                        const rowMatches = activeSuggestRowIdx === idx ? getRowCatalogMatches(rowQuery) : [];
+                        const isRateChangedByOwner = isOwner &&
+                          item.catalogOriginalRate !== null &&
+                          Math.abs((Number(item.rate) || 0) - Number(item.catalogOriginalRate)) > 0.01;
+
+                        return (
+                          <tr key={idx} className="align-top">
+                            <td className="py-2 px-3 relative">
+                              <div className="space-y-1.5">
+                                {/* Top line inside row: Part Code / Inline Catalog Picker */}
+                                <div className="flex items-center gap-1.5">
+                                  <div className="relative flex-1">
+                                    <Search className="w-3 h-3 text-zinc-400 absolute left-2 top-2 pointer-events-none" />
+                                    <input
+                                      type="text"
+                                      data-part-search={idx}
+                                      placeholder="Search Part #, Old SKU or Type Part # / Custom Name..."
+                                      value={item.partCode}
+                                      onFocus={() => setActiveSuggestRowIdx(idx)}
+                                      onChange={(e) => {
+                                        handleLineItemChange(idx, 'partCode', e.target.value);
+                                        setActiveSuggestRowIdx(idx);
+                                      }}
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Escape') setActiveSuggestRowIdx(null);
+                                      }}
+                                      className="w-full pl-6 pr-6 py-1 bg-zinc-50 border border-zinc-200 rounded-lg font-mono font-bold text-zinc-900 focus:bg-white focus:border-blue-600 focus:outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => setActiveSuggestRowIdx(activeSuggestRowIdx === idx ? null : idx)}
+                                      className="absolute right-1.5 top-1 text-zinc-400 hover:text-zinc-800 cursor-pointer"
+                                      title="Pick from Catalog"
+                                    >
+                                      <ChevronDown className="w-3.5 h-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Title / Description */}
+                                <input
+                                  type="text"
+                                  placeholder="Item Title / Description *"
+                                  value={item.description}
+                                  onFocus={() => {
+                                    if (!item.partCode && !item.description) setActiveSuggestRowIdx(idx);
+                                  }}
+                                  onChange={(e) => handleLineItemChange(idx, 'description', e.target.value)}
+                                  className="w-full px-2 py-1 bg-white border border-zinc-200 rounded-lg font-semibold text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                                />
+
+                                {/* Small Description / Tyre No / Note right below part inside line item */}
+                                <input
+                                  type="text"
+                                  placeholder="Small note below part (optional, e.g. Tyre S/N, Fitting detail...)"
+                                  value={item.subDescription || ''}
+                                  onChange={(e) => handleLineItemChange(idx, 'subDescription', e.target.value)}
+                                  className="w-full px-2 py-0.5 bg-zinc-50/70 border border-dashed border-zinc-200 rounded text-[11px] text-zinc-600 focus:bg-white focus:border-zinc-400 focus:outline-none"
+                                />
+                              </div>
+
+                              {/* Inline Catalog Dropdown */}
+                              {activeSuggestRowIdx === idx && (
+                                <div className="absolute left-3 right-3 top-10 bg-white border border-blue-200 rounded-xl shadow-xl z-40 max-h-52 overflow-y-auto divide-y divide-slate-100">
+                                  <div className="px-2.5 py-1 bg-slate-50 text-[10px] font-bold uppercase text-slate-500 flex items-center justify-between sticky top-0">
+                                    <span>Catalog Matches ({rowMatches.length}) — Enter selects first</span>
+                                    <button type="button" onClick={() => setActiveSuggestRowIdx(null)} className="text-slate-400 hover:text-slate-800 cursor-pointer">
+                                      Close
+                                    </button>
+                                  </div>
+                                  {rowMatches.length === 0 ? (
+                                    <div className="p-2.5 text-[11px] text-slate-500">
+                                      No catalog match. Keep typing to use as a custom item!
+                                    </div>
+                                  ) : (
+                                    rowMatches.map(prod => (
+                                      <button
+                                        key={prod.partCode}
+                                        type="button"
+                                        onMouseDown={(e) => {
+                                          e.preventDefault();
+                                          handleSelectCatalogForRow(idx, prod);
+                                        }}
+                                        className="w-full px-2.5 py-1.5 text-left hover:bg-blue-50 flex items-center justify-between gap-2 cursor-pointer"
+                                      >
+                                        <div className="min-w-0">
+                                          <span className="font-mono font-bold text-blue-700 mr-2">{prod.partCode}</span>
+                                          {prod.previousPartCodes?.length > 0 && (
+                                            <span className="text-[10px] bg-amber-100 text-amber-800 px-1 rounded font-mono mr-1.5">
+                                              Old: {prod.previousPartCodes.join(', ')}
+                                            </span>
+                                          )}
+                                          <span className="text-slate-700 font-medium truncate">{prod.description}</span>
+                                        </div>
+                                        <span className="font-mono font-bold text-emerald-700 shrink-0">
+                                          ₹{formatExactCurrency(prod.finalPriceWithTax || prod.mrp || 0)} ({prod.gst})
+                                        </span>
+                                      </button>
+                                    ))
+                                  )}
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="py-2 px-2">
+                              <input
+                                type="number"
+                                min="1"
+                                data-row-qty={idx}
+                                value={item.qty}
+                                onChange={(e) => handleLineItemChange(idx, 'qty', e.target.value)}
+                                className="w-full px-1.5 py-1.5 text-center font-mono font-bold bg-transparent border border-zinc-200 rounded-lg"
+                              />
+                            </td>
+
+                            <td className="py-2 px-3 text-right">
+                              <input
+                                type="number"
+                                step="0.01"
+                                value={item.rate}
+                                onChange={(e) => handleLineItemChange(idx, 'rate', e.target.value)}
+                                className={`w-full px-1.5 py-1.5 text-right font-mono font-bold bg-transparent border rounded-lg ${
+                                  isRateChangedByOwner ? 'border-amber-400 bg-amber-50/50 text-amber-950' : 'border-zinc-200'
+                                }`}
+                              />
+                              {isRateChangedByOwner && (
+                                <span className="text-[9px] text-amber-700 font-bold block mt-0.5">
+                                  Catalog: ₹{formatExactCurrency(item.catalogOriginalRate)}
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="py-2 px-2 text-center">
+                              <select
+                                value={item.gst}
+                                onChange={(e) => handleLineItemChange(idx, 'gst', e.target.value)}
+                                className="px-1 py-1.5 bg-transparent border border-zinc-200 rounded-lg text-[11px] font-bold"
+                              >
+                                {taxSlabs.map(s => <option key={s} value={s}>{s}</option>)}
+                                {!taxSlabs.includes(item.gst) && <option value={item.gst}>{item.gst}</option>}
+                              </select>
+                            </td>
+
+                            <td className="py-2 px-3 text-right font-mono font-bold pt-3">
+                              ₹{Number(item.total || 0).toFixed(2)}
+                            </td>
+
+                            <td className="py-2 px-2 text-center pt-2.5">
+                              {lineItems.length > 1 && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveLine(idx)}
+                                  className="text-zinc-400 hover:text-red-600 p-1 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Payment, Bank Toggle & Totals */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-zinc-100">
+                <div className="space-y-2.5">
+                  <div>
+                    <label className="font-semibold text-zinc-700 block mb-1">Payment Mode</label>
+                    <div className="flex gap-2">
+                      {['CASH', 'UPI', 'CARD', 'CREDIT'].map(m => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setPaymentMode(m)}
+                          className={`px-3 py-1 rounded-lg border font-semibold text-xs cursor-pointer ${
+                            paymentMode === m
+                              ? 'bg-zinc-900 text-white border-zinc-900'
+                              : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-700 border-zinc-200'
+                          }`}
+                        >
+                          {m}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {docType === 'ESTIMATE' && (
+                    <input
+                      type="text"
+                      placeholder="Estimate validity note (Optional, e.g. Valid for 7 days)"
+                      value={validityText}
+                      onChange={(e) => setValidityText(e.target.value)}
+                      className="w-full px-3 py-1.5 bg-amber-50/50 border border-amber-200 rounded-xl"
+                    />
+                  )}
+
+                  <input
+                    type="text"
+                    placeholder="Remarks / payment reference (Optional)"
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl"
+                  />
+
+                  <div className="flex items-center justify-between gap-2 bg-blue-50/60 border border-blue-200 rounded-xl px-3 py-2">
+                    <label className="flex items-center gap-2 font-semibold text-blue-950 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={includeBankDetails}
+                        onChange={(e) => setIncludeBankDetails(e.target.checked)}
+                      />
+                      <span>Show Bank Details on Print</span>
+                    </label>
+                    {onOpenBranchModal && (
+                      <button
+                        type="button"
+                        onClick={onOpenBranchModal}
+                        className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
+                      >
+                        {hasBankConfigured ? 'Edit Bank' : '+ Add Bank Details'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-1.5 font-mono text-xs h-fit">
+                  <div className="flex justify-between text-zinc-500">
+                    <span>Taxable Base:</span>
+                    <span>₹{subtotal.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between text-zinc-500">
+                    <span>Total GST Tax:</span>
+                    <span>₹{totalTax.toFixed(2)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-zinc-950 text-base pt-1 border-t border-zinc-200">
+                    <span>Grand Total:</span>
+                    <span>₹{grandTotal.toFixed(2)}</span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Submit Buttons */}
+              <div className="pt-3 border-t border-zinc-100 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowNewModal(false)}
+                  className="px-4 py-2 border border-zinc-200 rounded-xl hover:bg-zinc-50 text-zinc-700 font-semibold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingBill}
+                  className={`px-5 py-2 text-white font-bold rounded-xl shadow-xs cursor-pointer ${
+                    docType === 'ESTIMATE' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-zinc-900 hover:bg-zinc-800'
+                  }`}
+                >
+                  {editingInvoiceNumber
+                    ? (isSavingBill ? 'Updating...' : 'Update & Preview')
+                    : (docType === 'ESTIMATE' ? 'Save & Preview ESTIMATE' : 'Save & Preview Tax Bill')}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Owner-Only Catalog MRP / NDP Sync Prompt (#14) */}
+      {catalogSyncPrompt && (
+        <div {...backdropCloseProps(() => setCatalogSyncPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+          <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-xl overflow-hidden flex flex-col max-h-[90vh]">
+            <div className="px-5 py-4 bg-blue-950 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-4 h-4 text-amber-400" />
+                <div>
+                  <h4 className="text-sm font-black">Update MRP in Main Catalog List?</h4>
+                  <p className="text-[11px] text-blue-200">
+                    You changed the rate of catalog part(s) while billing. Choose how to update your Master List:
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setCatalogSyncPrompt(null)} className="text-blue-200 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 overflow-y-auto text-xs">
+              {catalogSyncPrompt.changes.map((chg, ci) => (
+                <div key={chg.partCode} className="bg-zinc-50 border border-zinc-200 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-bold text-blue-700 mr-2">{chg.partCode}</span>
+                      <span className="font-semibold text-zinc-900">{chg.description}</span>
+                    </div>
+                    <div className="font-mono text-right shrink-0">
+                      <span className="text-zinc-400 line-through mr-1.5">₹{formatExactCurrency(chg.oldRate)}</span>
+                      <span className="font-black text-emerald-700">→ ₹{formatExactCurrency(chg.newRate)}</span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="flex items-center gap-2 p-2 rounded-lg border bg-white cursor-pointer border-zinc-200 hover:border-blue-400">
+                      <input
+                        type="radio"
+                        name={`sync_${ci}`}
+                        checked={chg.action === 'FIXED_PRICE'}
+                        onChange={() => setCatalogSyncPrompt(prev => ({
+                          ...prev,
+                          changes: prev.changes.map((x, idx) => idx === ci ? { ...x, action: 'FIXED_PRICE' } : x)
+                        }))}
+                      />
+                      <span className="font-bold text-zinc-900">
+                        Update as Fixed MRP / Selling Price (₹{formatExactCurrency(chg.newRate)})
+                      </span>
+                    </label>
+
+                    <label className="flex flex-wrap items-center gap-2 p-2 rounded-lg border bg-white cursor-pointer border-zinc-200 hover:border-blue-400">
+                      <input
+                        type="radio"
+                        name={`sync_${ci}`}
+                        checked={chg.action === 'SET_NDP'}
+                        onChange={() => setCatalogSyncPrompt(prev => ({
+                          ...prev,
+                          changes: prev.changes.map((x, idx) => idx === ci ? { ...x, action: 'SET_NDP' } : x)
+                        }))}
+                      />
+                      <span className="font-bold text-zinc-900">Update MRP &amp; Set NDP Cost:</span>
+                      <div className="flex items-center gap-1 ml-auto">
+                        <span className="text-zinc-500">NDP ₹</span>
+                        <input
+                          type="number"
+                          step="any"
+                          value={chg.customNdp}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (chg.action !== 'SET_NDP') {
+                              setCatalogSyncPrompt(prev => ({
+                                ...prev,
+                                changes: prev.changes.map((x, idx) => idx === ci ? { ...x, action: 'SET_NDP' } : x)
+                              }));
+                            }
+                          }}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setCatalogSyncPrompt(prev => ({
+                              ...prev,
+                              changes: prev.changes.map((x, idx) => idx === ci ? { ...x, customNdp: val, action: 'SET_NDP' } : x)
+                            }));
+                          }}
+                          className="w-24 px-2 py-1 bg-zinc-50 border border-zinc-300 rounded-lg font-mono font-bold text-right"
+                        />
+                      </div>
+                    </label>
+
+                    <label className="flex items-center gap-2 p-2 rounded-lg border bg-white cursor-pointer border-zinc-200 hover:border-zinc-400">
+                      <input
+                        type="radio"
+                        name={`sync_${ci}`}
+                        checked={chg.action === 'SKIP'}
+                        onChange={() => setCatalogSyncPrompt(prev => ({
+                          ...prev,
+                          changes: prev.changes.map((x, idx) => idx === ci ? { ...x, action: 'SKIP' } : x)
+                        }))}
+                      />
+                      <span className="font-semibold text-zinc-600">Only apply on this Bill (Do NOT change Main Catalog)</span>
+                    </label>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="px-5 py-3.5 bg-zinc-50 border-t border-zinc-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setCatalogSyncPrompt(null)}
+                className="px-4 py-2 border border-zinc-200 rounded-xl font-semibold text-zinc-600 cursor-pointer"
+              >
+                Back to Edit
+              </button>
+              <button
+                type="button"
+                disabled={isSavingBill}
+                onClick={handleConfirmCatalogSyncAndSaveBill}
+                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1.5"
+              >
+                <Check className="w-4 h-4" />
+                <span>{isSavingBill ? 'Saving...' : 'Confirm & Save Bill'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Printable Estimate / Tax Bill Modal View */}
+      {activePrintInvoice && (() => {
+        const isEst = isDocEstimate(activePrintInvoice);
+        const showBank = (activePrintInvoice.includeBankDetails !== false) && hasBankConfigured;
+        return (
+          <div {...backdropCloseProps(() => setActivePrintInvoice(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop">
+            <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]">
+              <div className="no-print px-6 py-3 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
+                <span className="font-bold text-zinc-900 text-xs flex items-center gap-2">
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                    isEst ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-zinc-900 text-white'
+                  }`}>
+                    {isEst ? 'ESTIMATE' : 'TAX INVOICE / BILL'}
+                  </span>
+                  <span>{activePrintInvoice.invoiceNumber}</span>
+                </span>
+                <div className="flex items-center gap-2">
+                  {!activePrintInvoice._archiveFy && (
+                    <button
+                      onClick={() => {
+                        const target = activePrintInvoice;
+                        setActivePrintInvoice(null);
+                        openEditInvoice(target);
+                      }}
+                      className="px-3 py-1.5 border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" /> Edit
+                    </button>
+                  )}
+                  <button
+                    onClick={() => exportAsPdf(`${isEst ? 'Estimate' : 'Bill'}_${activePrintInvoice.invoiceNumber}.pdf`)}
+                    className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5" /> Save PDF
+                  </button>
+                  <button
+                    onClick={() => previewOrPrint(`${isEst ? 'ESTIMATE' : 'BILL'}_${activePrintInvoice.invoiceNumber}`)}
+                    className="px-3.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-semibold rounded-lg flex items-center gap-1 cursor-pointer"
+                  >
+                    <Printer className="w-3.5 h-3.5" /> Print Preview
+                  </button>
+                  <button
+                    onClick={() => setActivePrintInvoice(null)}
+                    className="text-zinc-400 hover:text-zinc-700 p-1 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-8 print:p-2 overflow-y-auto space-y-5 text-xs print:text-[13px] printable-slip">
+                {/* Bill-Style Header with Clear ESTIMATE vs TAX INVOICE Heading */}
+                <div className="border-b-2 border-zinc-900 print:border-black pb-3 flex justify-between items-start">
+                  <div>
+                    <h1 className="text-xl print:text-2xl font-black text-zinc-900 print:text-black uppercase">
+                      {branchDetails?.storeName || 'SHRISAIMOTOR'}
+                    </h1>
+                    <p className="font-semibold text-zinc-700 print:text-black">
+                      {branchDetails?.branchName || 'Main Auto Spares Branch'}
+                    </p>
+                    {branchDetails?.address && <p className="text-zinc-600 print:text-black print:font-medium">{branchDetails.address}</p>}
+                    {branchDetails?.phone && <p className="text-zinc-600 print:text-black print:font-medium">Ph: {branchDetails.phone}</p>}
+                    {branchDetails?.gstin && <p className="font-mono text-zinc-700 print:text-black font-bold">GSTIN: {branchDetails.gstin}</p>}
+                  </div>
+                  <div className="text-right">
+                    <div className="text-[11px] font-extrabold tracking-widest uppercase text-zinc-500 print:text-black">
+                      {isEst ? 'Estimate' : 'Tax Invoice'}
+                    </div>
+                    <div className="text-base print:text-lg font-black font-mono text-zinc-900 print:text-black mt-0.5">{activePrintInvoice.invoiceNumber}</div>
+                    <div className="text-zinc-600 print:text-black print:font-bold font-mono mt-0.5">
+                      Date: {activePrintInvoice.documentDate || new Date(activePrintInvoice.createdAt).toLocaleDateString('en-IN')}
+                    </div>
+                    {isEst && activePrintInvoice.validityText && (
+                      <div className="text-zinc-500 print:text-black font-mono text-[10px] mt-0.5">{activePrintInvoice.validityText}</div>
+                    )}
+                    <span className="inline-block mt-1 px-2 py-0.5 rounded border border-zinc-200 print:border-black text-[10px] font-bold uppercase text-zinc-600 print:text-black">
+                      {activePrintInvoice.paymentMode}{!isEst && activePrintInvoice.paymentStatus ? ` • ${activePrintInvoice.paymentStatus}` : ''}
+                    </span>
+                  </div>
+                </div>
+
+                {/* Customer Box with Name, Address, Phone & Vehicle Info */}
+                <div className="bg-zinc-50 print:bg-white border border-zinc-300 print:border-black rounded-xl p-3 flex justify-between gap-4">
+                  <div className="space-y-0.5">
+                    <span className="text-[10px] text-zinc-500 print:text-black uppercase font-bold block">
+                      {isEst ? 'Estimate For:' : 'Billed To:'}
+                    </span>
+                    <div className="font-bold text-zinc-900 print:text-black text-sm">{activePrintInvoice.customerName}</div>
+                    {activePrintInvoice.customerAddress && (
+                      <div className="text-zinc-700 print:text-black print:font-medium">{activePrintInvoice.customerAddress}</div>
+                    )}
+                    {activePrintInvoice.customerPhone && (
+                      <div className="text-zinc-600 print:text-black print:font-semibold font-mono">Ph: {activePrintInvoice.customerPhone}</div>
+                    )}
+                    {activePrintInvoice.billDescription && (
+                      <div className="text-zinc-800 print:text-black font-semibold pt-1">Ref / Details: {activePrintInvoice.billDescription}</div>
+                    )}
+                  </div>
+                  {(activePrintInvoice.vehicleNumber || activePrintInvoice.vehicleType || activePrintInvoice.vehicleModel) && (
+                    <div className="text-right shrink-0 space-y-0.5">
+                      <span className="text-[10px] text-zinc-500 print:text-black uppercase font-bold block">Vehicle Details:</span>
+                      {(activePrintInvoice.vehicleType || activePrintInvoice.vehicleModel) && (
+                        <div className="font-semibold text-zinc-800 print:text-black">
+                          {[activePrintInvoice.vehicleType, activePrintInvoice.vehicleModel].filter(Boolean).join(' • ')}
+                        </div>
+                      )}
+                      {activePrintInvoice.vehicleNumber && (
+                        <div className="font-mono font-bold text-zinc-900 print:text-black">{activePrintInvoice.vehicleNumber}</div>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Items Table */}
+                <table className="w-full text-left border-collapse border border-zinc-300 print:border-black">
+                  <thead>
+                    <tr className="bg-zinc-100 print:bg-white border-b border-zinc-300 print:border-black font-bold text-zinc-700 print:text-black uppercase text-[10px] print:text-[11px]">
+                      <th className="py-2 px-2.5 border-r border-zinc-200 print:border-black w-8 text-center">#</th>
+                      <th className="py-2 px-2.5 border-r border-zinc-200 print:border-black">Part Code / Description</th>
+                      <th className="py-2 px-2.5 border-r border-zinc-200 print:border-black text-center w-12">Qty</th>
+                      <th className="py-2 px-2.5 border-r border-zinc-200 print:border-black text-right w-24">Rate (₹)</th>
+                      <th className="py-2 px-2.5 border-r border-zinc-200 print:border-black text-center w-14">GST</th>
+                      <th className="py-2 px-2.5 text-right w-28">Total (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200 print:divide-black font-mono print:font-semibold">
+                    {activePrintInvoice.items?.map((it, idx) => (
+                      <tr key={idx}>
+                        <td className="py-2 px-2.5 border-r border-zinc-200 print:border-black text-center text-zinc-500 print:text-black">{idx + 1}</td>
+                        <td className="py-2 px-2.5 border-r border-zinc-200 print:border-black font-sans font-semibold text-zinc-900 print:text-black">
+                          <div>
+                            {it.partCode && <span className="font-mono font-bold mr-1.5">{it.partCode}</span>}
+                            <span>{it.description}</span>
+                          </div>
+                          {it.subDescription && (
+                            <div className="text-[11px] text-zinc-600 print:text-black mt-0.5">{it.subDescription}</div>
+                          )}
+                        </td>
+                        <td className="py-2 px-2.5 border-r border-zinc-200 print:border-black text-center">{it.qty}</td>
+                        <td className="py-2 px-2.5 border-r border-zinc-200 print:border-black text-right">₹{Number(it.rate).toFixed(2)}</td>
+                        <td className="py-2 px-2.5 border-r border-zinc-200 print:border-black text-center">{it.gst}</td>
+                        <td className="py-2 px-2.5 text-right font-bold">₹{Number(it.total).toFixed(2)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+
+                {/* Bottom Grid: Bank Details + Totals + Signatory */}
+                <div className="border-t-2 border-zinc-900 print:border-black pt-3 grid grid-cols-1 sm:grid-cols-2 gap-4 items-end">
+                  <div className="space-y-2">
+                    {showBank && (
+                      <div className="border border-zinc-300 print:border-black rounded-xl p-2.5 bg-zinc-50/70 print:bg-white space-y-0.5 text-[11px]">
+                        <div className="font-extrabold text-zinc-900 print:text-black uppercase text-[10px]">Bank Details for Payment:</div>
+                        {branchDetails.bankAccountName && <div><strong>A/c Name:</strong> {branchDetails.bankAccountName}</div>}
+                        {branchDetails.bankName && <div><strong>Bank:</strong> {branchDetails.bankName}{branchDetails.bankBranch ? ` (${branchDetails.bankBranch})` : ''}</div>}
+                        {branchDetails.bankAccountNumber && <div className="font-mono"><strong>A/c No:</strong> {branchDetails.bankAccountNumber}</div>}
+                        {branchDetails.bankIfsc && <div className="font-mono"><strong>IFSC:</strong> {branchDetails.bankIfsc}</div>}
+                        {branchDetails.bankUpiId && <div className="font-mono"><strong>UPI:</strong> {branchDetails.bankUpiId}</div>}
+                      </div>
+                    )}
+                    <div className="text-[10px] text-zinc-400 print:text-black print:font-medium">
+                      <p>
+                        {isEst ? 'Computer generated estimate.' : 'Computer generated invoice.'}{' '}
+                        Goods once sold will be exchanged as per store policy.
+                      </p>
+                      {activePrintInvoice.notes && <p className="mt-0.5 text-zinc-500 print:text-black">Note: {activePrintInvoice.notes}</p>}
+                    </div>
+                  </div>
+
+                  <div className="text-right space-y-1 font-mono">
+                    <div className="text-zinc-600 print:text-black print:font-semibold text-xs">
+                      Taxable Value: ₹{Number(activePrintInvoice.subtotal || 0).toFixed(2)}
+                    </div>
+                    <div className="text-zinc-600 print:text-black print:font-semibold text-xs">
+                      GST Tax: ₹{Number(activePrintInvoice.totalTax || 0).toFixed(2)}
+                    </div>
+                    <div className="text-lg font-black text-zinc-900 print:text-black pt-1 border-t border-zinc-300 print:border-black">
+                      Grand Total: ₹{Number(activePrintInvoice.grandTotal || 0).toFixed(2)}
+                    </div>
+                    <div className="pt-4 font-sans text-[10px] font-bold text-zinc-700 print:text-black">
+                      For {branchDetails?.storeName || 'SHRISAIMOTOR'} (Authorized Signatory)
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Delete Confirmation Modal */}
+      <ConfirmModal
+        isOpen={Boolean(invoiceToDelete)}
+        title="Delete Estimate / Bill"
+        message={`Are you sure you want to permanently delete ${invoiceToDelete}? This action cannot be undone.`}
+        confirmText="Yes, Delete"
+        cancelText="Cancel"
+        type="danger"
+        onConfirm={executeDeleteInvoice}
+        onCancel={() => setInvoiceToDelete(null)}
+      />
+
+    </div>
+  );
+}

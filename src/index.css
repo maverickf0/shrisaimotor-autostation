@@ -1,0 +1,176 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    color: #0F172A;
+    background-color: #F4F5F7;
+  }
+}
+
+/* Mouse-friendly, high-visibility scrollbars (especially horizontal table scroll) */
+::-webkit-scrollbar {
+  width: 11px;
+  height: 13px;
+}
+
+::-webkit-scrollbar-track {
+  background: #E2E8F0;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #64748B;
+  border-radius: 9999px;
+  border: 2px solid #E2E8F0;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
+
+::-webkit-scrollbar-corner {
+  background: #E2E8F0;
+}
+
+.custom-h-scroll {
+  scrollbar-width: auto;
+  scrollbar-color: #64748B #E2E8F0;
+}
+
+/* Glassmorphism utility */
+.glass-panel {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.table-row-hover {
+  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Animation keyframes */
+@keyframes fadeInScale {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-pop {
+  animation: fadeInScale 0.15s ease-out forwards;
+}
+
+/* Printable stylesheet for quotations, bills, estimates, chalans and rate sheets */
+@page {
+  size: A4 portrait;
+  margin: 7mm;
+}
+
+@media print {
+  aside,
+  header,
+  .no-print,
+  .print\:hidden {
+    display: none !important;
+  }
+
+  html,
+  body,
+  #root {
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-font-smoothing: auto !important;
+    -moz-osx-font-smoothing: auto !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+  }
+
+  /* High-density crisp black text & borders on prints (prevents laser/inkjet gray halftoning) */
+  .printable-slip {
+    color: #000000 !important;
+    font-size: 12.5px !important;
+    line-height: 1.45 !important;
+  }
+
+  .printable-slip th,
+  .printable-slip td {
+    border-color: #18181b !important;
+    color: #000000 !important;
+  }
+
+  .printable-slip h1,
+  .printable-slip h2,
+  .printable-slip h3,
+  .printable-slip p,
+  .printable-slip div,
+  .printable-slip span,
+  .printable-slip strong,
+  .printable-slip input {
+    color: #000000 !important;
+  }
+
+  /* Preserve intentional colored Exide wordmark / status badges if marked */
+  .printable-slip [data-print-color="keep"] {
+    color: revert !important;
+  }
+
+  /* Reset outer fixed modal overlays so multi-page tables are not clipped during PDF/Print */
+  .fixed.inset-0 {
+    position: static !important;
+    inset: auto !important;
+    background: transparent !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    display: block !important;
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  .fixed.inset-0 > div {
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    box-shadow: none !important;
+    border: none !important;
+    border-radius: 0 !important;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+  .printable-slip, .printable-slip *,
+  .printable-ratelist, .printable-ratelist * {
+    visibility: visible !important;
+  }
+  .printable-slip,
+  .printable-ratelist {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    padding: 4px !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: white !important;
+  }
+}

@@ -1,0 +1,2953 @@
+const fs = require('fs');
+const path = require('path');
+const XLSX = require('xlsx');
+const backupEngine = require('./backupEngine.cjs');
+
+// Production Data Persistence: In packaged app, persist to Windows %APPDATA% so updates never wipe data
+let appDataDir = null;
+try {
+  const electron = require('electron');
+  const app = electron.app || (electron.remote && electron.remote.app);
+  if (app && typeof app.getPath === 'function' && app.isPackaged) {
+    appDataDir = path.join(app.getPath('userData'), 'data');
+  }
+} catch (e) {}
+
+const DEV_DATA_DIR = path.join(__dirname, '..', 'data');
+const DATA_DIR = appDataDir || process.env.AUTOSTATION_DATA_DIR || DEV_DATA_DIR;
+const BACKUPS_DIR = path.join(DATA_DIR, 'backups');
+const DB_FILE = path.join(DATA_DIR, 'price_master_db.json');
+const PREVIOUS_LISTS_FILE = path.join(DATA_DIR, 'previous_lists_db.json');
+
+// Ensure data directories exist
+if (!fs.existsSync(DATA_DIR)) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+if (!fs.existsSync(BACKUPS_DIR)) {
+  fs.mkdirSync(BACKUPS_DIR, { recursive: true });
+}
+
+// In production, seed the database with catalog from bundled template on first run
+if (appDataDir && !fs.existsSync(DB_FILE)) {
+  const seedFile = path.join(DEV_DATA_DIR, 'price_master_db.json');
+  if (fs.existsSync(seedFile)) {
+    try {
+      fs.copyFileSync(seedFile, DB_FILE);
+    } catch (err) {
+      console.log('Error seeding DB from template:', err.message);
+    }
+  }
+}
+
+const DEFAULT_SETTINGS = {
+  storeName: 'Shrisaimotor',
+  branchName: 'Main Auto Spares Branch',
+  branchAddress: '',
+  branchPhone: '',
+  branchGstin: '',
+  dealerCode: '16301',
+  exideDealerName: 'SHREE SAI MOTORS',
+  bankName: '',
+  bankAccountName: '',
+  bankAccountNumber: '',
+  bankIfsc: '',
+  bankBranch: '',
+  bankUpiId: '',
+  calculationMode: 'TIP_MARKUP', // 'NDP_INCL_GST', 'TIP_MARKUP', 'MRP_MARKUP'
+  defaultProfitPercent: 15,     // 15%
+  rounding: 'none',             // 'none' (Exact unrounded pricing by default), 'round_1', 'round_5', 'round_10'
+  displayTaxInclusive: true,    // Show selling price with GST prominently
+  ownerPin: '1234',             // Default PIN for owner login
+  workerPin: '',                // Optional PIN for worker (empty = 1-click access)
+  masterBackupPassword: '',     // Saved password for encrypted auto/mirror .ssmbak backups
+  backupMirrorFolder: '',       // Custom local/USB/Drive folder for auto-mirroring
+  autoMirrorEnabled: true,      // Mirror daily encrypted snapshots automatically
+  autoOneDriveSync: true,       // Auto-detect Windows OneDrive\Shrisaimotor_Backups when no custom mirror set
+  updateRepo: '',               // Optional GitHub public repo override (e.g. "username/shrisaimotor-autostation")
+  lastAutoBackupAt: null,
+  lastAutoBackupFile: null,
+  taxSlabs: ['0%', '5%', '12%', '18%', '28%'],
+  brandRules: {}, // Per-brand default rules: { 'MG India': { mode: 'TIP_MARKUP', profitPercent: 15 } }
+  defaultColumns: ['partCode', 'description', 'mrp', 'sellingPrice', 'purchaseCost', 'profit'],
+  brandColumns: {}, // Per-brand column layout: { 'Exide': ['partCode', 'description', 'warranty', 'mrp', 'sellingPrice', 'purchaseCost', 'profit'] }
+  customColumns: [], // User-created custom columns: [{ id: 'custom_ah', label: 'Capacity (Ah)' }]
+  batteryFitments: ['Tractor', 'Car / SUV', 'Truck / Commercial', '2-Wheeler', 'Inverter / Home UPS', 'E-Rickshaw'],
+  vehicleTypes: ['Tractor', 'Car / SUV', 'Truck / Commercial', 'Harvester', 'Rotavator / Implement', '2-Wheeler', '3-Wheeler / Auto', 'Inverter / Home UPS'],
+  vehicleModels: [
+    'Mahindra 575 DI',
+    'Mahindra Arjun 555 DI',
+    'Swaraj 744 FE',
+    'Swaraj 855 FE',
+    'John Deere 5310',
+    'Sonalika DI 750 III',
+    'Eicher 380',
+    'Farmtrac 60',
+    'New Holland 3630',
+    'Mahindra Bolero Pickup',
+    'Tata Ace Gold',
+    'Maruti Swift / Dzire'
+  ],
+  batteryModels: [
+    { name: 'XP880 (88Ah)', warranty: '45G + 20P', totalMonths: 45, prorataMonths: 20, capacityAh: '88Ah' },
+    { name: 'JK88L Tractor', warranty: '45G + 20P', totalMonths: 45, prorataMonths: 20, capacityAh: '88Ah' },
+    { name: 'MLDIN50', warranty: '45G + 20P', totalMonths: 45, prorataMonths: 20, capacityAh: '50Ah' },
+    { name: 'IMTT1500 Inverter', warranty: '60M (36F+24P)', totalMonths: 60, prorataMonths: 24, capacityAh: '150Ah' }
+  ],
+  batteryChalanColumns: [
+    'billNumber', 'chalanNumber', 'saleDate', 'customerName', 'customerAddress',
+    'customerPhone', 'batteryFitment', 'batteryModel', 'serialNumber', 'warranty',
+    'freePeriod', 'prorataPeriod', 'paidAmount', 'replacementBattery'
+  ],
+  profitBrackets: [
+    { id: 'br_1', name: 'Low Margin (10%)', mode: 'TIP_MARKUP', profitPercent: 10 },
+    { id: 'br_2', name: 'Standard Store (15%)', mode: 'TIP_MARKUP', profitPercent: 15 },
+    { id: 'br_3', name: 'High Margin (25%)', mode: 'TIP_MARKUP', profitPercent: 25 },
+    { id: 'br_4', name: 'MRP Counter (+10%)', mode: 'MRP_MARKUP', profitPercent: 10 }
+  ],
+  slabRules: [
+    { id: 'slab_1', minNdp: 0, maxNdp: 500, mode: 'TIP_MARKUP', profitPercent: 25, enabled: false },
+    { id: 'slab_2', minNdp: 501, maxNdp: 5000, mode: 'TIP_MARKUP', profitPercent: 18, enabled: false },
+    { id: 'slab_3', minNdp: 5001, maxNdp: 9999999, mode: 'TIP_MARKUP', profitPercent: 12, enabled: false }
+  ]
+};
+
+function normalizeMode(mode) {
+  if (!mode || mode === 'NDP_MARKUP' || mode === 'TARGET_MARGIN') return 'TIP_MARKUP';
+  if (mode === 'MRP_DISCOUNT') return 'MRP_MARKUP';
+  return mode;
+}
+
+function roundPrice(val, method) {
+  if (isNaN(val)) return 0;
+  switch (method) {
+    case 'round_1':
+      return Math.round(val);
+    case 'round_5':
+      return Math.round(val / 5) * 5;
+    case 'round_10':
+      return Math.round(val / 10) * 10;
+    default:
+      return Number(val.toFixed(2));
+  }
+}
+
+/**
+ * Calculates selling price, TIP (Tax-Inclusive Purchase), and profit for an item.
+ * Modes:
+ *  - NDP_INCL_GST: NDP already includes GST -> Final = NDP * (1 + profit%)
+ *  - TIP_MARKUP:   NDP excludes GST -> TIP = NDP * (1 + GST%) -> Final = TIP * (1 + profit%)
+ *  - MRP_MARKUP:   MRP already includes GST -> Final = MRP * (1 + profit%)
+ *  - FIXED_PRICE:  Fixed final customer selling price (₹)
+ *  - FIXED_PROFIT: Fixed profit (₹) added on top of purchase cost (TIP or NDP)
+ */
+function resolveBrandRule(settings, brandName) {
+  const rules = settings?.brandRules || {};
+  if (!brandName) return null;
+  if (rules[brandName]) return rules[brandName];
+  const lower = String(brandName).trim().toLowerCase();
+  const key = Object.keys(rules).find(k => k.toLowerCase() === lower);
+  return key ? rules[key] : null;
+}
+
+function calculateItemPricing(item, settings) {
+  const ndp = Number(item.ndp) || 0;
+  const mrp = Number(item.mrp) || 0;
+  const gstRate = parseFloat(String(item.gst || '0').replace('%', '')) || 0;
+
+  // Priority: 1. Item custom override -> 2. Brand default rule -> 3. Fallback default
+  const brandRule = resolveBrandRule(settings, item.brand || 'MG India');
+  let mode = normalizeMode(brandRule?.mode || settings.calculationMode);
+  let percent = brandRule ? (Number(brandRule.profitPercent) || 0) : (Number(settings.defaultProfitPercent) || 0);
+  let isOverride = false;
+  let fixedAmount = null;
+  let bracketName = null;
+  let ruleSource = brandRule ? 'BRAND' : 'DEFAULT';
+
+  // Check if item has custom override
+  if (item.pricingOverride && item.pricingOverride.mode) {
+    mode = normalizeMode(item.pricingOverride.mode);
+    percent = Number(item.pricingOverride.value) || 0;
+    bracketName = item.pricingOverride.bracketName || null;
+    if (mode === 'FIXED_PRICE' || mode === 'FIXED_PROFIT') {
+      fixedAmount = Number(item.pricingOverride.value) || 0;
+    }
+    isOverride = true;
+    ruleSource = 'PRODUCT';
+  } else if (!brandRule && settings.slabRules && settings.slabRules.length > 0) {
+    // Check slab rules if enabled
+    const matchingSlab = settings.slabRules.find(s => s.enabled && ndp >= s.minNdp && ndp <= s.maxNdp);
+    if (matchingSlab) {
+      mode = normalizeMode(matchingSlab.mode);
+      percent = Number(matchingSlab.profitPercent) || 0;
+    }
+  }
+
+  // Purchase cost calculation: TIP = NDP + GST (unless NDP already includes GST)
+  const ndpIncludesGst = mode === 'NDP_INCL_GST' || Boolean(item.ndpIncludesGst);
+  const tip = ndpIncludesGst
+    ? Number(ndp.toFixed(2))
+    : Number((ndp * (1 + gstRate / 100)).toFixed(2));
+
+  let rawFinalPrice = 0;
+
+  switch (mode) {
+    case 'NDP_INCL_GST':
+      // NDP already includes GST -> Final = NDP + Profit %
+      rawFinalPrice = ndp * (1 + (percent / 100));
+      break;
+
+    case 'MRP_MARKUP':
+      // MRP already includes GST -> Final = MRP + Profit % (NO extra GST added)
+      rawFinalPrice = mrp * (1 + (percent / 100));
+      break;
+
+    case 'FIXED_PRICE':
+      // Exact fixed selling price (inclusive of tax)
+      rawFinalPrice = fixedAmount !== null ? fixedAmount : mrp;
+      break;
+
+    case 'FIXED_PROFIT':
+      // Fixed rupee profit added on purchase cost (TIP or NDP)
+      rawFinalPrice = tip + (fixedAmount !== null ? fixedAmount : 0);
+      break;
+
+    case 'TIP_MARKUP':
+    default:
+      // TIP = NDP + GST -> Final = TIP + (Profit % of TIP)
+      rawFinalPrice = tip * (1 + (percent / 100));
+      break;
+  }
+
+  const finalPriceWithTax = roundPrice(rawFinalPrice, settings.rounding);
+  const sellingPriceExclTax = gstRate > 0
+    ? Number((finalPriceWithTax / (1 + gstRate / 100)).toFixed(2))
+    : finalPriceWithTax;
+  const taxAmount = Number((finalPriceWithTax - sellingPriceExclTax).toFixed(2));
+
+  // Net profit compared against effective landed purchase cost (TIP / tax-incl. NDP)
+  const profitAmount = Number((finalPriceWithTax - tip).toFixed(2));
+  const profitPercentOnCost = tip > 0 ? Number(((profitAmount / tip) * 100).toFixed(2)) : 0;
+  const profitPercentOnMRP = mrp > 0 ? Number((((finalPriceWithTax - mrp) / mrp) * 100).toFixed(2)) : 0;
+
+  let label = `Cost + GST +${percent}%`;
+  if (mode === 'NDP_INCL_GST') label = `Cost (GST Incl) +${percent}%`;
+  else if (mode === 'MRP_MARKUP') label = `MRP +${percent}%`;
+  else if (mode === 'FIXED_PRICE') label = `Fixed ₹${fixedAmount}`;
+  else if (mode === 'FIXED_PROFIT') label = `+₹${fixedAmount} Profit`;
+  if (bracketName) label = `${bracketName} (${label})`;
+
+  return {
+    ...item,
+    tip,
+    ndpIncludesGst,
+    pricingRule: {
+      mode,
+      percent,
+      fixedAmount,
+      isOverride,
+      ruleSource,
+      bracketName,
+      label
+    },
+    sellingPriceExclTax,
+    taxAmount,
+    finalPriceWithTax,
+    profitAmount,
+    profitPercentOnCost,
+    profitPercentOnMRP
+  };
+}
+
+/**
+ * Loads entire database from disk.
+ */
+function loadData() {
+  if (!fs.existsSync(DB_FILE)) {
+    return {
+      settings: DEFAULT_SETTINGS,
+      metadata: { lastUpdated: null, activeListTitle: 'No price list uploaded yet' },
+      products: {},
+      history: []
+    };
+  }
+
+  try {
+    const raw = fs.readFileSync(DB_FILE, 'utf8');
+    const db = JSON.parse(raw);
+    db.settings = { ...DEFAULT_SETTINGS, ...(db.settings || {}) };
+    db.settings.calculationMode = normalizeMode(db.settings.calculationMode);
+    if (!Array.isArray(db.settings.taxSlabs) || db.settings.taxSlabs.length === 0) {
+      db.settings.taxSlabs = [...DEFAULT_SETTINGS.taxSlabs];
+    }
+    if (!Array.isArray(db.settings.defaultColumns) || db.settings.defaultColumns.length === 0) {
+      db.settings.defaultColumns = [...DEFAULT_SETTINGS.defaultColumns];
+    }
+    if (!db.settings.brandColumns || typeof db.settings.brandColumns !== 'object') {
+      db.settings.brandColumns = {};
+    }
+    if (!Array.isArray(db.settings.customColumns)) {
+      db.settings.customColumns = [];
+    }
+    if (!Array.isArray(db.settings.profitBrackets) || db.settings.profitBrackets.length === 0) {
+      db.settings.profitBrackets = [...DEFAULT_SETTINGS.profitBrackets];
+    }
+    // Exact price default: do not round off values
+    if (!db.settings.rounding || db.settings.rounding === 'round_1') {
+      db.settings.rounding = 'none';
+    }
+    db.partReplacements = db.partReplacements || {};
+    db.partHistoryRecords = db.partHistoryRecords || [];
+    db.customBrands = db.customBrands || [];
+
+    // AutoStation OS Modular Tables
+    db.invoices = db.invoices || [];
+    db.quotations = db.quotations || [];
+    db.batterySales = db.batterySales || [];
+    db.exideClaimSheets = db.exideClaimSheets || [];
+    db.serviceJobCards = db.serviceJobCards || [];
+    db.productCategories = db.productCategories || ['Spare Parts', 'Tractor Implements', 'Batteries', 'Lubricants & Oils', 'Accessories'];
+
+    // Ensure every product has a brand tag
+    if (db.products) {
+      for (const [code, item] of Object.entries(db.products)) {
+        if (!item.brand) {
+          if (code.startsWith('BOSCH-')) item.brand = 'Bosch';
+          else if (code.startsWith('TRAC-')) item.brand = 'Tractor Implements';
+          else item.brand = 'MG India';
+        }
+      }
+    }
+    return db;
+  } catch (err) {
+    console.error('Failed to parse DB_FILE:', err);
+    return {
+      settings: DEFAULT_SETTINGS,
+      metadata: { lastUpdated: null, activeListTitle: 'Error loading database' },
+      products: {},
+      history: [],
+      partReplacements: {},
+      partHistoryRecords: []
+    };
+  }
+}
+
+/**
+ * Saves database to disk using crash-safe atomic write.
+ */
+function saveData(db) {
+  backupEngine.atomicWriteFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+  return true;
+}
+
+/**
+ * Creates a backup file in data/backups/
+ */
+function createBackup(db, reason = 'auto') {
+  const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupFilename = `backup_${reason}_${timestamp}.json`;
+  const backupPath = path.join(BACKUPS_DIR, backupFilename);
+  backupEngine.atomicWriteFileSync(backupPath, JSON.stringify(db, null, 2), 'utf8');
+  return { filename: backupFilename, path: backupPath };
+}
+
+/**
+ * Separate Database File for Previously Uploaded Lists (previous_lists_db.json)
+ */
+function loadPreviousLists() {
+  if (!fs.existsSync(PREVIOUS_LISTS_FILE)) {
+    return { lists: [] };
+  }
+  try {
+    const raw = fs.readFileSync(PREVIOUS_LISTS_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    return { lists: Array.isArray(parsed.lists) ? parsed.lists : [] };
+  } catch (err) {
+    console.error('Failed to parse PREVIOUS_LISTS_FILE:', err);
+    return { lists: [] };
+  }
+}
+
+function savePreviousLists(data) {
+  backupEngine.atomicWriteFileSync(PREVIOUS_LISTS_FILE, JSON.stringify(data, null, 2), 'utf8');
+  return true;
+}
+
+function saveUploadedListRecord(parsedResult, targetBrand, summary = {}) {
+  const prevDb = loadPreviousLists();
+  const listId = summary.importId || `list_${Date.now()}`;
+  const entry = {
+    listId,
+    timestamp: summary.timestamp || new Date().toISOString(),
+    filename: parsedResult.metadata?.filename || 'Uploaded Price List',
+    docTitle: parsedResult.metadata?.docTitle || parsedResult.metadata?.filename || 'Supplier Price List',
+    brand: targetBrand || 'MG India',
+    totalItems: parsedResult.items?.length || 0,
+    summary: {
+      newCount: summary.newCount || 0,
+      changedCount: summary.changedCount || 0,
+      discontinuedCount: summary.discontinuedCount || 0,
+      unchangedCount: summary.unchangedCount || 0,
+      keptOldCount: summary.keptOldCount || 0
+    },
+    items: (parsedResult.items || []).map(it => ({
+      partCode: it.partCode,
+      description: it.description,
+      hsn: it.hsn || '84329090',
+      gst: it.gst || '18%',
+      ndp: Number(it.ndp) || 0,
+      mrp: Number(it.mrp) || 0,
+      warranty: it.warranty || null,
+      customFields: it.customFields || null,
+      brand: it.brand || targetBrand || 'MG India',
+      oldSku: it.oldSku || null
+    }))
+  };
+
+  prevDb.lists.unshift(entry);
+  // Keep up to 30 full uploaded lists in separate DB file
+  prevDb.lists = prevDb.lists.slice(0, 30);
+  savePreviousLists(prevDb);
+  return entry;
+}
+
+function getPreviousLists() {
+  const prevDb = loadPreviousLists();
+  return prevDb.lists.map(({ items, ...meta }) => ({
+    ...meta,
+    itemCount: Array.isArray(items) ? items.length : meta.totalItems
+  }));
+}
+
+function getPreviousListDetails(listId) {
+  const prevDb = loadPreviousLists();
+  return prevDb.lists.find(l => l.listId === listId) || null;
+}
+
+function deletePreviousList(listId) {
+  const prevDb = loadPreviousLists();
+  prevDb.lists = prevDb.lists.filter(l => l.listId !== listId);
+  savePreviousLists(prevDb);
+  return { success: true };
+}
+
+function deleteHistoryRecord(importId) {
+  const db = loadData();
+  db.history = (db.history || []).filter(h => h.importId !== importId);
+  saveData(db);
+  return { success: true };
+}
+
+function deleteBackupFile(filename) {
+  const safeName = path.basename(String(filename || ''));
+  if (!safeName || !safeName.endsWith('.json')) {
+    throw new Error('Invalid backup filename');
+  }
+  const backupPath = path.join(BACKUPS_DIR, safeName);
+  if (fs.existsSync(backupPath)) {
+    fs.unlinkSync(backupPath);
+  }
+  return { success: true };
+}
+
+function comparePreviousLists(listIdA = 'CURRENT', listIdB) {
+  const db = loadData();
+  let itemsA = [];
+  if (listIdA === 'CURRENT') {
+    itemsA = Object.values(db.products || {});
+  } else {
+    const listA = getPreviousListDetails(listIdA);
+    if (listA) itemsA = listA.items || [];
+  }
+
+  let productsB = db.products || {};
+  let targetBrand = null;
+  if (listIdB && listIdB !== 'CURRENT') {
+    const listB = getPreviousListDetails(listIdB);
+    if (listB) {
+      targetBrand = listB.brand || null;
+      productsB = {};
+      for (const it of (listB.items || [])) {
+        productsB[it.partCode] = it;
+      }
+    }
+  }
+
+  return comparePriceLists(itemsA, productsB, targetBrand);
+}
+
+function normalizeSkuKey(code) {
+  return String(code || '').trim().replace(/\s+/g, ' ').toUpperCase();
+}
+
+function looseSkuKey(code) {
+  return normalizeSkuKey(code).replace(/\s+/g, '');
+}
+
+function buildSkuLookupIndex(productsMap) {
+  const exactMap = new Map();
+  const looseMap = new Map();
+  const oldSkuMap = new Map();
+  for (const [key, item] of Object.entries(productsMap || {})) {
+    const norm = normalizeSkuKey(key);
+    exactMap.set(norm, { key, item });
+    const loose = looseSkuKey(key);
+    if (loose && !looseMap.has(loose)) {
+      looseMap.set(loose, { key, item });
+    } else if (loose && looseMap.has(loose)) {
+      looseMap.set(loose, null); // ambiguous loose match, skip fuzzy
+    }
+    if (Array.isArray(item?.previousPartCodes)) {
+      for (const oldC of item.previousPartCodes) {
+        const oldNorm = normalizeSkuKey(oldC);
+        if (oldNorm && !oldSkuMap.has(oldNorm)) {
+          oldSkuMap.set(oldNorm, { key, item });
+        }
+      }
+    }
+  }
+  return { exactMap, looseMap, oldSkuMap };
+}
+
+function lookupProductEntry(lookupIndex, rawCode) {
+  const norm = normalizeSkuKey(rawCode);
+  if (!norm) return null;
+  if (lookupIndex.exactMap.has(norm)) return lookupIndex.exactMap.get(norm);
+  const loose = looseSkuKey(norm);
+  const looseHit = loose ? lookupIndex.looseMap.get(loose) : null;
+  if (looseHit) return looseHit;
+  if (lookupIndex.oldSkuMap.has(norm)) return lookupIndex.oldSkuMap.get(norm);
+  return null;
+}
+
+function resolveSyncFields(syncFields) {
+  return {
+    description: syncFields?.description !== false,
+    ndp: syncFields?.ndp !== false,
+    mrp: syncFields?.mrp !== false,
+    gst: syncFields?.gst !== false,
+    hsn: syncFields?.hsn !== false,
+    warranty: syncFields?.warranty !== false,
+    oldSku: syncFields?.oldSku !== false,
+    customFields: syncFields?.customFields !== false
+  };
+}
+
+/**
+ * Ingests newly parsed PDF items, compares with existing products,
+ * updates prices (respecting keepExistingPriceCodes, syncFields, & oldSku merges), preserves overrides,
+ * logs audit history, saves to separate previous_lists_db.json, and creates backup.
+ */
+function ingestParsedPDF(parsedResult, customSettings, options = {}) {
+  const db = loadData();
+  const settings = customSettings || db.settings;
+  settings.calculationMode = normalizeMode(settings.calculationMode);
+
+  // Create automatic backup before modification
+  const backupInfo = createBackup(db, 'pre_import');
+
+  const existingProducts = db.products || {};
+  const existingLookup = buildSkuLookupIndex(existingProducts);
+  const syncFields = resolveSyncFields(options.syncFields);
+  const newProducts = {};
+  let newCount = 0;
+  let priceChangeCount = 0;
+  let unchangedCount = 0;
+  let keptOldCount = 0;
+
+  const now = new Date().toISOString();
+  const processedExistingKeys = new Set();
+  const newCodesSet = new Set();
+  const keepExistingPriceSet = new Set((options.keepExistingPriceCodes || []).map(c => normalizeSkuKey(c)));
+  const resetFixedOverrideSet = new Set((options.resetFixedPriceCodes || []).map(c => normalizeSkuKey(c)));
+  const mergedOldCodesToRemove = new Set();
+
+  // Determine brand for this import batch
+  const targetBrand = (options.brand && String(options.brand).trim()) || 'MG India';
+  db.settings = settings;
+  db.settings.brandRules = db.settings.brandRules || {};
+  if (options.brandRule && options.brandRule.mode) {
+    db.settings.brandRules[targetBrand] = {
+      mode: normalizeMode(options.brandRule.mode),
+      profitPercent: Number(options.brandRule.profitPercent) || 0
+    };
+  }
+  db.customBrands = db.customBrands || [];
+  if (!db.customBrands.some(b => b.toLowerCase() === targetBrand.toLowerCase())) {
+    db.customBrands.push(targetBrand);
+  }
+  // Auto-enable Warranty / mapped custom columns for this brand if imported items contain them
+  db.settings.brandColumns = db.settings.brandColumns || {};
+  db.settings.customColumns = Array.isArray(db.settings.customColumns) ? db.settings.customColumns : [];
+  if (Array.isArray(options.newCustomColumns) && options.newCustomColumns.length > 0) {
+    for (const nc of options.newCustomColumns) {
+      if (nc && nc.id && nc.label && !db.settings.customColumns.some(c => c.id === nc.id)) {
+        db.settings.customColumns.push({ id: nc.id, label: String(nc.label).trim() });
+      }
+    }
+  }
+
+  const hasImportedWarranty = parsedResult.items.some(it => it.warranty && String(it.warranty).trim() !== '');
+  const importedCustomIds = Array.from(new Set(
+    parsedResult.items.flatMap(it => it.customFields ? Object.keys(it.customFields) : [])
+  ));
+  if (hasImportedWarranty || importedCustomIds.length > 0) {
+    const existingBrandCols = Array.isArray(db.settings.brandColumns[targetBrand]) && db.settings.brandColumns[targetBrand].length > 0
+      ? [...db.settings.brandColumns[targetBrand]]
+      : [...(db.settings.defaultColumns || DEFAULT_SETTINGS.defaultColumns)];
+    if (hasImportedWarranty && !existingBrandCols.includes('warranty')) {
+      const descIdx = existingBrandCols.indexOf('description');
+      if (descIdx !== -1) existingBrandCols.splice(descIdx + 1, 0, 'warranty');
+      else existingBrandCols.push('warranty');
+    }
+    for (const cid of importedCustomIds) {
+      if (!existingBrandCols.includes(cid)) {
+        const mrpIdx = existingBrandCols.indexOf('mrp');
+        if (mrpIdx !== -1) existingBrandCols.splice(mrpIdx, 0, cid);
+        else existingBrandCols.push(cid);
+      }
+    }
+    db.settings.brandColumns[targetBrand] = existingBrandCols;
+  }
+
+  const isWholeCatalogReplace = Boolean(options.replaceEntireCatalog);
+
+  // Regular store list choices from options
+  const addAllNewToRegular = Boolean(options.addNewToRegular);
+  const selectedNewRegularSet = new Set(options.selectedNewRegularCodes || []);
+  const removeDiscontinuedFromRegular = Boolean(options.removeDiscontinuedFromRegular);
+  const uploadBracketOverride = options.regularBracketOverride || null;
+
+  for (const rawItem of parsedResult.items) {
+    const rawCodeNorm = normalizeSkuKey(rawItem.partCode);
+    if (!rawCodeNorm) continue;
+
+    // Check if this uploaded item maps from an Old SKU or matches existing SKU (case-insensitive / space-insensitive)
+    const itemOldSku = rawItem.oldSku ? normalizeSkuKey(rawItem.oldSku) : null;
+    const matchedEntry = lookupProductEntry(existingLookup, rawCodeNorm);
+    let existing = matchedEntry ? matchedEntry.item : null;
+    const code = matchedEntry ? matchedEntry.key : rawCodeNorm;
+    let matchedOldProduct = null;
+
+    if (itemOldSku && itemOldSku !== code) {
+      const oldHit = lookupProductEntry(existingLookup, itemOldSku);
+      if (oldHit) {
+        matchedOldProduct = oldHit.item;
+        mergedOldCodesToRemove.add(oldHit.key);
+        if (!existing) {
+          existing = matchedOldProduct;
+        }
+      }
+    }
+
+    if (matchedEntry) processedExistingKeys.add(matchedEntry.key);
+    newCodesSet.add(code);
+
+    const item = { ...rawItem, partCode: code };
+    // Selective Column Sync on existing products (e.g. Exide MRP-only upload keeps existing NDP!)
+    if (existing) {
+      if (!syncFields.ndp) item.ndp = existing.ndp;
+      if (!syncFields.mrp) item.mrp = existing.mrp;
+      if (!syncFields.description) item.description = existing.description;
+      if (!syncFields.gst) item.gst = existing.gst;
+      if (!syncFields.hsn) item.hsn = existing.hsn;
+      if (!syncFields.warranty) {
+        item.warranty = existing.warranty;
+        item.warrantyMeta = existing.warrantyMeta;
+      }
+    }
+
+    let priceChange = null;
+    let preservedOverride = existing ? existing.pricingOverride : null;
+    if (resetFixedOverrideSet.has(code) || resetFixedOverrideSet.has(rawCodeNorm)) {
+      preservedOverride = null; // User opted to reset fixed price back to brand rule
+    }
+    let preservedRegularlySold = existing ? Boolean(existing.isRegularlySold) : false;
+
+    if (!existing) {
+      newCount++;
+      if (addAllNewToRegular || selectedNewRegularSet.has(code) || selectedNewRegularSet.has(rawCodeNorm)) {
+        preservedRegularlySold = true;
+        if (uploadBracketOverride) {
+          preservedOverride = uploadBracketOverride;
+        }
+      }
+    } else {
+      const keepOldPrice = keepExistingPriceSet.has(code) || keepExistingPriceSet.has(rawCodeNorm);
+
+      if (keepOldPrice) {
+        // User explicitly chose to keep existing price instead of updating to new file's price
+        keptOldCount++;
+        item.ndp = existing.ndp;
+        item.mrp = existing.mrp;
+        item.gst = existing.gst || item.gst;
+        item.priceHistory = existing.priceHistory || [];
+        priceChange = existing.priceChange || null;
+      } else {
+        const ndpChanged = existing.ndp !== item.ndp;
+        const mrpChanged = existing.mrp !== item.mrp;
+
+        if (ndpChanged || mrpChanged) {
+          priceChangeCount++;
+          const ndpDiff = item.ndp - existing.ndp;
+          const ndpPct = existing.ndp > 0 ? Number(((ndpDiff / existing.ndp) * 100).toFixed(1)) : 0;
+          const mrpDiff = item.mrp - existing.mrp;
+          const mrpPct = existing.mrp > 0 ? Number(((mrpDiff / existing.mrp) * 100).toFixed(1)) : 0;
+
+          priceChange = {
+            oldNdp: existing.ndp,
+            newNdp: item.ndp,
+            ndpDiff,
+            ndpPct,
+            oldMrp: existing.mrp,
+            newMrp: item.mrp,
+            mrpDiff,
+            mrpPct,
+            changedAt: now
+          };
+
+          const historyTimeline = existing.priceHistory ? [...existing.priceHistory] : [];
+          historyTimeline.unshift({
+            date: now,
+            sourceFile: parsedResult.metadata?.filename || 'Supplier Update',
+            ndp: existing.ndp,
+            mrp: existing.mrp,
+            sellingPrice: existing.finalPriceWithTax || existing.sellingPriceExclTax
+          });
+          item.priceHistory = historyTimeline.slice(0, 20);
+        } else {
+          unchangedCount++;
+          item.priceHistory = existing.priceHistory || [];
+          priceChange = existing.priceChange || null;
+        }
+      }
+    }
+
+    let previousPartCodes = Array.from(new Set([
+      ...(existing?.previousPartCodes || []),
+      ...(matchedOldProduct?.previousPartCodes || []),
+      ...(syncFields.oldSku && itemOldSku && itemOldSku !== code ? [itemOldSku] : [])
+    ]));
+
+    // Register old SKU supersession mapping if oldSku detected
+    if (syncFields.oldSku && itemOldSku && itemOldSku !== code) {
+      db.partReplacements = db.partReplacements || {};
+      db.partReplacements[itemOldSku] = {
+        newPartCode: code,
+        reason: 'Updated via supplier list upload',
+        date: now,
+        description: item.description
+      };
+      db.partHistoryRecords = (db.partHistoryRecords || []).filter(r => r.oldPartCode !== itemOldSku);
+      db.partHistoryRecords.unshift({
+        id: `sup_${Date.now()}_${code}`,
+        oldPartCode: itemOldSku,
+        newPartCode: code,
+        description: item.description,
+        reason: 'Updated via supplier list upload',
+        date: now,
+        oldNdp: matchedOldProduct?.ndp ?? null,
+        newNdp: item.ndp,
+        oldMrp: matchedOldProduct?.mrp ?? null,
+        newMrp: item.mrp
+      });
+    }
+
+    const merged = {
+      ...item,
+      brand: item.brand || targetBrand,
+      warranty: item.warranty !== undefined ? item.warranty : existing?.warranty,
+      warrantyMeta: item.warrantyMeta !== undefined ? item.warrantyMeta : existing?.warrantyMeta,
+      customFields: syncFields.customFields
+        ? {
+            ...(existing?.customFields || {}),
+            ...(item.customFields || {})
+          }
+        : { ...(existing?.customFields || {}) },
+      ndpIncludesGst: !syncFields.ndp
+        ? Boolean(existing?.ndpIncludesGst)
+        : (options.ndpIncludesGst !== undefined ? Boolean(options.ndpIncludesGst) : Boolean(existing?.ndpIncludesGst)),
+      isRegularlySold: preservedRegularlySold,
+      pricingOverride: preservedOverride,
+      previousPartCodes,
+      supersededBy: null,
+      priceChange,
+      updatedAt: now
+    };
+    if (Object.keys(merged.customFields).length === 0) {
+      delete merged.customFields;
+    }
+
+    const calculated = calculateItemPricing(merged, settings);
+    newProducts[code] = calculated;
+  }
+
+  // Preserve existing products that were not in the new upload (excluding merged old SKUs)
+  for (const [code, item] of Object.entries(existingProducts)) {
+    if (mergedOldCodesToRemove.has(code) || processedExistingKeys.has(code)) continue;
+    if (!newCodesSet.has(code)) {
+      const isSameBrand = (item.brand || 'MG India').toLowerCase() === targetBrand.toLowerCase();
+      if (!isWholeCatalogReplace && !isSameBrand) {
+        newProducts[code] = item;
+      } else {
+        let isRegular = Boolean(item.isRegularlySold);
+        if (removeDiscontinuedFromRegular) {
+          isRegular = false;
+        }
+        newProducts[code] = {
+          ...item,
+          isRegularlySold: isRegular,
+          isDiscontinued: Boolean(options.keepDiscontinuedInCatalog),
+          updatedAt: now
+        };
+      }
+    }
+  }
+
+  const importId = 'import_' + Date.now();
+  const discontinuedCount = Object.keys(existingProducts).filter(k =>
+    !newCodesSet.has(k) &&
+    !processedExistingKeys.has(k) &&
+    !mergedOldCodesToRemove.has(k) &&
+    (existingProducts[k].brand || 'MG India').toLowerCase() === targetBrand.toLowerCase()
+  ).length;
+
+  const importRecord = {
+    importId,
+    timestamp: now,
+    filename: parsedResult.metadata?.filename || 'Uploaded File',
+    docTitle: parsedResult.metadata?.docTitle || parsedResult.metadata?.filename || 'Supplier Price List',
+    totalPages: parsedResult.metadata?.totalPages || 1,
+    totalItems: parsedResult.items.length,
+    newItemsCount: newCount,
+    priceChangedCount: priceChangeCount,
+    keptOldCount,
+    discontinuedCount,
+    unchangedCount,
+    backupFile: backupInfo.filename,
+    brand: targetBrand
+  };
+
+  // Save uploaded list separately into previous_lists_db.json
+  saveUploadedListRecord(parsedResult, targetBrand, {
+    importId,
+    timestamp: now,
+    newCount,
+    changedCount: priceChangeCount,
+    discontinuedCount,
+    unchangedCount,
+    keptOldCount
+  });
+
+  db.history = db.history || [];
+  db.history.unshift(importRecord);
+  db.products = newProducts;
+  db.settings = settings;
+  db.metadata = {
+    lastUpdated: now,
+    activeListTitle: importRecord.docTitle,
+    activeFilename: importRecord.filename,
+    totalItems: Object.keys(newProducts).length
+  };
+
+  saveData(db);
+
+  return {
+    success: true,
+    importRecord,
+    totalItems: Object.keys(newProducts).length,
+    newItemsCount: newCount,
+    priceChangedCount: priceChangeCount,
+    keptOldCount,
+    discontinuedCount,
+    unchangedCount
+  };
+}
+
+/**
+ * Compares an array of new items against existing database products.
+ * If targetBrand is provided, only compares against products belonging to that brand.
+ */
+function comparePriceLists(newItems, existingProducts = null, targetBrand = null, options = {}) {
+  const db = loadData();
+  const allProducts = existingProducts || db.products || {};
+  const settings = db.settings || DEFAULT_SETTINGS;
+  const syncFields = resolveSyncFields(options?.syncFields);
+
+  let currentProducts = allProducts;
+  if (targetBrand && targetBrand !== 'ALL') {
+    currentProducts = {};
+    for (const [code, item] of Object.entries(allProducts)) {
+      if ((item.brand || 'MG India').toLowerCase() === String(targetBrand).toLowerCase()) {
+        currentProducts[code] = item;
+      }
+    }
+  }
+
+  const lookupIndex = buildSkuLookupIndex(currentProducts);
+  const matchedExistingKeys = new Set();
+
+  const newProducts = [];
+  const priceChangedProducts = [];
+  const fixedPriceAlerts = [];
+  const discontinuedProducts = [];
+  const unchangedProducts = [];
+  let unchangedCount = 0;
+
+  for (const rawItem of newItems) {
+    const rawCodeNorm = normalizeSkuKey(rawItem.partCode);
+    const matchedEntry = lookupProductEntry(lookupIndex, rawCodeNorm);
+    const existing = matchedEntry ? matchedEntry.item : null;
+    const code = matchedEntry ? matchedEntry.key : rawCodeNorm;
+    if (matchedEntry) matchedExistingKeys.add(matchedEntry.key);
+
+    const item = {
+      ...rawItem,
+      partCode: code,
+      ndp: existing && !syncFields.ndp ? existing.ndp : rawItem.ndp,
+      mrp: existing && !syncFields.mrp ? existing.mrp : rawItem.mrp,
+      description: existing && !syncFields.description ? existing.description : rawItem.description,
+      gst: existing && !syncFields.gst ? existing.gst : rawItem.gst,
+      hsn: existing && !syncFields.hsn ? existing.hsn : rawItem.hsn,
+      warranty: existing && !syncFields.warranty ? existing.warranty : rawItem.warranty
+    };
+
+    const itemSettings = targetBrand
+      ? { ...settings, brandRules: settings.brandRules }
+      : settings;
+    const calculated = calculateItemPricing({ ...item, brand: item.brand || targetBrand || 'MG India' }, itemSettings);
+
+    if (!existing) {
+      newProducts.push({
+        ...calculated,
+        brand: item.brand || targetBrand || 'MG India',
+        isNew: true
+      });
+    } else {
+      const ndpChanged = syncFields.ndp && existing.ndp !== item.ndp;
+      const mrpChanged = syncFields.mrp && existing.mrp !== item.mrp;
+      const isFixedOverride = Boolean(
+        existing.pricingOverride &&
+        (existing.pricingOverride.mode === 'FIXED_PRICE' || existing.pricingOverride.mode === 'FIXED_PROFIT')
+      );
+
+      if (isFixedOverride) {
+        fixedPriceAlerts.push({
+          partCode: code,
+          description: existing.description || item.description,
+          brand: existing.brand || targetBrand || 'MG India',
+          fixedMode: existing.pricingOverride.mode,
+          fixedValue: existing.pricingOverride.value,
+          previousNdp: existing.ndp,
+          newNdp: item.ndp,
+          previousMrp: existing.mrp,
+          newMrp: item.mrp,
+          previousFinalPrice: existing.finalPriceWithTax,
+          wouldBecomeWithBrandRule: calculated.finalPriceWithTax
+        });
+      }
+
+      if (ndpChanged || mrpChanged || isFixedOverride) {
+        const ndpDiff = item.ndp - existing.ndp;
+        const ndpPct = existing.ndp > 0 ? Number(((ndpDiff / existing.ndp) * 100).toFixed(1)) : 0;
+        const mrpDiff = item.mrp - existing.mrp;
+        const mrpPct = existing.mrp > 0 ? Number(((mrpDiff / existing.mrp) * 100).toFixed(1)) : 0;
+
+        priceChangedProducts.push({
+          ...calculated,
+          brand: item.brand || existing.brand || targetBrand || 'MG India',
+          isRegularlySold: Boolean(existing.isRegularlySold),
+          isFixedOverride,
+          fixedMode: isFixedOverride ? existing.pricingOverride.mode : null,
+          fixedValue: isFixedOverride ? existing.pricingOverride.value : null,
+          previousNdp: existing.ndp,
+          oldNdp: existing.ndp,
+          newNdp: item.ndp,
+          previousMrp: existing.mrp,
+          oldMrp: existing.mrp,
+          newMrp: item.mrp,
+          previousFinalPrice: existing.finalPriceWithTax,
+          existingOverride: existing.pricingOverride || null,
+          ndpDiff,
+          ndpPct,
+          ndpDiffPercent: ndpPct,
+          mrpDiff,
+          mrpPct,
+          mrpDiffPercent: mrpPct
+        });
+      } else {
+        unchangedCount++;
+        unchangedProducts.push({
+          ...calculated,
+          brand: item.brand || existing.brand || targetBrand || 'MG India',
+          isRegularlySold: Boolean(existing.isRegularlySold)
+        });
+      }
+    }
+  }
+
+  for (const [code, item] of Object.entries(currentProducts)) {
+    if (!matchedExistingKeys.has(code)) {
+      discontinuedProducts.push({
+        ...item,
+        isDiscontinued: true
+      });
+    }
+  }
+
+  return {
+    success: true,
+    totalNewCount: newProducts.length,
+    totalPriceChangedCount: priceChangedProducts.length,
+    fixedPriceAlertsCount: fixedPriceAlerts.length,
+    totalDiscontinuedCount: discontinuedProducts.length,
+    unchangedCount,
+    summary: {
+      newCount: newProducts.length,
+      changedCount: priceChangedProducts.length,
+      fixedPriceAlertsCount: fixedPriceAlerts.length,
+      discontinuedCount: discontinuedProducts.length,
+      unchangedCount
+    },
+    newProducts,
+    priceChangedProducts,
+    fixedPriceAlerts,
+    discontinuedProducts,
+    unchangedProducts
+  };
+}
+
+/**
+ * Compares current active price list with a specific backup,
+ * or compares two backups.
+ */
+function compareBackups(filenameA, filenameB = null) {
+  const db = loadData();
+  let productsA = db.products;
+
+  if (filenameA && filenameA !== 'CURRENT') {
+    const backupPathA = path.join(BACKUPS_DIR, filenameA);
+    if (fs.existsSync(backupPathA)) {
+      const parsedA = JSON.parse(fs.readFileSync(backupPathA, 'utf8'));
+      productsA = parsedA.products || {};
+    }
+  }
+
+  let productsB = db.products;
+  if (filenameB && filenameB !== 'CURRENT') {
+    const backupPathB = path.join(BACKUPS_DIR, filenameB);
+    if (fs.existsSync(backupPathB)) {
+      const parsedB = JSON.parse(fs.readFileSync(backupPathB, 'utf8'));
+      productsB = parsedB.products || {};
+    }
+  }
+
+  const itemsA = Object.values(productsA);
+  return comparePriceLists(itemsA, productsB);
+}
+
+/**
+ * Recalculates all products when global settings change.
+ */
+function recalculateAll(newSettings) {
+  const db = loadData();
+  db.settings = { ...db.settings, ...newSettings };
+
+  const updatedProducts = {};
+  for (const [code, item] of Object.entries(db.products)) {
+    updatedProducts[code] = calculateItemPricing(item, db.settings);
+  }
+
+  db.products = updatedProducts;
+  saveData(db);
+  return db;
+}
+
+/**
+ * Updates a single item's pricing override or resets it.
+ */
+function updateItemOverride(partCode, overrideConfig) {
+  const db = loadData();
+  if (!db.products[partCode]) {
+    throw new Error(`Product ${partCode} not found`);
+  }
+
+  db.products[partCode].pricingOverride = overrideConfig; // null to reset
+  db.products[partCode] = calculateItemPricing(db.products[partCode], db.settings);
+  db.products[partCode].updatedAt = new Date().toISOString();
+
+  saveData(db);
+  return db.products[partCode];
+}
+
+/**
+ * Updates full item details: SKU rename (merging into single item with Old SKU tag),
+ * GST slab, pricing, NDP/MRP, description, HSN, brand, and carry-change propagation.
+ */
+function updateItemDetails(partCode, updates) {
+  const db = loadData();
+  const code = String(partCode || '').trim().toUpperCase();
+  if (!db.products[code]) {
+    throw new Error(`Product ${code} not found`);
+  }
+
+  const now = new Date().toISOString();
+  const originalBrand = db.products[code].brand || 'MG India';
+  const originalHsn = db.products[code].hsn || '';
+
+  const item = { ...db.products[code] };
+  if (updates.pricingOverride !== undefined) item.pricingOverride = updates.pricingOverride;
+  if (updates.gst !== undefined) {
+    const rawGst = String(updates.gst).trim();
+    item.gst = rawGst.endsWith('%') ? rawGst : `${rawGst}%`;
+  }
+  if (updates.description !== undefined && String(updates.description).trim()) {
+    item.description = String(updates.description).trim();
+  }
+  if (updates.brand !== undefined && String(updates.brand).trim()) {
+    item.brand = String(updates.brand).trim();
+  }
+  if (updates.hsn !== undefined && String(updates.hsn).trim()) {
+    item.hsn = String(updates.hsn).trim();
+  }
+  if (updates.warranty !== undefined) {
+    item.warranty = String(updates.warranty || '').trim() || undefined;
+  }
+  if (updates.customFields && typeof updates.customFields === 'object') {
+    const cleaned = { ...(item.customFields || {}) };
+    for (const [k, v] of Object.entries(updates.customFields)) {
+      const sv = String(v ?? '').trim();
+      if (sv) cleaned[k] = sv;
+      else delete cleaned[k];
+    }
+    if (Object.keys(cleaned).length > 0) item.customFields = cleaned;
+    else delete item.customFields;
+  }
+  if (updates.ndp !== undefined && !isNaN(Number(updates.ndp))) {
+    item.ndp = Number(updates.ndp);
+  }
+  if (updates.mrp !== undefined && !isNaN(Number(updates.mrp))) {
+    item.mrp = Number(updates.mrp);
+  }
+  if (updates.ndpIncludesGst !== undefined) {
+    item.ndpIncludesGst = Boolean(updates.ndpIncludesGst);
+  }
+  if (updates.isRegularlySold !== undefined) {
+    item.isRegularlySold = Boolean(updates.isRegularlySold);
+  }
+  if (Array.isArray(updates.previousPartCodes)) {
+    item.previousPartCodes = Array.from(new Set(
+      updates.previousPartCodes.map(c => String(c).trim().toUpperCase()).filter(Boolean)
+    ));
+  }
+
+  // Handle SKU Rename -> Merge into single product with Old SKU tag
+  let targetCode = code;
+  const requestedNewCode = updates.newPartCode ? String(updates.newPartCode).trim().toUpperCase() : code;
+  if (requestedNewCode && requestedNewCode !== code) {
+    targetCode = requestedNewCode;
+    const prevTarget = db.products[targetCode];
+    item.partCode = targetCode;
+    item.previousPartCodes = Array.from(new Set([
+      ...(prevTarget?.previousPartCodes || []),
+      ...(item.previousPartCodes || []),
+      code
+    ])).filter(c => c !== targetCode);
+
+    // Record supersession mapping
+    db.partReplacements = db.partReplacements || {};
+    db.partReplacements[code] = {
+      newPartCode: targetCode,
+      reason: 'SKU updated from Edit panel',
+      date: now,
+      description: item.description
+    };
+    db.partHistoryRecords = (db.partHistoryRecords || []).filter(r => r.oldPartCode !== code);
+    db.partHistoryRecords.unshift({
+      id: `sup_${Date.now()}`,
+      oldPartCode: code,
+      newPartCode: targetCode,
+      description: item.description,
+      reason: 'SKU updated from Edit panel',
+      date: now,
+      oldNdp: db.products[code].ndp,
+      newNdp: item.ndp,
+      oldMrp: db.products[code].mrp,
+      newMrp: item.mrp
+    });
+
+    delete db.products[code];
+  }
+
+  item.updatedAt = now;
+  const calculated = calculateItemPricing(item, db.settings);
+  db.products[targetCode] = calculated;
+
+  // Carry changes to similar items if requested ('BRAND_HSN' or 'BRAND')
+  const carryScope = updates.carryScope || 'SINGLE';
+  const carryFields = Array.isArray(updates.carryFields) ? updates.carryFields : [];
+  let carriedCount = 0;
+
+  if (carryScope !== 'SINGLE' && carryFields.length > 0) {
+    for (const [otherCode, otherItem] of Object.entries(db.products)) {
+      if (otherCode === targetCode) continue;
+      const sameBrand = (otherItem.brand || 'MG India').toLowerCase() === originalBrand.toLowerCase();
+      const sameHsn = String(otherItem.hsn || '') === String(originalHsn || '');
+      const matches = (carryScope === 'BRAND' && sameBrand) ||
+                      (carryScope === 'BRAND_HSN' && sameBrand && sameHsn && originalHsn !== '');
+
+      if (matches) {
+        if (carryFields.includes('gst')) otherItem.gst = calculated.gst;
+        if (carryFields.includes('pricingOverride')) otherItem.pricingOverride = calculated.pricingOverride;
+        if (carryFields.includes('brand')) otherItem.brand = calculated.brand;
+        if (carryFields.includes('ndpIncludesGst')) otherItem.ndpIncludesGst = calculated.ndpIncludesGst;
+        otherItem.updatedAt = now;
+        db.products[otherCode] = calculateItemPricing(otherItem, db.settings);
+        carriedCount++;
+      }
+    }
+  }
+
+  saveData(db);
+  return { ...calculated, carriedCount };
+}
+
+/**
+ * Adds a new single product directly to catalog with optional pricing rule and Old SKUs.
+ */
+function addProductManual(productData) {
+  const db = loadData();
+  const code = String(productData.partCode || '').trim().toUpperCase();
+  if (!code) throw new Error('Part Code is required');
+
+  const now = new Date().toISOString();
+  const rawGst = String(productData.gst || '18%').trim();
+  const formattedGst = rawGst.endsWith('%') ? rawGst : `${rawGst}%`;
+  const previousPartCodes = Array.isArray(productData.previousPartCodes)
+    ? Array.from(new Set(productData.previousPartCodes.map(c => String(c).trim().toUpperCase()).filter(c => c && c !== code)))
+    : (productData.oldSku ? [String(productData.oldSku).trim().toUpperCase()].filter(c => c && c !== code) : []);
+
+  const rawItem = {
+    partCode: code,
+    description: String(productData.description || 'Automotive Spare Part').trim(),
+    hsn: String(productData.hsn || '84329090').trim(),
+    gst: formattedGst,
+    ndp: Number(productData.ndp) || 0,
+    mrp: Number(productData.mrp) || 0,
+    warranty: productData.warranty ? String(productData.warranty).trim() : undefined,
+    customFields: productData.customFields && Object.keys(productData.customFields).length > 0 ? productData.customFields : undefined,
+    ndpIncludesGst: Boolean(productData.ndpIncludesGst),
+    brand: String(productData.brand || 'MG India').trim(),
+    previousPartCodes,
+    isRegularlySold: Boolean(productData.isRegularlySold),
+    pricingOverride: productData.pricingOverride || null,
+    updatedAt: now
+  };
+
+  // Register brand in customBrands list
+  db.customBrands = db.customBrands || [];
+  if (rawItem.brand && !db.customBrands.some(b => b.toLowerCase() === rawItem.brand.toLowerCase())) {
+    db.customBrands.push(rawItem.brand);
+  }
+
+  const calculated = calculateItemPricing(rawItem, db.settings);
+  db.products[code] = calculated;
+  saveData(db);
+  return calculated;
+}
+
+/**
+ * Explicitly saves a new brand name so it persists even before products are added to it.
+ */
+function addBrand(brandName) {
+  const db = loadData();
+  const clean = String(brandName || '').trim();
+  if (!clean) throw new Error('Brand name is required');
+
+  db.customBrands = db.customBrands || [];
+  const existingBrands = new Set([
+    ...db.customBrands.map(b => b.toLowerCase()),
+    ...Object.values(db.products || {}).map(p => (p.brand || 'MG India').trim().toLowerCase())
+  ]);
+
+  if (!existingBrands.has(clean.toLowerCase())) {
+    db.customBrands.push(clean);
+    saveData(db);
+  }
+  return { success: true, brand: clean, brands: getBrands() };
+}
+
+/**
+ * Deletes a single product from the database catalog.
+ */
+function deleteProduct(partCode) {
+  const db = loadData();
+  const code = String(partCode || '').trim().toUpperCase();
+  if (!db.products[code]) {
+    throw new Error(`Product ${code} not found`);
+  }
+  delete db.products[code];
+  saveData(db);
+  return { success: true, partCode: code };
+}
+
+/**
+ * Deletes multiple products (or the entire Master Catalog when clearAll=true).
+ */
+function deleteProductsBulk(partCodes = [], clearAll = false) {
+  const db = loadData();
+  let deletedCount = 0;
+  if (clearAll) {
+    deletedCount = Object.keys(db.products || {}).length;
+    db.products = {};
+    db.partReplacements = {};
+  } else {
+    for (const rawCode of partCodes) {
+      const code = String(rawCode || '').trim().toUpperCase();
+      if (db.products[code]) {
+        delete db.products[code];
+        deletedCount++;
+      }
+    }
+  }
+  saveData(db);
+  return { success: true, deletedCount };
+}
+
+/**
+ * Deletes or reassigns a Brand from the catalog.
+ */
+function deleteBrand(brandName, action = 'REASSIGN', targetBrand = 'MG India') {
+  const db = loadData();
+  const cleanBrand = String(brandName || '').trim();
+  const cleanTarget = String(targetBrand || 'MG India').trim();
+  if (!cleanBrand) throw new Error('Brand name is required');
+
+  let affectedCount = 0;
+  for (const [code, item] of Object.entries(db.products || {})) {
+    const itemBrand = (item.brand || 'MG India').trim();
+    if (itemBrand.toLowerCase() === cleanBrand.toLowerCase()) {
+      if (action === 'DELETE_PRODUCTS') {
+        delete db.products[code];
+      } else {
+        item.brand = cleanTarget;
+        item.updatedAt = new Date().toISOString();
+      }
+      affectedCount++;
+    }
+  }
+
+  db.customBrands = (db.customBrands || []).filter(b => b.toLowerCase() !== cleanBrand.toLowerCase());
+  saveData(db);
+  return { success: true, affectedCount, brand: cleanBrand, action };
+}
+
+/**
+ * Moves selected items into Store Regular List ("main list") with chosen Brand and Profit Bracket/Rule.
+ */
+function applyBracketToRegular({ partCodes = [], brand = null, override = null }) {
+  const db = loadData();
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+
+  for (const rawCode of partCodes) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (db.products[code]) {
+      const item = db.products[code];
+      item.isRegularlySold = true;
+      if (brand && String(brand).trim()) {
+        item.brand = String(brand).trim();
+      }
+      if (override !== undefined) {
+        item.pricingOverride = override; // null resets to Store Global Rule
+      }
+      item.updatedAt = now;
+      db.products[code] = calculateItemPricing(item, db.settings);
+      updatedCount++;
+    }
+  }
+
+  saveData(db);
+  return { success: true, updatedCount };
+}
+
+/**
+ * Bulk update overrides for an array of partCodes.
+ */
+function bulkUpdateOverrides(partCodes, overrideConfig) {
+  const db = loadData();
+  for (const code of partCodes) {
+    if (db.products[code]) {
+      db.products[code].pricingOverride = overrideConfig;
+      db.products[code] = calculateItemPricing(db.products[code], db.settings);
+      db.products[code].updatedAt = new Date().toISOString();
+    }
+  }
+  saveData(db);
+  return true;
+}
+
+/**
+ * Bulk updates GST slab, Brand, and/or Pricing Override across multiple products.
+ */
+function bulkUpdateItems(partCodes = [], updates = {}) {
+  const db = loadData();
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+
+  const hasOverride = updates.override !== undefined;
+  const hasGst = updates.gst !== undefined && String(updates.gst).trim() !== '';
+  const hasBrand = updates.brand !== undefined && String(updates.brand).trim() !== '';
+  const hasNdpIncl = updates.ndpIncludesGst !== undefined;
+
+  const formattedGst = hasGst
+    ? (String(updates.gst).trim().endsWith('%') ? String(updates.gst).trim() : `${String(updates.gst).trim()}%`)
+    : null;
+  const cleanBrand = hasBrand ? String(updates.brand).trim() : null;
+
+  if (cleanBrand) {
+    db.customBrands = db.customBrands || [];
+    if (!db.customBrands.some(b => b.toLowerCase() === cleanBrand.toLowerCase())) {
+      db.customBrands.push(cleanBrand);
+    }
+  }
+
+  for (const rawCode of partCodes) {
+    const code = normalizeSkuKey(rawCode);
+    const target = db.products[rawCode] ? rawCode : (db.products[code] ? code : null);
+    if (!target) continue;
+    if (hasOverride) db.products[target].pricingOverride = updates.override;
+    if (formattedGst) db.products[target].gst = formattedGst;
+    if (cleanBrand) db.products[target].brand = cleanBrand;
+    if (hasNdpIncl) db.products[target].ndpIncludesGst = Boolean(updates.ndpIncludesGst);
+    db.products[target] = calculateItemPricing(db.products[target], db.settings);
+    db.products[target].updatedAt = now;
+    updatedCount++;
+  }
+
+  saveData(db);
+  return { success: true, updatedCount };
+}
+
+/**
+ * Renames a brand across customBrands, settings rules/columns, and all products.
+ */
+function renameBrand(oldBrand, newBrand) {
+  const db = loadData();
+  const oldClean = String(oldBrand || '').trim();
+  const newClean = String(newBrand || '').trim();
+  if (!oldClean || !newClean) throw new Error('Both old and new brand names are required');
+
+  const now = new Date().toISOString();
+  let updatedCount = 0;
+
+  db.customBrands = (db.customBrands || []).map(b =>
+    b.toLowerCase() === oldClean.toLowerCase() ? newClean : b
+  );
+  if (!db.customBrands.some(b => b.toLowerCase() === newClean.toLowerCase())) {
+    db.customBrands.push(newClean);
+  }
+  db.customBrands = Array.from(new Set(db.customBrands));
+
+  if (db.settings?.brandRules) {
+    const ruleKey = Object.keys(db.settings.brandRules).find(k => k.toLowerCase() === oldClean.toLowerCase());
+    if (ruleKey && ruleKey !== newClean) {
+      db.settings.brandRules[newClean] = db.settings.brandRules[ruleKey];
+      delete db.settings.brandRules[ruleKey];
+    }
+  }
+  if (db.settings?.brandColumns) {
+    const colKey = Object.keys(db.settings.brandColumns).find(k => k.toLowerCase() === oldClean.toLowerCase());
+    if (colKey && colKey !== newClean) {
+      db.settings.brandColumns[newClean] = db.settings.brandColumns[colKey];
+      delete db.settings.brandColumns[colKey];
+    }
+  }
+
+  for (const [code, item] of Object.entries(db.products || {})) {
+    const b = (item.brand || 'MG India').trim();
+    if (b.toLowerCase() === oldClean.toLowerCase()) {
+      item.brand = newClean;
+      item.updatedAt = now;
+      db.products[code] = calculateItemPricing(item, db.settings);
+      updatedCount++;
+    }
+  }
+
+  saveData(db);
+  return { success: true, oldBrand: oldClean, newBrand: newClean, updatedCount };
+}
+
+/**
+ * Restores database from a backup file.
+ */
+function restoreFromBackup(backupFilename) {
+  const backupPath = path.join(BACKUPS_DIR, backupFilename);
+  if (!fs.existsSync(backupPath)) {
+    throw new Error('Backup file does not exist');
+  }
+
+  // Backup current state first
+  const currentDb = loadData();
+  createBackup(currentDb, 'before_restore');
+
+  const raw = fs.readFileSync(backupPath, 'utf8');
+  const restoredDb = JSON.parse(raw);
+  saveData(restoredDb);
+  return restoredDb;
+}
+
+/**
+ * Toggles or sets isRegularlySold flag on a single product.
+ */
+function toggleRegularlySold(partCode, isRegularlySold) {
+  const db = loadData();
+  if (!db.products[partCode]) {
+    throw new Error(`Product ${partCode} not found`);
+  }
+  db.products[partCode].isRegularlySold = typeof isRegularlySold === 'boolean'
+    ? isRegularlySold
+    : !db.products[partCode].isRegularlySold;
+  db.products[partCode].updatedAt = new Date().toISOString();
+  saveData(db);
+  return db.products[partCode];
+}
+
+/**
+ * Bulk sets isRegularlySold flag for multiple part codes.
+ */
+function bulkSetRegularlySold(partCodes, isRegularlySold = true) {
+  const db = loadData();
+  let updatedCount = 0;
+  for (const code of partCodes) {
+    if (db.products[code]) {
+      db.products[code].isRegularlySold = Boolean(isRegularlySold);
+      db.products[code].updatedAt = new Date().toISOString();
+      updatedCount++;
+    }
+  }
+  saveData(db);
+  return { success: true, updatedCount };
+}
+
+/**
+ * Applies a specific pricing override to ALL products marked as isRegularlySold.
+ */
+function bulkSetRegularlySoldPricing(overrideConfig) {
+  const db = loadData();
+  let updatedCount = 0;
+  for (const [code, item] of Object.entries(db.products)) {
+    if (item.isRegularlySold) {
+      item.pricingOverride = overrideConfig;
+      db.products[code] = calculateItemPricing(item, db.settings);
+      db.products[code].updatedAt = new Date().toISOString();
+      updatedCount++;
+    }
+  }
+  saveData(db);
+  return { success: true, updatedCount };
+}
+
+/**
+ * Updates PIN settings for owner and worker.
+ */
+function updateAuthPins(ownerPin, workerPin) {
+  const db = loadData();
+  if (ownerPin) db.settings.ownerPin = String(ownerPin).trim();
+  if (typeof workerPin === 'string') db.settings.workerPin = String(workerPin).trim();
+  saveData(db);
+  return { success: true, ownerPin: db.settings.ownerPin, workerPin: db.settings.workerPin };
+}
+
+/**
+ * Verifies submitted PIN for role.
+ */
+function verifyPin(role, pin) {
+  const db = loadData();
+  const settings = db.settings || DEFAULT_SETTINGS;
+  const submittedPin = String(pin || '').trim();
+
+  if (role === 'OWNER') {
+    const expected = String(settings.ownerPin || '1234').trim();
+    return submittedPin === expected;
+  }
+
+  if (role === 'WORKER') {
+    const expected = String(settings.workerPin || '').trim();
+    if (!expected) return true; // No PIN required for workers
+    return submittedPin === expected;
+  }
+
+  return false;
+}
+
+/**
+ * Exports products to an Excel workbook.
+ */
+function exportToExcel(targetPath) {
+  const db = loadData();
+  const customColMap = {};
+  (db.settings?.customColumns || []).forEach(c => {
+    if (c && c.id) customColMap[c.id] = c.label || c.id;
+  });
+
+  const rows = Object.values(db.products).map(p => {
+    const row = {
+      'Part Code': p.partCode,
+      'Old SKUs': Array.isArray(p.previousPartCodes) ? p.previousPartCodes.join(', ') : '',
+      'Brand': p.brand || 'MG India',
+      'Description': p.description,
+      'Warranty': p.warranty || '',
+      'HSN Code': p.hsn,
+      'GST Rate': p.gst,
+      'NDP (Cost Price ₹)': p.ndp,
+      'TIP (Tax Incl. Purchase ₹)': p.tip || p.ndp,
+      'MRP (₹)': p.mrp,
+      'Pricing Strategy': p.pricingRule ? p.pricingRule.label : 'Standard',
+      'Selling Price Excl. Tax (₹)': p.sellingPriceExclTax,
+      'GST Tax Amount (₹)': p.taxAmount,
+      'Final Selling Price Incl. GST (₹)': p.finalPriceWithTax,
+      'Net Profit (₹)': p.profitAmount,
+      'Profit % on Cost': p.profitPercentOnCost + '%',
+      'Last Updated': p.updatedAt ? p.updatedAt.split('T')[0] : ''
+    };
+    for (const [cid, label] of Object.entries(customColMap)) {
+      row[label] = p.customFields?.[cid] || '';
+    }
+    return row;
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(rows);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Price List');
+
+  const colWidths = [
+    { wch: 16 }, // Part Code
+    { wch: 18 }, // Old SKUs
+    { wch: 16 }, // Brand
+    { wch: 36 }, // Description
+    { wch: 12 }, // HSN
+    { wch: 10 }, // GST
+    { wch: 18 }, // NDP
+    { wch: 22 }, // TIP
+    { wch: 14 }, // MRP
+    { wch: 22 }, // Pricing Strategy
+    { wch: 24 }, // Selling Price Excl Tax
+    { wch: 18 }, // GST Tax Amount
+    { wch: 26 }, // Final Price Incl GST
+    { wch: 16 }, // Net Profit
+    { wch: 18 }, // Profit % on Cost
+    { wch: 14 }  // Date
+  ];
+  worksheet['!cols'] = colWidths;
+
+  const dest = targetPath || path.join(DATA_DIR, `Shrisaimotor_Price_List_${Date.now()}.xlsx`);
+  XLSX.writeFile(workbook, dest);
+  return { success: true, filePath: dest, count: rows.length };
+}
+
+/**
+ * Records a part number supersession & merges old SKU into the single active new SKU
+ * so searching by either old or new SKU returns ONLY the updated product with an Old SKU tag.
+ */
+function recordPartSupersession(oldPartCode, newPartCode, reason = 'Part number revised by supplier') {
+  const db = loadData();
+  const oldCode = String(oldPartCode || '').trim().toUpperCase();
+  const newCode = String(newPartCode || '').trim().toUpperCase();
+
+  if (!oldCode || !newCode) {
+    throw new Error('Both old and new part numbers are required');
+  }
+
+  if (oldCode === newCode) {
+    throw new Error('Old part number and new part number cannot be identical');
+  }
+
+  db.partReplacements = db.partReplacements || {};
+  db.partHistoryRecords = db.partHistoryRecords || [];
+
+  const oldProduct = db.products[oldCode];
+  let newProduct = db.products[newCode];
+
+  const now = new Date().toISOString();
+  const record = {
+    id: `sup_${Date.now()}`,
+    oldPartCode: oldCode,
+    newPartCode: newCode,
+    description: (newProduct && newProduct.description) || (oldProduct && oldProduct.description) || 'Automotive Spare Part',
+    reason: reason || 'Part number revised by supplier',
+    date: now,
+    oldNdp: oldProduct ? oldProduct.ndp : null,
+    newNdp: newProduct ? newProduct.ndp : null,
+    oldMrp: oldProduct ? oldProduct.mrp : null,
+    newMrp: newProduct ? newProduct.mrp : null
+  };
+
+  // Update registry
+  db.partReplacements[oldCode] = {
+    newPartCode: newCode,
+    reason: record.reason,
+    date: now,
+    description: record.description
+  };
+
+  // Add to partHistoryRecords (replace any prior mapping for this oldCode)
+  db.partHistoryRecords = db.partHistoryRecords.filter(r => r.oldPartCode !== oldCode);
+  db.partHistoryRecords.unshift(record);
+
+  // Merge into single active product under newCode and delete oldCode entry (no duplicates!)
+  if (oldProduct && !newProduct) {
+    newProduct = calculateItemPricing({
+      ...oldProduct,
+      partCode: newCode,
+      previousPartCodes: Array.from(new Set([...(oldProduct.previousPartCodes || []), oldCode])),
+      supersededBy: null,
+      updatedAt: now
+    }, db.settings);
+    db.products[newCode] = newProduct;
+    delete db.products[oldCode];
+  } else if (newProduct) {
+    newProduct.previousPartCodes = Array.from(new Set([
+      ...(newProduct.previousPartCodes || []),
+      ...(oldProduct?.previousPartCodes || []),
+      oldCode
+    ])).filter(c => c !== newCode);
+    if (oldProduct?.isRegularlySold) newProduct.isRegularlySold = true;
+    if (oldProduct && !newProduct.pricingOverride && oldProduct.pricingOverride) {
+      newProduct.pricingOverride = oldProduct.pricingOverride;
+    }
+    newProduct.updatedAt = now;
+    db.products[newCode] = calculateItemPricing(newProduct, db.settings);
+    if (oldProduct) {
+      delete db.products[oldCode];
+    }
+  }
+
+  saveData(db);
+  return { success: true, record };
+}
+
+/**
+ * Returns all tracked part number revisions & supersessions.
+ */
+function getPartSupersessions() {
+  const db = loadData();
+  return {
+    success: true,
+    replacements: db.partReplacements || {},
+    history: db.partHistoryRecords || []
+  };
+}
+
+/**
+ * Deletes a tracked part supersession mapping.
+ */
+function deletePartSupersession(oldPartCode) {
+  const db = loadData();
+  const oldCode = String(oldPartCode || '').trim().toUpperCase();
+  if (db.partReplacements && db.partReplacements[oldCode]) {
+    const newCode = db.partReplacements[oldCode].newPartCode;
+    delete db.partReplacements[oldCode];
+    if (db.partHistoryRecords) {
+      db.partHistoryRecords = db.partHistoryRecords.filter(r => r.oldPartCode !== oldCode);
+    }
+    if (db.products[newCode] && db.products[newCode].previousPartCodes) {
+      db.products[newCode].previousPartCodes = db.products[newCode].previousPartCodes.filter(c => c !== oldCode);
+    }
+    if (db.products[oldCode]) {
+      delete db.products[oldCode].supersededBy;
+    }
+    saveData(db);
+    return { success: true };
+  }
+  return { success: false, error: 'Mapping not found' };
+}
+
+/**
+ * Updates Store, Branch & Bank Details Information
+ */
+function updateStoreBranchDetails(details) {
+  const db = loadData();
+  db.settings = db.settings || {};
+  if (details.storeName !== undefined) db.settings.storeName = String(details.storeName).trim();
+  if (details.branchName !== undefined) db.settings.branchName = String(details.branchName).trim();
+  if (details.branchAddress !== undefined) db.settings.branchAddress = String(details.branchAddress).trim();
+  if (details.branchPhone !== undefined) db.settings.branchPhone = String(details.branchPhone).trim();
+  if (details.branchGstin !== undefined) db.settings.branchGstin = String(details.branchGstin).trim();
+  if (details.dealerCode !== undefined) db.settings.dealerCode = String(details.dealerCode).trim();
+  if (details.exideDealerName !== undefined) db.settings.exideDealerName = String(details.exideDealerName).trim();
+  if (details.bankName !== undefined) db.settings.bankName = String(details.bankName).trim();
+  if (details.bankAccountName !== undefined) db.settings.bankAccountName = String(details.bankAccountName).trim();
+  if (details.bankAccountNumber !== undefined) db.settings.bankAccountNumber = String(details.bankAccountNumber).trim();
+  if (details.bankIfsc !== undefined) db.settings.bankIfsc = String(details.bankIfsc).trim().toUpperCase();
+  if (details.bankBranch !== undefined) db.settings.bankBranch = String(details.bankBranch).trim();
+  if (details.bankUpiId !== undefined) db.settings.bankUpiId = String(details.bankUpiId).trim();
+  saveData(db);
+  return { success: true, settings: db.settings };
+}
+
+/**
+ * Returns list of unique brands and product counts.
+ */
+function getBrands() {
+  const db = loadData();
+  const counts = {};
+  for (const b of (db.customBrands || [])) {
+    if (b && String(b).trim()) counts[String(b).trim()] = 0;
+  }
+  for (const item of Object.values(db.products || {})) {
+    const brand = (item.brand || 'MG India').trim();
+    counts[brand] = (counts[brand] || 0) + 1;
+  }
+  return Object.entries(counts)
+    .map(([name, count]) => ({ name, count }))
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+}
+
+/**
+ * Updates the brand for a single item.
+ */
+function updateItemBrand(partCode, brand) {
+  const db = loadData();
+  if (db.products && db.products[partCode]) {
+    const targetBrand = String(brand).trim();
+    db.products[partCode].brand = targetBrand;
+    db.customBrands = db.customBrands || [];
+    if (!db.customBrands.some(b => b.toLowerCase() === targetBrand.toLowerCase())) {
+      db.customBrands.push(targetBrand);
+    }
+    db.products[partCode] = calculateItemPricing(db.products[partCode], db.settings);
+    saveData(db);
+    return { success: true, item: db.products[partCode] };
+  }
+  return { success: false, error: 'Product not found' };
+}
+
+/**
+ * Bulk updates the brand for multiple items.
+ */
+function bulkUpdateBrands(partCodes, brand) {
+  const db = loadData();
+  const targetBrand = String(brand).trim();
+  db.customBrands = db.customBrands || [];
+  if (!db.customBrands.some(b => b.toLowerCase() === targetBrand.toLowerCase())) {
+    db.customBrands.push(targetBrand);
+  }
+  let updatedCount = 0;
+  for (const code of partCodes) {
+    if (db.products && db.products[code]) {
+      db.products[code].brand = targetBrand;
+      db.products[code] = calculateItemPricing(db.products[code], db.settings);
+      updatedCount++;
+    }
+  }
+  saveData(db);
+  return { success: true, updatedCount };
+}
+
+/**
+ * Updates a brand's own default pricing formula and profit %,
+ * and recalculates products in that brand that do not have custom product-level overrides.
+ */
+function updateBrandRule(brandName, ruleConfig) {
+  const db = loadData();
+  const cleanBrand = String(brandName || '').trim();
+  if (!cleanBrand) throw new Error('Brand name is required');
+
+  db.settings = db.settings || { ...DEFAULT_SETTINGS };
+  db.settings.brandRules = db.settings.brandRules || {};
+
+  if (ruleConfig === null || ruleConfig.mode === 'RESET') {
+    delete db.settings.brandRules[cleanBrand];
+  } else {
+    db.settings.brandRules[cleanBrand] = {
+      mode: normalizeMode(ruleConfig.mode),
+      profitPercent: Number(ruleConfig.profitPercent) || 0
+    };
+  }
+
+  db.customBrands = db.customBrands || [];
+  if (!db.customBrands.some(b => b.toLowerCase() === cleanBrand.toLowerCase())) {
+    db.customBrands.push(cleanBrand);
+  }
+
+  let recalculatedCount = 0;
+  for (const [code, item] of Object.entries(db.products || {})) {
+    const itemBrand = (item.brand || 'MG India').trim();
+    if (itemBrand.toLowerCase() === cleanBrand.toLowerCase()) {
+      db.products[code] = calculateItemPricing(item, db.settings);
+      recalculatedCount++;
+    }
+  }
+
+  saveData(db);
+  return {
+    success: true,
+    brand: cleanBrand,
+    brandRules: db.settings.brandRules,
+    recalculatedCount
+  };
+}
+
+/**
+ * AutoStation Module 1: Merged Estimate & Billing / GST Invoice Engine
+ */
+function nextDocNumber(existingInvoices, docType) {
+  const year = new Date().getFullYear();
+  const prefix = docType === 'ESTIMATE' ? `EST-${year}-` : `INV-${year}-`;
+  let maxSeq = 0;
+  for (const inv of existingInvoices || []) {
+    const numStr = String(inv?.invoiceNumber || '');
+    if (numStr.startsWith(prefix)) {
+      const tail = Number(numStr.slice(prefix.length));
+      if (!Number.isNaN(tail) && tail > maxSeq) maxSeq = tail;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+}
+
+function ensureSettingListValue(db, settingKey, rawValue) {
+  const clean = String(rawValue || '').trim();
+  if (!clean || clean === '__CUSTOM__') return;
+  db.settings = db.settings || { ...DEFAULT_SETTINGS };
+  const defaults = Array.isArray(DEFAULT_SETTINGS[settingKey]) ? DEFAULT_SETTINGS[settingKey] : [];
+  db.settings[settingKey] = Array.isArray(db.settings[settingKey]) ? db.settings[settingKey] : [...defaults];
+  if (!db.settings[settingKey].some(v => String(v || '').trim().toLowerCase() === clean.toLowerCase())) {
+    db.settings[settingKey].push(clean);
+  }
+}
+
+function createInvoice(invoiceData) {
+  const db = loadData();
+  db.invoices = db.invoices || [];
+
+  const docType = String(invoiceData.docType || 'BILL').toUpperCase() === 'ESTIMATE' ? 'ESTIMATE' : 'BILL';
+  const requestedNum = String(invoiceData.invoiceNumber || '').trim().toUpperCase();
+  if (requestedNum && db.invoices.some(inv => String(inv.invoiceNumber || '').trim().toUpperCase() === requestedNum)) {
+    throw new Error(`Bill / Estimate number "${requestedNum}" already exists.`);
+  }
+  const invoiceNumber = requestedNum || nextDocNumber(db.invoices, docType);
+  const now = new Date().toISOString();
+  const pad = n => String(n).padStart(2, '0');
+  const d = new Date();
+  const todayDmy = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+
+  const vehicleType = (invoiceData.vehicleType || '').trim();
+  const vehicleModel = (invoiceData.vehicleModel || '').trim();
+  ensureSettingListValue(db, 'vehicleTypes', vehicleType);
+  ensureSettingListValue(db, 'vehicleModels', vehicleModel);
+
+  const newInvoice = {
+    invoiceNumber,
+    chalanNumber: String(invoiceData.chalanNumber || '').trim().toUpperCase(),
+    docType,
+    createdAt: now,
+    documentDate: (invoiceData.documentDate || todayDmy).trim(),
+    customerName: (invoiceData.customerName || 'Cash Customer').trim(),
+    customerAddress: (invoiceData.customerAddress || '').trim(),
+    customerPhone: (invoiceData.customerPhone || '').trim(),
+    vehicleType,
+    vehicleModel,
+    vehicleNumber: (invoiceData.vehicleNumber || '').trim().toUpperCase(),
+    billDescription: (invoiceData.billDescription || '').trim(),
+    paymentMode: invoiceData.paymentMode || 'CASH', // 'CASH', 'UPI', 'CARD', 'CREDIT'
+    paymentStatus: invoiceData.paymentStatus || (docType === 'ESTIMATE' ? 'ESTIMATE' : 'PAID'),
+    validityText: (invoiceData.validityText || '').trim(),
+    includeBankDetails: invoiceData.includeBankDetails !== undefined ? Boolean(invoiceData.includeBankDetails) : true,
+    items: invoiceData.items || [],
+    subtotal: Number(invoiceData.subtotal || 0),
+    totalTax: Number(invoiceData.totalTax || 0),
+    grandTotal: Number(invoiceData.grandTotal || 0),
+    notes: invoiceData.notes || ''
+  };
+
+  db.invoices.unshift(newInvoice);
+  saveData(db);
+  return { success: true, invoice: newInvoice, settings: db.settings };
+}
+
+function updateInvoice(invoiceNumber, invoiceData) {
+  const db = loadData();
+  db.invoices = db.invoices || [];
+  const idx = db.invoices.findIndex(inv => inv.invoiceNumber === invoiceNumber);
+  if (idx === -1) throw new Error(`Invoice / Estimate ${invoiceNumber} not found`);
+
+  const cur = db.invoices[idx];
+  const docType = invoiceData.docType
+    ? (String(invoiceData.docType).toUpperCase() === 'ESTIMATE' ? 'ESTIMATE' : 'BILL')
+    : (cur.docType || 'BILL');
+
+  const requestedNum = String(invoiceData.invoiceNumber || '').trim().toUpperCase();
+  if (
+    requestedNum &&
+    requestedNum !== String(cur.invoiceNumber || '').trim().toUpperCase() &&
+    db.invoices.some((inv, i) => i !== idx && String(inv.invoiceNumber || '').trim().toUpperCase() === requestedNum)
+  ) {
+    throw new Error(`Bill / Estimate number "${requestedNum}" already exists.`);
+  }
+  const nextInvoiceNum = requestedNum || cur.invoiceNumber;
+
+  const vehicleType = (invoiceData.vehicleType ?? cur.vehicleType ?? '').trim();
+  const vehicleModel = (invoiceData.vehicleModel ?? cur.vehicleModel ?? '').trim();
+  ensureSettingListValue(db, 'vehicleTypes', vehicleType);
+  ensureSettingListValue(db, 'vehicleModels', vehicleModel);
+
+  const updatedInvoice = {
+    ...cur,
+    invoiceNumber: nextInvoiceNum,
+    chalanNumber: (invoiceData.chalanNumber !== undefined ? String(invoiceData.chalanNumber || '') : (cur.chalanNumber || '')).trim().toUpperCase(),
+    docType,
+    documentDate: (invoiceData.documentDate ?? cur.documentDate ?? '').trim(),
+    customerName: (invoiceData.customerName ?? cur.customerName ?? 'Cash Customer').trim(),
+    customerAddress: (invoiceData.customerAddress ?? cur.customerAddress ?? '').trim(),
+    customerPhone: (invoiceData.customerPhone ?? cur.customerPhone ?? '').trim(),
+    vehicleType,
+    vehicleModel,
+    vehicleNumber: (invoiceData.vehicleNumber ?? cur.vehicleNumber ?? '').trim().toUpperCase(),
+    billDescription: (invoiceData.billDescription ?? cur.billDescription ?? '').trim(),
+    paymentMode: invoiceData.paymentMode || cur.paymentMode || 'CASH',
+    paymentStatus: invoiceData.paymentStatus || (docType === 'ESTIMATE' ? 'ESTIMATE' : (cur.paymentStatus || 'PAID')),
+    validityText: (invoiceData.validityText ?? cur.validityText ?? '').trim(),
+    includeBankDetails: invoiceData.includeBankDetails !== undefined ? Boolean(invoiceData.includeBankDetails) : (cur.includeBankDetails !== false),
+    items: Array.isArray(invoiceData.items) ? invoiceData.items : (cur.items || []),
+    subtotal: Number(invoiceData.subtotal ?? cur.subtotal ?? 0),
+    totalTax: Number(invoiceData.totalTax ?? cur.totalTax ?? 0),
+    grandTotal: Number(invoiceData.grandTotal ?? cur.grandTotal ?? 0),
+    notes: invoiceData.notes !== undefined ? invoiceData.notes : (cur.notes || ''),
+    updatedAt: new Date().toISOString()
+  };
+
+  db.invoices[idx] = updatedInvoice;
+  saveData(db);
+  return { success: true, invoice: updatedInvoice, settings: db.settings };
+}
+
+function convertEstimateToBill(estimateNumber) {
+  const db = loadData();
+  db.invoices = db.invoices || [];
+  const src = db.invoices.find(inv => inv.invoiceNumber === estimateNumber);
+  if (!src) throw new Error(`Estimate ${estimateNumber} not found`);
+
+  const newBillNumber = nextDocNumber(db.invoices, 'BILL');
+  const now = new Date().toISOString();
+  const pad = n => String(n).padStart(2, '0');
+  const d = new Date();
+  const todayDmy = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+
+  const convertedBill = {
+    ...src,
+    invoiceNumber: newBillNumber,
+    docType: 'BILL',
+    createdAt: now,
+    documentDate: todayDmy,
+    paymentStatus: src.paymentStatus === 'ESTIMATE' ? 'PAID' : (src.paymentStatus || 'PAID'),
+    convertedFromEstimate: src.invoiceNumber
+  };
+
+  db.invoices.unshift(convertedBill);
+  saveData(db);
+  return { success: true, invoice: convertedBill };
+}
+
+function getInvoices() {
+  const db = loadData();
+  return db.invoices || [];
+}
+
+function deleteInvoice(invoiceNumber) {
+  const db = loadData();
+  db.invoices = (db.invoices || []).filter(inv => inv.invoiceNumber !== invoiceNumber);
+  saveData(db);
+  return { success: true };
+}
+
+/**
+ * Saved Quotations History Registry
+ */
+function nextQuotationNumber(existingQuotations = []) {
+  const year = new Date().getFullYear();
+  const prefix = `QT-${year}-`;
+  let maxSeq = 0;
+  for (const q of existingQuotations) {
+    const numStr = String(q?.quoteNumber || '');
+    if (numStr.startsWith(prefix)) {
+      const tail = Number(numStr.slice(prefix.length));
+      if (!Number.isNaN(tail) && tail > maxSeq) maxSeq = tail;
+    }
+  }
+  return `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
+}
+
+function getQuotations() {
+  const db = loadData();
+  return db.quotations || [];
+}
+
+function saveQuotation(quoteData = {}) {
+  const db = loadData();
+  db.quotations = db.quotations || [];
+  const now = new Date().toISOString();
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const todayDmy = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+
+  const requestedNo = String(quoteData.quoteNumber || '').trim();
+  const existingIdx = requestedNo
+    ? db.quotations.findIndex(q => q.quoteNumber === requestedNo)
+    : -1;
+  const quoteNumber = existingIdx !== -1 ? requestedNo : nextQuotationNumber(db.quotations);
+
+  const entry = {
+    quoteNumber,
+    createdAt: existingIdx !== -1 ? (db.quotations[existingIdx].createdAt || now) : now,
+    updatedAt: now,
+    quoteDate: String(quoteData.quoteDate || todayDmy).trim(),
+    customerName: String(quoteData.customerName || 'Walk-in Customer').trim(),
+    customerPhone: String(quoteData.customerPhone || '').trim(),
+    customerAddress: String(quoteData.customerAddress || '').trim(),
+    validityText: String(quoteData.validityText || 'Valid for 7 days').trim(),
+    notes: String(quoteData.notes || '').trim(),
+    items: Array.isArray(quoteData.items) ? quoteData.items : [],
+    subtotalExclTax: Number(quoteData.subtotalExclTax || 0),
+    totalTax: Number(quoteData.totalTax || 0),
+    grandTotal: Number(quoteData.grandTotal || 0)
+  };
+
+  if (existingIdx !== -1) {
+    db.quotations[existingIdx] = entry;
+  } else {
+    db.quotations.unshift(entry);
+  }
+
+  saveData(db);
+  return { success: true, quotation: entry };
+}
+
+function deleteQuotation(quoteNumber) {
+  const db = loadData();
+  db.quotations = (db.quotations || []).filter(q => q.quoteNumber !== quoteNumber);
+  saveData(db);
+  return { success: true };
+}
+
+/**
+ * Helper: parses manual date strings ("DD/MM/YYYY", "DD-MM-YYYY", or "YYYY-MM-DD")
+ * safely into displayDate ("DD/MM/YYYY") and ISO date string.
+ */
+function parseManualBatteryDate(input) {
+  const now = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  const todayDisplay = `${pad(now.getDate())}/${pad(now.getMonth() + 1)}/${now.getFullYear()}`;
+  const raw = String(input || '').trim();
+  if (!raw) {
+    return { displayDate: todayDisplay, isoDate: now.toISOString(), dateObj: now };
+  }
+  const dmyMatch = raw.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
+  if (dmyMatch) {
+    const day = Math.min(31, Math.max(1, Number(dmyMatch[1])));
+    const month = Math.min(12, Math.max(1, Number(dmyMatch[2])));
+    let year = Number(dmyMatch[3]);
+    if (year < 100) year += 2000;
+    const d = new Date(year, month - 1, day, 12, 0, 0);
+    return {
+      displayDate: `${pad(day)}/${pad(month)}/${year}`,
+      isoDate: d.toISOString(),
+      dateObj: d
+    };
+  }
+  const isoMatch = raw.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) {
+    const d = new Date(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3]), 12, 0, 0);
+    return {
+      displayDate: `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`,
+      isoDate: d.toISOString(),
+      dateObj: d
+    };
+  }
+  const parsed = new Date(raw);
+  if (!isNaN(parsed.getTime())) {
+    return {
+      displayDate: `${pad(parsed.getDate())}/${pad(parsed.getMonth() + 1)}/${parsed.getFullYear()}`,
+      isoDate: parsed.toISOString(),
+      dateObj: parsed
+    };
+  }
+  return { displayDate: raw, isoDate: now.toISOString(), dateObj: now };
+}
+
+function parseWarrantyMetrics(warrantyStr, explicitTotal, explicitProrata) {
+  const str = String(warrantyStr || '').trim();
+  let totalMonths = Number(explicitTotal);
+  let prorataMonths = Number(explicitProrata);
+  if ((!totalMonths || Number.isNaN(totalMonths)) && str) {
+    const fp = str.match(/(\d+)\s*[FM]\s*\+\s*(\d+)\s*P?/i);
+    const gp = str.match(/(\d+)\s*G\s*\+\s*(\d+)\s*P?/i);
+    const combo = fp || gp || str.match(/(\d+)\s*\+\s*(\d+)/);
+    if (combo) {
+      totalMonths = gp ? Number(combo[1]) : (Number(combo[1]) + Number(combo[2]));
+      if (Number.isNaN(prorataMonths) || explicitProrata === undefined || explicitProrata === '') {
+        prorataMonths = Number(combo[2]);
+      }
+    } else {
+      const single = str.match(/(\d+)/);
+      if (single) totalMonths = Number(single[1]);
+    }
+  }
+  if (!totalMonths || Number.isNaN(totalMonths)) totalMonths = 24;
+  if (Number.isNaN(prorataMonths) || prorataMonths < 0) prorataMonths = 0;
+  return {
+    warrantyText: str || (prorataMonths > 0 ? `${totalMonths}G + ${prorataMonths}P` : `${totalMonths}M`),
+    warrantyMonths: totalMonths,
+    proRataMonths: prorataMonths
+  };
+}
+
+function getNextSequentialNumber(list = [], field = 'billNumber', prefix = 'E-') {
+  let maxNum = 0;
+  const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`^${escaped}(\\d+)$`, 'i');
+  for (const row of list) {
+    const val = String(row?.[field] || '').trim();
+    const m = val.match(re);
+    if (m) {
+      const n = Number(m[1]);
+      if (!Number.isNaN(n) && n > maxNum) maxNum = n;
+    }
+  }
+  return `${prefix}${maxNum + 1}`;
+}
+
+/**
+ * AutoStation Module 2: Battery Chalan Sales & Warranty Register Engine
+ */
+function normalizeBatteryUnitRecord(rawUnit = {}, saleDateObj, parentSaleId, idx, nowDate = new Date()) {
+  const { warrantyText, warrantyMonths, proRataMonths } = parseWarrantyMetrics(
+    rawUnit.warranty,
+    rawUnit.warrantyMonths,
+    rawUnit.proRataMonths
+  );
+  const expiryDate = new Date(saleDateObj);
+  expiryDate.setMonth(expiryDate.getMonth() + warrantyMonths);
+  const isExpired = expiryDate < nowDate;
+  const paidAmt = Number(rawUnit.paidAmount !== undefined ? rawUnit.paidAmount : (rawUnit.sellingPrice || rawUnit.salePrice || 0)) || 0;
+  const modelName = String(rawUnit.batteryModel || rawUnit.model || 'Battery').trim() || 'Battery';
+  const rawStatus = rawUnit.status === 'CLAIMED' ? 'CLAIMED' : (isExpired ? 'EXPIRED' : 'ACTIVE');
+
+  return {
+    unitId: String(rawUnit.unitId || `${parentSaleId}-U${idx + 1}`),
+    batteryModel: modelName,
+    model: modelName,
+    brand: String(rawUnit.brand || 'Exide').trim(),
+    capacityAh: String(rawUnit.capacityAh || '').trim(),
+    serialNumber: String(rawUnit.serialNumber || '').trim().toUpperCase(),
+    warranty: warrantyText,
+    warrantyMonths,
+    proRataMonths,
+    paidAmount: paidAmt,
+    sellingPrice: paidAmt,
+    mrp: Number(rawUnit.mrp !== undefined && rawUnit.mrp !== '' ? rawUnit.mrp : paidAmt) || 0,
+    replacementBatteryAh: String(rawUnit.replacementBatteryAh || '').trim(),
+    replacementBatterySerial: String(rawUnit.replacementBatterySerial || '').trim().toUpperCase(),
+    replacementBatterySaleDate: String(rawUnit.replacementBatterySaleDate || '').trim(),
+    replacementBatteryAmount: Number(rawUnit.replacementBatteryAmount || 0) || 0,
+    warrantyExpiryDate: expiryDate.toISOString(),
+    isExpired,
+    status: rawStatus,
+    exideTicketNo: String(rawUnit.exideTicketNo || '').trim().toUpperCase(),
+    claimStatus: String(rawUnit.claimStatus || (rawStatus === 'CLAIMED' ? 'PENDING' : 'NONE')).trim().toUpperCase(),
+    claimNotes: String(rawUnit.claimNotes || '').trim(),
+    claimedAt: rawUnit.claimedAt || null
+  };
+}
+
+function mirrorPrimaryUnitToChalan(sale) {
+  const units = Array.isArray(sale.batteries) && sale.batteries.length > 0 ? sale.batteries : [sale];
+  const primary = units[0];
+  const totalPaid = units.reduce((sum, u) => sum + (Number(u.paidAmount) || 0), 0);
+  const anyClaimed = units.some(u => u.status === 'CLAIMED');
+  const allExpired = units.every(u => u.isExpired);
+
+  return {
+    ...sale,
+    batteries: units,
+    batteryModel: units.length > 1 ? units.map(u => u.batteryModel).join(' + ') : primary.batteryModel,
+    model: primary.batteryModel,
+    brand: primary.brand,
+    capacityAh: primary.capacityAh,
+    serialNumber: units.length > 1 ? units.map(u => u.serialNumber).filter(Boolean).join(', ') : primary.serialNumber,
+    warranty: primary.warranty,
+    warrantyMonths: primary.warrantyMonths,
+    proRataMonths: primary.proRataMonths,
+    paidAmount: totalPaid,
+    sellingPrice: totalPaid,
+    mrp: primary.mrp,
+    replacementBatteryAh: primary.replacementBatteryAh,
+    replacementBatterySerial: primary.replacementBatterySerial,
+    replacementBatterySaleDate: primary.replacementBatterySaleDate || '',
+    replacementBatteryAmount: units.reduce((sum, u) => sum + (Number(u.replacementBatteryAmount) || 0), 0),
+    warrantyExpiryDate: primary.warrantyExpiryDate,
+    isExpired: allExpired,
+    status: primary.status === 'CLAIMED' ? 'CLAIMED' : (anyClaimed && units.every(u => u.status === 'CLAIMED') ? 'CLAIMED' : (allExpired ? 'EXPIRED' : 'ACTIVE')),
+    exideTicketNo: primary.exideTicketNo || '',
+    claimStatus: primary.claimStatus || 'NONE',
+    claimNotes: primary.claimNotes || ''
+  };
+}
+
+function recordBatterySale(saleData) {
+  const db = loadData();
+  db.batterySales = db.batterySales || [];
+  db.settings = db.settings || { ...DEFAULT_SETTINGS };
+
+  const saleId = `BAT-${Date.now().toString().slice(-6)}-${Math.floor(Math.random() * 90 + 10)}`;
+  const { displayDate, isoDate, dateObj } = parseManualBatteryDate(saleData.saleDate);
+  const nowDate = new Date();
+
+  const nextBillNum = String(saleData.billNumber || saleData.invoiceRef || '').trim() ||
+    getNextSequentialNumber(db.batterySales, 'billNumber', 'E-');
+  const nextChalanNum = String(saleData.chalanNumber || '').trim() ||
+    getNextSequentialNumber(db.batterySales, 'chalanNumber', 'CH-');
+  const fitment = String(saleData.batteryFitment || saleData.vehicleModel || '').trim();
+
+  if (fitment) {
+    db.settings.batteryFitments = Array.isArray(db.settings.batteryFitments) ? db.settings.batteryFitments : [...DEFAULT_SETTINGS.batteryFitments];
+    if (!db.settings.batteryFitments.some(f => f.toLowerCase() === fitment.toLowerCase())) {
+      db.settings.batteryFitments.push(fitment);
+    }
+  }
+
+  const rawUnits = Array.isArray(saleData.batteries) && saleData.batteries.length > 0
+    ? saleData.batteries
+    : [saleData];
+
+  const normalizedUnits = rawUnits.map((u, idx) => normalizeBatteryUnitRecord(u, dateObj, saleId, idx, nowDate));
+
+  // Persist custom battery models cleanly for reuse if requested
+  rawUnits.forEach((u, idx) => {
+    const nu = normalizedUnits[idx];
+    if (nu.batteryModel && u.saveModelToCustomList) {
+      db.settings.batteryModels = Array.isArray(db.settings.batteryModels) ? db.settings.batteryModels : [];
+      const existingM = db.settings.batteryModels.find(m => m.name.toLowerCase() === nu.batteryModel.toLowerCase());
+      if (!existingM) {
+        db.settings.batteryModels.push({
+          name: nu.batteryModel,
+          warranty: nu.warranty,
+          totalMonths: nu.warrantyMonths,
+          prorataMonths: nu.proRataMonths,
+          capacityAh: nu.capacityAh || ''
+        });
+      }
+    }
+  });
+
+  const newSale = mirrorPrimaryUnitToChalan({
+    saleId,
+    createdAt: new Date().toISOString(),
+    billNumber: nextBillNum,
+    chalanNumber: nextChalanNum,
+    saleDate: displayDate,
+    saleDateIso: isoDate,
+    customerName: String(saleData.customerName || '').trim(),
+    customerAddress: String(saleData.customerAddress || '').trim(),
+    customerPhone: String(saleData.customerPhone || '').trim(),
+    batteryFitment: fitment,
+    vehicleNumber: String(saleData.vehicleNumber || '').trim().toUpperCase(),
+    batteries: normalizedUnits
+  });
+
+  db.batterySales.unshift(newSale);
+  saveData(db);
+  return { success: true, batterySale: newSale, settings: db.settings };
+}
+
+function getBatterySales() {
+  const db = loadData();
+  const now = new Date();
+  return (db.batterySales || []).map(sale => {
+    const { displayDate, isoDate, dateObj } = parseManualBatteryDate(sale.saleDate || sale.createdAt);
+    const rawUnits = Array.isArray(sale.batteries) && sale.batteries.length > 0
+      ? sale.batteries
+      : [sale];
+    const normalizedUnits = rawUnits.map((u, idx) => normalizeBatteryUnitRecord(u, dateObj, sale.saleId, idx, now));
+    return mirrorPrimaryUnitToChalan({
+      ...sale,
+      billNumber: sale.billNumber || sale.invoiceRef || '',
+      chalanNumber: sale.chalanNumber || '',
+      saleDate: displayDate,
+      saleDateIso: sale.saleDateIso || isoDate,
+      customerAddress: sale.customerAddress || '',
+      batteryFitment: sale.batteryFitment || sale.vehicleModel || '',
+      batteries: normalizedUnits
+    });
+  });
+}
+
+function updateBatterySale(saleId, updates = {}) {
+  const db = loadData();
+  const idx = (db.batterySales || []).findIndex(s => s.saleId === saleId);
+  if (idx === -1) return { success: false, error: 'Battery chalan record not found' };
+
+  const cur = db.batterySales[idx];
+  const { displayDate, isoDate, dateObj } = parseManualBatteryDate(
+    updates.saleDate !== undefined ? updates.saleDate : (cur.saleDate || cur.createdAt)
+  );
+  const nowDate = new Date();
+
+  const existingUnits = (Array.isArray(cur.batteries) && cur.batteries.length > 0 ? cur.batteries : [cur])
+    .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx, nowDate));
+
+  let nextUnits = existingUnits;
+
+  if (updates.unitId) {
+    // Targeted update of ONE specific battery unit inside this multi-battery chalan
+    nextUnits = existingUnits.map((u, uIdx) => {
+      if (u.unitId !== updates.unitId) return u;
+      return normalizeBatteryUnitRecord({
+        ...u,
+        ...updates,
+        unitId: u.unitId
+      }, dateObj, saleId, uIdx, nowDate);
+    });
+  } else if (Array.isArray(updates.batteries) && updates.batteries.length > 0) {
+    // Full chalan edit updating all battery items inside this chalan
+    nextUnits = updates.batteries.map((u, uIdx) => {
+      const existingMatch = u.unitId ? existingUnits.find(eu => eu.unitId === u.unitId) : null;
+      return normalizeBatteryUnitRecord({
+        ...(existingMatch || {}),
+        ...u,
+        unitId: u.unitId || `${saleId}-U${Date.now().toString().slice(-4)}-${uIdx + 1}`
+      }, dateObj, saleId, uIdx, nowDate);
+    });
+  } else {
+    // Legacy single-battery field patch -> apply to primary unit
+    nextUnits = existingUnits.map((u, uIdx) => {
+      if (uIdx !== 0) return u;
+      return normalizeBatteryUnitRecord({
+        ...u,
+        ...updates,
+        unitId: u.unitId
+      }, dateObj, saleId, 0, nowDate);
+    });
+  }
+
+  const fitment = updates.batteryFitment !== undefined ? String(updates.batteryFitment).trim() : (cur.batteryFitment || '');
+  if (fitment) {
+    db.settings = db.settings || { ...DEFAULT_SETTINGS };
+    db.settings.batteryFitments = Array.isArray(db.settings.batteryFitments) ? db.settings.batteryFitments : [...DEFAULT_SETTINGS.batteryFitments];
+    if (!db.settings.batteryFitments.some(f => f.toLowerCase() === fitment.toLowerCase())) {
+      db.settings.batteryFitments.push(fitment);
+    }
+  }
+
+  const updated = mirrorPrimaryUnitToChalan({
+    ...cur,
+    billNumber: updates.billNumber !== undefined ? String(updates.billNumber).trim() : (cur.billNumber || ''),
+    chalanNumber: updates.chalanNumber !== undefined ? String(updates.chalanNumber).trim() : (cur.chalanNumber || ''),
+    saleDate: displayDate,
+    saleDateIso: isoDate,
+    customerName: updates.customerName !== undefined ? String(updates.customerName).trim() : cur.customerName,
+    customerAddress: updates.customerAddress !== undefined ? String(updates.customerAddress).trim() : (cur.customerAddress || ''),
+    customerPhone: updates.customerPhone !== undefined ? String(updates.customerPhone).trim() : cur.customerPhone,
+    batteryFitment: fitment,
+    vehicleNumber: updates.vehicleNumber !== undefined ? String(updates.vehicleNumber).trim().toUpperCase() : (cur.vehicleNumber || ''),
+    batteries: nextUnits,
+    updatedAt: new Date().toISOString()
+  });
+
+  db.batterySales[idx] = updated;
+
+  // Sync updated claimStatus, exideTicketNo & replacementBatterySerial per unit into saved Exide Claim Sheets
+  if (Array.isArray(db.exideClaimSheets)) {
+    for (const u of nextUnits) {
+      const unitSerialUpper = String(u.serialNumber || '').trim().toUpperCase();
+      for (const sh of db.exideClaimSheets) {
+        if (!Array.isArray(sh.rows)) continue;
+        for (const r of sh.rows) {
+          const rowSerialUpper = String(r.serialNumber || '').trim().toUpperCase();
+          const unitMatched = (r.unitId && r.unitId === u.unitId) ||
+            (unitSerialUpper && rowSerialUpper && rowSerialUpper === unitSerialUpper) ||
+            (!r.unitId && r.saleId === saleId && nextUnits.length === 1);
+          if (unitMatched) {
+            if (u.claimStatus && u.claimStatus !== 'NONE') r.claimStatus = u.claimStatus;
+            if (u.exideTicketNo) r.ticketNo = u.exideTicketNo;
+            if (u.replacementBatterySerial) r.newBatterySerial = u.replacementBatterySerial;
+          }
+        }
+      }
+    }
+  }
+
+  saveData(db);
+  return { success: true, batterySale: updated, settings: db.settings };
+}
+
+function deleteBatterySale(saleId) {
+  const db = loadData();
+  db.batterySales = (db.batterySales || []).filter(s => s.saleId !== saleId);
+  saveData(db);
+  return { success: true };
+}
+
+function updateBatteryClaim(saleId, claimNotes, unitId) {
+  const db = loadData();
+  const idx = (db.batterySales || []).findIndex(s => s.saleId === saleId);
+  if (idx === -1) return { success: false, error: 'Battery record not found' };
+
+  const cur = db.batterySales[idx];
+  const { dateObj } = parseManualBatteryDate(cur.saleDate || cur.createdAt);
+  const existingUnits = (Array.isArray(cur.batteries) && cur.batteries.length > 0 ? cur.batteries : [cur])
+    .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx));
+
+  const targetUnitId = unitId || existingUnits[0].unitId;
+  const nowIso = new Date().toISOString();
+
+  const nextUnits = existingUnits.map(u => {
+    if (u.unitId !== targetUnitId) return u;
+    return {
+      ...u,
+      status: 'CLAIMED',
+      claimStatus: (!u.claimStatus || u.claimStatus === 'NONE') ? 'PENDING' : u.claimStatus,
+      claimNotes: claimNotes || 'Warranty claimed and battery replaced',
+      claimedAt: nowIso
+    };
+  });
+
+  const updated = mirrorPrimaryUnitToChalan({ ...cur, batteries: nextUnits, updatedAt: nowIso });
+  db.batterySales[idx] = updated;
+  saveData(db);
+  return { success: true, batterySale: updated };
+}
+
+function getExideClaimSheets() {
+  const db = loadData();
+  return db.exideClaimSheets || [];
+}
+
+function saveExideClaimSheet(sheetData = {}) {
+  const db = loadData();
+  db.exideClaimSheets = db.exideClaimSheets || [];
+  db.batterySales = db.batterySales || [];
+  const now = new Date().toISOString();
+  const sheetId = sheetData.sheetId || `ECS-${Date.now().toString().slice(-6)}`;
+
+  const cleanRows = (Array.isArray(sheetData.rows) ? sheetData.rows : []).map((r, i) => ({
+    rowId: r.rowId || `row_${Date.now()}_${i}`,
+    saleId: r.saleId || null,
+    unitId: r.unitId || null,
+    ticketNo: String(r.ticketNo || '').trim().toUpperCase(),
+    batteryType: String(r.batteryType || '').trim(),
+    serialNumber: String(r.serialNumber || '').trim().toUpperCase(),
+    saleDate: String(r.saleDate || '').trim(),
+    newBatterySerial: String(r.newBatterySerial || '').trim().toUpperCase(),
+    claimStatus: String(r.claimStatus || 'PENDING').trim().toUpperCase()
+  }));
+
+  // Sync status, ticketNo & newBatterySerial back to the specific matching battery unit inside Chalan records
+  for (const r of cleanRows) {
+    for (let sIdx = 0; sIdx < db.batterySales.length; sIdx++) {
+      const sale = db.batterySales[sIdx];
+      const units = Array.isArray(sale.batteries) && sale.batteries.length > 0 ? sale.batteries : null;
+      if (units) {
+        let matchedUnit = (r.unitId && units.find(u => u.unitId === r.unitId)) ||
+          (r.serialNumber && units.find(u => String(u.serialNumber || '').trim().toUpperCase() === r.serialNumber));
+        if (!matchedUnit && r.saleId === sale.saleId && units.length === 1) {
+          matchedUnit = units[0];
+        }
+        if (matchedUnit) {
+          if (r.ticketNo) matchedUnit.exideTicketNo = r.ticketNo;
+          if (r.claimStatus) matchedUnit.claimStatus = r.claimStatus;
+          if (r.newBatterySerial && !['N/A', 'NA', 'NONE', 'PENDING', 'NOT GIVEN', 'NO REPL'].includes(r.newBatterySerial)) {
+            matchedUnit.replacementBatterySerial = r.newBatterySerial;
+          }
+          matchedUnit.status = 'CLAIMED';
+          db.batterySales[sIdx] = mirrorPrimaryUnitToChalan({ ...sale, batteries: units, updatedAt: now });
+          break;
+        }
+      } else if ((r.saleId && sale.saleId === r.saleId) || (r.serialNumber && String(sale.serialNumber || '').trim().toUpperCase() === r.serialNumber)) {
+        if (r.ticketNo) sale.exideTicketNo = r.ticketNo;
+        if (r.claimStatus) sale.claimStatus = r.claimStatus;
+        if (r.newBatterySerial && !['N/A', 'NA', 'NONE', 'PENDING', 'NOT GIVEN', 'NO REPL'].includes(r.newBatterySerial)) {
+          sale.replacementBatterySerial = r.newBatterySerial;
+        }
+        sale.status = 'CLAIMED';
+        sale.updatedAt = now;
+        break;
+      }
+    }
+  }
+
+  const entry = {
+    sheetId,
+    createdAt: sheetData.createdAt || now,
+    updatedAt: now,
+    dealerCode: String(sheetData.dealerCode ?? db.settings?.dealerCode ?? '16301').trim(),
+    dealerName: String(sheetData.dealerName ?? db.settings?.exideDealerName ?? 'SHREE SAI MOTORS').trim(),
+    vehicleNumber: String(sheetData.vehicleNumber || '').trim().toUpperCase(),
+    visitTime: String(sheetData.visitTime || '').trim(),
+    outTime: String(sheetData.outTime || '').trim(),
+    driverName: String(sheetData.driverName || '').trim(),
+    sheetDate: String(sheetData.sheetDate || '').trim(),
+    totalCountOverride: sheetData.totalCountOverride !== undefined ? sheetData.totalCountOverride : '',
+    rows: cleanRows
+  };
+
+  const existingIdx = db.exideClaimSheets.findIndex(s => s.sheetId === sheetId);
+  if (existingIdx !== -1) {
+    db.exideClaimSheets[existingIdx] = entry;
+  } else {
+    db.exideClaimSheets.unshift(entry);
+  }
+
+  saveData(db);
+  return { success: true, sheet: entry };
+}
+
+function deleteExideClaimSheet(sheetId) {
+  const db = loadData();
+  db.exideClaimSheets = (db.exideClaimSheets || []).filter(s => s.sheetId !== sheetId);
+  saveData(db);
+  return { success: true };
+}
+
+const BATTERY_FIELD_LABELS = {
+  billNumber: 'Bill Number',
+  chalanNumber: 'Chalan Number',
+  saleDate: 'Sale Date',
+  customerName: 'Name',
+  customerAddress: 'Address',
+  customerPhone: 'Mobile Number',
+  batteryFitment: 'Battery Fitment',
+  batteryModel: 'Battery Model',
+  serialNumber: 'Battery Serial Number',
+  warranty: 'Warranty',
+  freePeriod: 'Free Period (FOC Months)',
+  prorataPeriod: 'Pro-Rata Period (Months)',
+  paidAmount: 'Paid Amount (Rs)',
+  replacementBattery: 'Replacement Battery (AH / Serial / Date / Amt)',
+  replacementBatteryAh: 'Replacement Battery (AH)',
+  replacementBatterySerial: 'Replacement Serial Number',
+  replacementBatterySaleDate: 'Replacement Battery Sale Date',
+  replacementBatteryAmount: 'Replacement Battery Amount (Rs)',
+  status: 'Status'
+};
+
+function splitWarrantyFreeAndProRata(item) {
+  const raw = String(item?.warranty || '').trim();
+  const fp = raw.match(/(\d+)\s*[FM]\s*\+\s*(\d+)\s*P?/i);
+  if (fp) {
+    return { freeMonths: Number(fp[1]), prorataMonths: Number(fp[2]) };
+  }
+  const gp = raw.match(/(\d+)\s*G\s*\+\s*(\d+)\s*P?/i);
+  if (gp) {
+    const first = Number(gp[1]);
+    const pro = Number(gp[2]);
+    return { freeMonths: Math.max(0, first - pro), prorataMonths: pro };
+  }
+  const tot = Number(item?.warrantyMonths) || 24;
+  const pro = Number(item?.proRataMonths) || 0;
+  return { freeMonths: Math.max(0, tot - pro), prorataMonths: pro };
+}
+
+function exportBatteryChalansToExcel({ fields, records } = {}) {
+  const list = Array.isArray(records) ? records : getBatterySales();
+  const cols = Array.isArray(fields) && fields.length > 0
+    ? fields
+    : [...DEFAULT_SETTINGS.batteryChalanColumns, 'status'];
+
+  const flattenedUnits = [];
+  for (const sale of list) {
+    const units = Array.isArray(sale.batteries) && sale.batteries.length > 0 ? sale.batteries : [sale];
+    units.forEach(u => {
+      flattenedUnits.push({
+        ...sale,
+        ...u,
+        billNumber: sale.billNumber,
+        chalanNumber: sale.chalanNumber,
+        saleDate: sale.saleDate,
+        customerName: sale.customerName,
+        customerAddress: sale.customerAddress,
+        customerPhone: sale.customerPhone,
+        batteryFitment: sale.batteryFitment
+      });
+    });
+  }
+
+  const rows = flattenedUnits.map(item => {
+    const rowObj = {};
+    const { freeMonths, prorataMonths } = splitWarrantyFreeAndProRata(item);
+    for (const key of cols) {
+      if (key === 'replacementBattery') {
+        rowObj['Replacement Battery (AH)'] = item.replacementBatteryAh || '';
+        rowObj['Replacement Serial Number'] = item.replacementBatterySerial || '';
+        rowObj['Replacement Sale Date'] = item.replacementBatterySaleDate || '';
+        rowObj['Replacement Battery Amount (Rs)'] = Number(item.replacementBatteryAmount || 0);
+      } else if (key === 'freePeriod') {
+        rowObj[BATTERY_FIELD_LABELS.freePeriod] = `${freeMonths} Months`;
+      } else if (key === 'prorataPeriod') {
+        rowObj[BATTERY_FIELD_LABELS.prorataPeriod] = `${prorataMonths} Months`;
+      } else {
+        const label = BATTERY_FIELD_LABELS[key] || key;
+        if (key === 'paidAmount') {
+          rowObj[label] = Number(item.paidAmount ?? item.sellingPrice ?? 0);
+        } else if (key === 'replacementBatteryAmount') {
+          rowObj[label] = Number(item.replacementBatteryAmount || 0);
+        } else {
+          rowObj[label] = item[key] !== undefined ? item[key] : '';
+        }
+      }
+    }
+    return rowObj;
+  });
+
+  const worksheet = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ Info: 'No matching battery chalan records' }]);
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(workbook, worksheet, 'Battery Chalans');
+  return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
+}
+
+/**
+ * AutoStation Module 3: Workshop Service & Maintenance Job Cards
+ */
+function createServiceJobCard(jobData) {
+  const db = loadData();
+  db.serviceJobCards = db.serviceJobCards || [];
+
+  const jobNumber = `JOB-${new Date().getFullYear()}-${String(db.serviceJobCards.length + 1).padStart(4, '0')}`;
+  const now = new Date().toISOString();
+  const vehicleModel = (jobData.vehicleModel || '').trim();
+  ensureSettingListValue(db, 'vehicleModels', vehicleModel);
+
+  const newJob = {
+    jobNumber,
+    createdAt: now,
+    customerName: (jobData.customerName || '').trim(),
+    customerPhone: (jobData.customerPhone || '').trim(),
+    vehicleNumber: (jobData.vehicleNumber || '').trim().toUpperCase(),
+    vehicleModel,
+    odometerKm: Number(jobData.odometerKm || 0),
+    mechanicName: (jobData.mechanicName || 'Head Mechanic').trim(),
+    complaintDescription: (jobData.complaintDescription || '').trim(),
+    serviceType: jobData.serviceType || 'GENERAL_SERVICE', // 'GENERAL_SERVICE', 'ENGINE_OVERHAUL', 'BRAKE_SERVICE', 'ELECTRICAL'
+    partsUsed: jobData.partsUsed || [], // items from price catalog
+    laborCharges: Number(jobData.laborCharges || 0),
+    status: jobData.status || 'OPEN', // 'OPEN', 'IN_PROGRESS', 'COMPLETED', 'BILLED'
+    notes: jobData.notes || ''
+  };
+
+  db.serviceJobCards.unshift(newJob);
+  saveData(db);
+  return { success: true, jobCard: newJob, settings: db.settings };
+}
+
+function getServiceJobCards() {
+  const db = loadData();
+  return db.serviceJobCards || [];
+}
+
+function updateServiceJobCard(jobNumber, updates) {
+  const db = loadData();
+  const job = (db.serviceJobCards || []).find(j => j.jobNumber === jobNumber);
+  if (!job) return { success: false, error: 'Job card not found' };
+
+  if (updates.vehicleModel) {
+    ensureSettingListValue(db, 'vehicleModels', updates.vehicleModel);
+  }
+  Object.assign(job, updates);
+  saveData(db);
+  return { success: true, jobCard: job, settings: db.settings };
+}
+
+/**
+ * Backup Vault, Encrypted .ssmbak & Yearly Archive Wrappers
+ */
+function getBackupVaultStatus() {
+  const db = loadData();
+  const base = backupEngine.getBackupTargetsStatus(DATA_DIR, BACKUPS_DIR, db);
+  let appVersion = '1.3.0';
+  let pkgRepo = '';
+  try {
+    const pkg = require('../package.json');
+    appVersion = String(pkg.version || '1.3.0');
+    pkgRepo = String(pkg.autoupdate?.githubRepo || '');
+  } catch (_) {}
+  return {
+    ...base,
+    currentVersion: appVersion,
+    updateRepo: db.settings?.updateRepo || pkgRepo || ''
+  };
+}
+
+function updateBackupVaultSettings(updates = {}) {
+  const db = loadData();
+  db.settings = db.settings || { ...DEFAULT_SETTINGS };
+  if (typeof updates.masterBackupPassword === 'string' && updates.masterBackupPassword.length > 0) {
+    if (updates.masterBackupPassword.length < 4) {
+      throw new Error('Master Backup Password must be at least 4 characters long.');
+    }
+    db.settings.masterBackupPassword = updates.masterBackupPassword;
+  } else if (updates.clearMasterBackupPassword === true) {
+    db.settings.masterBackupPassword = '';
+  }
+  if (updates.backupMirrorFolder !== undefined) {
+    db.settings.backupMirrorFolder = String(updates.backupMirrorFolder || '').trim();
+  }
+  if (updates.autoMirrorEnabled !== undefined) {
+    db.settings.autoMirrorEnabled = Boolean(updates.autoMirrorEnabled);
+  }
+  if (updates.autoOneDriveSync !== undefined) {
+    db.settings.autoOneDriveSync = Boolean(updates.autoOneDriveSync);
+  }
+  if (updates.updateRepo !== undefined) {
+    db.settings.updateRepo = String(updates.updateRepo || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/\/+$/, '');
+  }
+  saveData(db);
+  return backupEngine.getBackupTargetsStatus(DATA_DIR, BACKUPS_DIR, db);
+}
+
+function exportEncryptedBackup(options = {}) {
+  return backupEngine.buildPortableBackup(DATA_DIR, loadData, loadPreviousLists, options);
+}
+
+function runMirrorBackupNow(options = {}) {
+  return backupEngine.runAutoMirrorBackup(
+    DATA_DIR,
+    BACKUPS_DIR,
+    loadData,
+    saveData,
+    loadPreviousLists,
+    options
+  );
+}
+
+function inspectEncryptedBackup(rawBuffer, password) {
+  return backupEngine.inspectBackupDiff(DATA_DIR, loadData, rawBuffer, password);
+}
+
+function searchInEncryptedBackup(rawBuffer, password, searchOpts = {}) {
+  return backupEngine.searchInsideEncryptedBackup(rawBuffer, password, searchOpts);
+}
+
+function applyEncryptedBackup(rawBuffer, password, options = {}) {
+  return backupEngine.applyEncryptedBackup(
+    DATA_DIR,
+    loadData,
+    saveData,
+    createBackup,
+    savePreviousLists,
+    rawBuffer,
+    password,
+    options
+  );
+}
+
+function runYearlyArchive(targetFys = null) {
+  const result = backupEngine.archiveFinancialYears(DATA_DIR, loadData, saveData, targetFys);
+  // If master backup password exists, also export yearly encrypted .ssmbak snapshots automatically
+  const db = loadData();
+  const yearlyBackups = [];
+  if (db.settings?.masterBackupPassword && Array.isArray(result.archivedSummary)) {
+    for (const item of result.archivedSummary) {
+      try {
+        const { buffer, defaultFilename } = backupEngine.buildPortableBackup(
+          DATA_DIR,
+          loadData,
+          loadPreviousLists,
+          { password: db.settings.masterBackupPassword, targetFy: item.fy, includeModules: { catalog: false, settings: false, archives: true, invoices: true, battery: true, quotations: true, workshop: true } }
+        );
+        const targetPath = path.join(BACKUPS_DIR, `yearly_${defaultFilename}`);
+        backupEngine.atomicWriteFileSync(targetPath, buffer);
+        const mirrorDir = backupEngine.resolveEffectiveMirrorFolder(db.settings);
+        if (mirrorDir && db.settings.autoMirrorEnabled !== false) {
+          if (!fs.existsSync(mirrorDir)) fs.mkdirSync(mirrorDir, { recursive: true });
+          backupEngine.atomicWriteFileSync(path.join(mirrorDir, `yearly_${defaultFilename}`), buffer);
+        }
+        yearlyBackups.push(`yearly_${defaultFilename}`);
+      } catch (err) {
+        console.error('Yearly .ssmbak snapshot error:', err.message);
+      }
+    }
+  }
+  return { ...result, yearlyBackups };
+}
+
+function searchArchives(searchOpts = {}) {
+  const db = loadData();
+  const archivesMap = backupEngine.readAllArchivesMap(DATA_DIR);
+  return backupEngine.searchRecordsAcrossSources(archivesMap, searchOpts.includeActive ? db : null, searchOpts);
+}
+
+module.exports = {
+  loadData,
+  saveData,
+  createBackup,
+  ingestParsedPDF,
+  calculateItemPricing,
+  roundPrice,
+  comparePriceLists,
+  compareBackups,
+  recalculateAll,
+  updateItemOverride,
+  updateItemDetails,
+  addProductManual,
+  deleteProduct,
+  deleteProductsBulk,
+  addBrand,
+  deleteBrand,
+  applyBracketToRegular,
+  getPreviousLists,
+  getPreviousListDetails,
+  deletePreviousList,
+  deleteHistoryRecord,
+  deleteBackupFile,
+  comparePreviousLists,
+  bulkUpdateOverrides,
+  bulkUpdateItems,
+  toggleRegularlySold,
+  bulkSetRegularlySold,
+  bulkSetRegularlySoldPricing,
+  recordPartSupersession,
+  getPartSupersessions,
+  deletePartSupersession,
+  updateAuthPins,
+  verifyPin,
+  restoreFromBackup,
+  exportToExcel,
+  updateStoreBranchDetails,
+  getBrands,
+  updateItemBrand,
+  bulkUpdateBrands,
+  renameBrand,
+  updateBrandRule,
+  // AutoStation OS exports
+  createInvoice,
+  updateInvoice,
+  convertEstimateToBill,
+  getInvoices,
+  deleteInvoice,
+  getQuotations,
+  saveQuotation,
+  deleteQuotation,
+  recordBatterySale,
+  getBatterySales,
+  updateBatterySale,
+  deleteBatterySale,
+  updateBatteryClaim,
+  getExideClaimSheets,
+  saveExideClaimSheet,
+  deleteExideClaimSheet,
+  exportBatteryChalansToExcel,
+  createServiceJobCard,
+  getServiceJobCards,
+  updateServiceJobCard,
+  getBackupVaultStatus,
+  updateBackupVaultSettings,
+  exportEncryptedBackup,
+  runMirrorBackupNow,
+  inspectEncryptedBackup,
+  searchInEncryptedBackup,
+  applyEncryptedBackup,
+  runYearlyArchive,
+  searchArchives,
+  DATA_DIR,
+  BACKUPS_DIR,
+  PREVIOUS_LISTS_FILE
+};
