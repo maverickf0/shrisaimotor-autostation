@@ -98,18 +98,38 @@
 ### Safety Rule for a Public Repo
 - **NEVER commit `data/` or `*.ssmbak`!** `.gitignore` explicitly blocks `data/`, `dist/`, `dist-release/`, `node_modules/`, and `*.ssmbak` so real shop sales, customer phone numbers, bank details, PINs, and backups never leave the shop PCs.
 
-### How Remote Updates Work Without Data Loss
-1. Public GitHub repo is configured in **`package.json`** (`"autoupdate": { "githubRepo": "maverickf0/shrisaimotor-autostation" }`) — and can also be overridden in **Settings → Backup & Vault → Remote App Updates**.
-2. Make code edits anywhere, bump `"version"` in `package.json` (e.g., `1.3.0` → `1.4.0`), commit, and push a tag:
+### Step-by-Step Release Checklist (Whenever You Make Future Changes)
+
+1. **Important Distinction (`main` vs Release Tag):**
+   - Running only `git push origin main` saves your code to GitHub **without** notifying your father's shop PC (good for half-finished edits).
+   - Your father's PC **only** receives the update popup after you bump `version` in `package.json` and push a **`vX.Y.Z` tag**, and GitHub Actions finishes building the `.exe` (~2–4 minutes).
+2. **Verify your change builds cleanly:**
+   ```powershell
+   npm run build
+   ```
+3. **Bump the version in `package.json`:**
+   - Update line 4 `"version": "1.3.0"` → e.g. `"version": "1.3.1"` (bugfix/small tweak) or `"1.4.0"` (new feature). Must match the tag without `v` (`1.3.1` ↔ tag `v1.3.1`).
+4. **Commit, push `main`, and push the release tag:**
+   *(Pushing `main` first and then the tag guarantees GitHub Actions triggers cleanly every time.)*
    ```powershell
    git add -A
-   git commit -m "Release v1.4.0"
-   git tag v1.4.0
-   git push origin main --tags
+   git commit -m "Release v1.3.1: short description of change"
+   git push origin main
+   git tag v1.3.1
+   git push origin v1.3.1
    ```
-3. GitHub Actions ([.github/workflows/release.yml](file:///C:/Users/MANAV/OneDrive/Desktop/priceChart/.github/workflows/release.yml)) automatically builds the Windows `.exe` installer on the cloud and publishes it to **GitHub Releases**.
-4. Next time your father opens the app online, a top banner notifies him: **`New Update Ready: v1.4.0 — [Backup & Update Now]`**.
-5. Clicking **Backup & Update Now** saves a safety backup first, downloads the installer, and launches setup—updating only the executable while preserving all his `%APPDATA%` shop records.
+5. **Wait 2–4 minutes & verify on GitHub:**
+   - Check `https://github.com/maverickf0/shrisaimotor-autostation/actions` until **Build and Publish Windows Release** turns green.
+   - Confirm `Shrisaimotor AutoStation Setup 1.3.1.exe` is listed under `https://github.com/maverickf0/shrisaimotor-autostation/releases`.
+   - *(If a tag workflow ever needs to be re-triggered:)*
+     ```powershell
+     git push origin :refs/tags/v1.3.1
+     git push origin v1.3.1
+     ```
+6. **How Father's PC Updates (Zero Login, Zero Data Loss):**
+   - No GitHub account is needed on his PC (the repo is public).
+   - Next time he opens the app while connected to the internet (~3.5s after launch), a top banner appears: **`New Update Ready: v1.3.1 — [Backup & Update Now]`**.
+   - Clicking **Backup & Update Now** automatically runs a safety snapshot backup (`before_app_update` + encrypted `.ssmbak` mirror if Master Backup Password is set in **Settings → Backup & Vault**), downloads the `.exe`, and runs the installer while keeping `%APPDATA%\shrisaimotor-autostation\data\` 100% untouched.
 
 ---
 
