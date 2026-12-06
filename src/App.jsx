@@ -63,6 +63,7 @@ export default function App() {
 
   // Remote GitHub Update Notification State
   const [remoteUpdate, setRemoteUpdate] = useState(null);
+  const [incomingConvertedBill, setIncomingConvertedBill] = useState(null);
   const [dismissedUpdateBanner, setDismissedUpdateBanner] = useState(false);
   const [showUpdateNotes, setShowUpdateNotes] = useState(false);
   const [updateDlProgress, setUpdateDlProgress] = useState(null);
@@ -459,7 +460,7 @@ export default function App() {
 
           <div className="pt-0.5 flex items-center justify-between text-[10px] text-zinc-400 font-mono">
             <span>AutoStation</span>
-            <span>v1.4.0</span>
+            <span>v1.4.1</span>
           </div>
         </div>
       </aside>
@@ -664,6 +665,8 @@ export default function App() {
                   settings={data?.settings}
                   isOwner={isOwner}
                   onCatalogUpdated={loadData}
+                  incomingConvertedBill={incomingConvertedBill}
+                  onClearIncomingBill={() => setIncomingConvertedBill(null)}
                 />
               </div>
 
@@ -676,6 +679,11 @@ export default function App() {
                   onRefreshData={loadData}
                   activeSubView={batterySubView}
                   onSubViewChange={setBatterySubView}
+                  onConvertedToBill={(invoice) => {
+                    loadData();
+                    setIncomingConvertedBill({ invoice, nonce: Date.now() });
+                    setStationModule('billing');
+                  }}
                 />
               </div>
 

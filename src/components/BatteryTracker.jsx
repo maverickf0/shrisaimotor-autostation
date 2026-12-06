@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   BatteryCharging, Plus, Search, ShieldCheck, User, Phone, X, Tag, RefreshCw,
   FileCheck2, ShieldAlert, Printer, Edit3, FileSpreadsheet, ArrowUp, ArrowDown,
-  Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, ChevronRight, Archive, FileText, Package
+  Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, ChevronRight, Archive, FileText, Package, ArrowRightLeft
 } from 'lucide-react';
 import {
   fetchBatterySalesApi,
@@ -13,7 +13,8 @@ import {
   exportBatteryExcelApi,
   addProductManualApi,
   updateGlobalSettings,
-  searchArchivesApi
+  searchArchivesApi,
+  convertChalanToBillApi
 } from '../api';
 import ConfirmModal from './ConfirmModal';
 import AddProductModal from './AddProductModal';
@@ -1140,7 +1141,8 @@ export default function BatteryTracker({
   settings = {},
   onRefreshData,
   activeSubView,
-  onSubViewChange
+  onSubViewChange,
+  onConvertedToBill
 }) {
   const [localSubView, setLocalSubView] = useState('register'); // 'register' | 'calculator' | 'claims'
   const subView = activeSubView || localSubView;
@@ -1859,6 +1861,23 @@ export default function BatteryTracker({
       await executeUpdateBatterySale(saleId, pendingPayload);
     } else {
       await executeRecordBatterySale(pendingPayload);
+    }
+  };
+
+  const handleConvertChalanToBill = async (sale) => {
+    if (!sale?.saleId) return;
+    try {
+      const res = await convertChalanToBillApi(sale.saleId);
+      if (res && res.success) {
+        await loadSales();
+        if (onRefreshData) await onRefreshData();
+        setDetailModalSale(null);
+        if (onConvertedToBill && res.invoice) {
+          onConvertedToBill(res.invoice);
+        }
+      }
+    } catch (err) {
+      alert('Error converting chalan to bill: ' + err.message);
     }
   };
 
@@ -3480,6 +3499,16 @@ export default function BatteryTracker({
                               <Printer className="w-3.5 h-3.5" />
                             </button>
                             {!isArchived && (
+                              <button
+                                type="button"
+                                onClick={() => handleConvertChalanToBill(item)}
+                                className="px-2 py-1 text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer flex items-center gap-1"
+                                title="Convert this Chalan into a Tax Bill"
+                              >
+                                <ArrowRightLeft className="w-3 h-3" /> Bill
+                              </button>
+                            )}
+                            {!isArchived && (
                             <div className="flex flex-col items-end gap-1">
                               {(item.liveBatteries || [item]).map((u, uIdx, arr) => {
                                 const unitTag = arr.length > 1 ? `#${uIdx + 1} ` : '';
@@ -4244,6 +4273,16 @@ export default function BatteryTracker({
                       >
                         <Printer className="w-3.5 h-3.5" /> Print Chalan
                       </button>
+                      {!detailModalSale._archiveFy && (
+                        <button
+                          type="button"
+                          onClick={() => handleConvertChalanToBill(detailModalSale)}
+                          className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                          title="Convert this Chalan into a Tax Bill"
+                        >
+                          <ArrowRightLeft className="w-3.5 h-3.5" /> Convert to Bill
+                        </button>
+                      )}
                     </div>
 
                     {!detailModalSale._archiveFy && (

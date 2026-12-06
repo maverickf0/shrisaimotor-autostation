@@ -24,7 +24,7 @@ import ConfirmModal from './ConfirmModal';
 import AddProductModal from './AddProductModal';
 import CustomSelectField from './CustomSelectField';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
-import { backdropCloseProps } from '../utils/modalHelper';
+import { backdropCloseProps, advanceFormFocus } from '../utils/modalHelper';
 import { formatTypedDate } from '../utils/dateHelper';
 
 const DEFAULT_VEHICLE_TYPES = [
@@ -99,7 +99,9 @@ export default function BillingManager({
   branchDetails = {},
   settings = {},
   isOwner = false,
-  onCatalogUpdated
+  onCatalogUpdated,
+  incomingConvertedBill = null,
+  onClearIncomingBill
 }) {
   const taxSlabs = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0
     ? settings.taxSlabs
@@ -184,6 +186,13 @@ export default function BillingManager({
   useEffect(() => {
     loadInvoices();
   }, []);
+
+  useEffect(() => {
+    if (!incomingConvertedBill?.invoice) return;
+    loadInvoices();
+    setActivePrintInvoice(incomingConvertedBill.invoice);
+    if (onClearIncomingBill) onClearIncomingBill();
+  }, [incomingConvertedBill]);
 
   useEffect(() => {
     const q = search.trim();
@@ -675,10 +684,10 @@ export default function BillingManager({
 
   // Enter-key navigation & dropdown close on open Part Code selector (#13)
   const handleBillFormKeyDown = (e) => {
-    if (e.key !== 'Enter') return;
+    if (e.key !== 'Enter' || e.defaultPrevented || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = e.target?.tagName;
     const type = e.target?.type;
-    if (tag === 'TEXTAREA' || type === 'submit' || tag === 'BUTTON') return;
+    if (type === 'submit' || tag === 'BUTTON') return;
 
     // If any Part Code / Catalog dropdown is open, pressing Enter handles selection or closes it immediately
     if (activeSuggestRowIdx !== null) {
@@ -689,19 +698,9 @@ export default function BillingManager({
       return;
     }
 
-    e.preventDefault();
-    const formEl = formRef.current;
-    if (!formEl) return;
-    const focusables = Array.from(
-      formEl.querySelectorAll('input:not([disabled]):not([type="hidden"]), select:not([disabled])')
-    ).filter(el => el.offsetParent !== null);
-
-    const curIdx = focusables.indexOf(e.target);
-    if (curIdx !== -1 && curIdx + 1 < focusables.length) {
-      focusables[curIdx + 1].focus();
-      if (typeof focusables[curIdx + 1].select === 'function' && focusables[curIdx + 1].tagName === 'INPUT') {
-        focusables[curIdx + 1].select();
-      }
+    if (advanceFormFocus(e.target, formRef.current)) {
+      e.preventDefault();
+      e.stopPropagation();
     }
   };
 

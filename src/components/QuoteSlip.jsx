@@ -703,7 +703,7 @@ export default function QuoteSlip({
       {quoteView === 'slip' && (
         <>
       {/* Main Quotation Slip Document (Step 1: Customer & Editable Quote Date FIRST -> Step 2: Add Product -> Step 3: Items & Print) */}
-      <div className="bg-white border border-zinc-200/90 print:border-black rounded-3xl p-8 print:p-2 shadow-2xs space-y-6 printable-slip">
+      <div data-ssm-form-nav="1" className="bg-white border border-zinc-200/90 print:border-black rounded-3xl p-8 print:p-2 shadow-2xs space-y-6 printable-slip">
 
         {/* Store & Branch Printable Header */}
         <div className="border-b-2 border-zinc-900 print:border-black pb-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
@@ -1110,6 +1110,21 @@ export default function QuoteSlip({
                   For {branchDetails?.storeName || 'SHRISAIMOTOR'} (Authorized Signatory)
                 </div>
               </div>
+            </div>
+
+            {/* Bottom Enter-Accessible Save Quote Action */}
+            <div className="pt-4 border-t border-zinc-200 flex flex-wrap items-center justify-end gap-2.5 print:hidden">
+              <button
+                type="button"
+                data-ssm-save-btn="1"
+                disabled={quoteItems.length === 0 || savingQuote}
+                onClick={handleSaveCurrentQuotation}
+                className="px-5 py-2.5 bg-emerald-600 hover:bg-emerald-700 focus:ring-2 focus:ring-emerald-400 focus:ring-offset-1 focus:outline-none disabled:opacity-40 text-white rounded-xl text-xs font-extrabold flex items-center gap-2 shadow-xs transition cursor-pointer"
+                title="Save this quotation to your Previous Quotations List"
+              >
+                <Save className="w-4 h-4" />
+                <span>{savingQuote ? 'Saving...' : (activeQuoteNumber ? 'Update Quote' : 'Save Quote')}</span>
+              </button>
             </div>
 
           </div>

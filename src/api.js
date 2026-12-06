@@ -143,6 +143,19 @@ export async function convertEstimateToBillApi(invoiceNumber) {
   return res.json();
 }
 
+export async function convertChalanToBillApi(saleId) {
+  const res = await fetch(`${API_BASE}/convert-chalan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ saleId })
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to convert chalan to bill');
+  }
+  return res.json();
+}
+
 // Saved Quotations List
 export async function fetchQuotationsApi() {
   const res = await fetch(`${API_BASE}/quotations`);

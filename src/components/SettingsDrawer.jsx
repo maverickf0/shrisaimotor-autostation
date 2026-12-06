@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X, Settings, Tag, Percent, Lock, Trash2, Plus, Check,
   AlertTriangle, Database, Building2, Edit3, Landmark, Sliders, BatteryCharging, ShieldCheck,
@@ -55,8 +56,11 @@ function SettingListDropdown({
   const normalized = items.map(it => (typeof it === 'object' && it !== null ? { value: String(it.value), label: String(it.label) } : { value: String(it), label: String(it) }));
   const [selectedVal, setSelectedVal] = useState(normalized[0]?.value || '');
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState(null);
   const [highlightIdx, setHighlightIdx] = useState(-1);
   const dropdownRef = useRef(null);
+  const triggerRef = useRef(null);
+  const menuPortalRef = useRef(null);
   const prevLenRef = useRef(normalized.length);
 
   useEffect(() => {
@@ -70,13 +74,36 @@ function SettingListDropdown({
     prevLenRef.current = normalized.length;
   }, [items]);
 
+  const computeMenuPosition = () => {
+    const btn = triggerRef.current;
+    if (!btn) return;
+    const rect = btn.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUp = spaceBelow < 180 && spaceAbove > spaceBelow;
+    const maxHeight = Math.min(260, Math.max(120, openUp ? spaceAbove : spaceBelow));
+    setMenuPos({
+      left: rect.left,
+      width: rect.width,
+      maxHeight,
+      ...(openUp
+        ? { bottom: window.innerHeight - rect.top + 6, top: 'auto' }
+        : { top: rect.bottom + 6, bottom: 'auto' })
+    });
+  };
+
   useEffect(() => {
     if (!menuOpen) {
       setHighlightIdx(-1);
+      setMenuPos(null);
       return;
     }
+    computeMenuPosition();
+    const handleReposition = () => computeMenuPosition();
     const handleOutside = (ev) => {
-      if (dropdownRef.current && !dropdownRef.current.contains(ev.target)) {
+      const inTrigger = dropdownRef.current && dropdownRef.current.contains(ev.target);
+      const inPortal = menuPortalRef.current && menuPortalRef.current.contains(ev.target);
+      if (!inTrigger && !inPortal) {
         setMenuOpen(false);
       }
     };
@@ -104,9 +131,13 @@ function SettingListDropdown({
         setMenuOpen(false);
       }
     };
+    window.addEventListener('resize', handleReposition);
+    window.addEventListener('scroll', handleReposition, true);
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleKey);
     return () => {
+      window.removeEventListener('resize', handleReposition);
+      window.removeEventListener('scroll', handleReposition, true);
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleKey);
     };
@@ -128,9 +159,10 @@ function SettingListDropdown({
         </span>
       </div>
 
-      {/* Custom Dropdown with Delete button on the side of each list item */}
+      {/* Custom Dropdown with Delete button on the side of each list item (portaled to avoid clipping) */}
       <div className="relative" ref={dropdownRef}>
         <button
+          ref={triggerRef}
           type="button"
           onClick={() => setMenuOpen(o => !o)}
           aria-expanded={menuOpen}
@@ -142,8 +174,19 @@ function SettingListDropdown({
           <ChevronDown className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${menuOpen ? 'rotate-180 text-blue-600' : ''}`} />
         </button>
 
-        {menuOpen && (
-          <div className="absolute left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-xl z-30 max-h-56 overflow-y-auto py-1 divide-y divide-slate-100">
+        {menuOpen && menuPos && createPortal(
+          <div
+            ref={menuPortalRef}
+            style={{
+              position: 'fixed',
+              left: `${menuPos.left}px`,
+              width: `${menuPos.width}px`,
+              top: menuPos.top === 'auto' ? 'auto' : `${menuPos.top}px`,
+              bottom: menuPos.bottom === 'auto' ? 'auto' : `${menuPos.bottom}px`,
+              maxHeight: `${menuPos.maxHeight}px`
+            }}
+            className="bg-white border border-slate-200 rounded-2xl shadow-2xl z-[120] overflow-y-auto py-1 divide-y divide-slate-100 text-xs"
+          >
             {normalized.length === 0 ? (
               <div className="px-3 py-2.5 text-slate-400 italic text-center">Empty list</div>
             ) : (
@@ -187,7 +230,8 @@ function SettingListDropdown({
                 );
               })
             )}
-          </div>
+          </div>,
+          document.body
         )}
       </div>
 
@@ -232,11 +276,11 @@ function SettingAccordionCard({
   children
 }) {
   return (
-    <div className="border border-slate-200/90 rounded-2xl bg-white overflow-hidden shadow-2xs">
+    <div className="border border-slate-200/90 rounded-2xl bg-white overflow-visible shadow-2xs">
       <button
         type="button"
         onClick={onToggle}
-        className="w-full px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/70 hover:bg-slate-100/80 transition text-left cursor-pointer"
+        className={`w-full px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/70 hover:bg-slate-100/80 transition text-left cursor-pointer ${isOpen ? 'rounded-t-2xl' : 'rounded-2xl'}`}
       >
         <div className="flex items-center gap-2.5 min-w-0">
           {Icon && (
@@ -263,7 +307,7 @@ function SettingAccordionCard({
         </div>
       </button>
       {isOpen && (
-        <div className="p-4 border-t border-slate-100 space-y-3 bg-white">
+        <div className="p-4 border-t border-slate-100 space-y-3 bg-white rounded-b-2xl">
           {children}
         </div>
       )}

@@ -49,6 +49,7 @@ const {
   createInvoice,
   updateInvoice,
   convertEstimateToBill,
+  convertBatterySaleToBill,
   getInvoices,
   deleteInvoice,
   getQuotations,
@@ -584,6 +585,13 @@ const server = http.createServer(async (req, res) => {
       const raw = await parseBody(req);
       const { invoiceNumber } = JSON.parse(raw.toString('utf8'));
       const result = convertEstimateToBill(invoiceNumber);
+      return sendJSON(res, 200, result);
+    }
+
+    if (pathname === '/api/convert-chalan' && method === 'POST') {
+      const raw = await parseBody(req);
+      const { saleId } = JSON.parse(raw.toString('utf8'));
+      const result = convertBatterySaleToBill(saleId);
       return sendJSON(res, 200, result);
     }
 

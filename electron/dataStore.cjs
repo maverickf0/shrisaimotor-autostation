@@ -2268,6 +2268,132 @@ function convertEstimateToBill(estimateNumber) {
   return { success: true, invoice: convertedBill };
 }
 
+function convertBatterySaleToBill(saleId) {
+  const db = loadData();
+  db.batterySales = db.batterySales || [];
+  db.invoices = db.invoices || [];
+  const lookup = String(saleId || '').trim();
+  const sIdx = db.batterySales.findIndex(s => s.saleId === lookup || s.chalanNumber === lookup);
+  if (sIdx === -1) throw new Error(`Battery Chalan ${lookup} not found`);
+
+  const sale = db.batterySales[sIdx];
+  const products = db.products || {};
+  const findProductByCodeOrName = (codeOrName) => {
+    const clean = String(codeOrName || '').trim().toUpperCase();
+    if (!clean) return null;
+    if (products[clean]) return products[clean];
+    return Object.values(products).find(p => String(p?.partCode || '').trim().toUpperCase() === clean) || null;
+  };
+
+  const rawUnits = Array.isArray(sale.batteries) && sale.batteries.length > 0 ? sale.batteries : [sale];
+  const rawOthers = Array.isArray(sale.otherItems) ? sale.otherItems : [];
+
+  const items = [];
+  rawUnits.forEach((u) => {
+    const modelName = String(u.batteryModel || 'BATTERY').trim();
+    const catProd = findProductByCodeOrName(modelName);
+    const rate = Number(u.paidAmount) || Number(u.mrp) || Number(catProd?.finalPriceWithTax || catProd?.mrp) || 0;
+    const descParts = [
+      modelName,
+      u.capacityAh ? `(${u.capacityAh})` : '',
+      u.serialNumber ? `S/N: ${u.serialNumber}` : '',
+      u.warranty ? `Warranty: ${u.warranty}` : ''
+    ].filter(Boolean);
+    items.push({
+      partCode: modelName,
+      description: descParts.join(' • '),
+      subDescription: [u.brand || '', sale.batteryFitment || ''].filter(Boolean).join(' • '),
+      qty: 1,
+      rate: Number(rate.toFixed(2)),
+      gst: catProd?.gst || '28%',
+      total: Number(rate.toFixed(2))
+    });
+  });
+
+  rawOthers.forEach((o) => {
+    const itemName = String(o.name || o.partCode || 'ITEM').trim();
+    const catProd = findProductByCodeOrName(o.partCode || itemName);
+    const qty = Math.max(1, Number(o.qty) || 1);
+    const total = Number(o.amount) || Number((qty * (Number(o.rate) || 0)).toFixed(2));
+    const rate = Number(o.rate) || Number((total / qty).toFixed(2)) || 0;
+    const descParts = [
+      itemName,
+      o.category ? `(${o.category})` : '',
+      o.serialNumber ? `S/N: ${o.serialNumber}` : '',
+      o.warranty ? `Warranty: ${o.warranty}` : ''
+    ].filter(Boolean);
+    items.push({
+      partCode: String(o.partCode || itemName).trim(),
+      description: descParts.join(' • '),
+      subDescription: catProd?.brand || '',
+      qty,
+      rate: Number(rate.toFixed(2)),
+      gst: catProd?.gst || '18%',
+      total: Number(total.toFixed(2))
+    });
+  });
+
+  if (items.length === 0) {
+    throw new Error('Cannot convert an empty chalan with no items.');
+  }
+
+  const grandTotal = Number(items.reduce((acc, it) => acc + (Number(it.total) || 0), 0).toFixed(2));
+  const subtotal = Number(
+    items.reduce((acc, it) => {
+      const pct = parseFloat(String(it.gst || '0').replace('%', '')) || 0;
+      const lineTotal = Number(it.total) || 0;
+      return acc + (pct > 0 ? lineTotal / (1 + pct / 100) : lineTotal);
+    }, 0).toFixed(2)
+  );
+  const totalTax = Number((grandTotal - subtotal).toFixed(2));
+
+  const newBillNumber = nextDocNumber(db.invoices, 'BILL');
+  const now = new Date().toISOString();
+  const pad = n => String(n).padStart(2, '0');
+  const d = new Date();
+  const todayDmy = `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`;
+
+  const convertedBill = {
+    invoiceNumber: newBillNumber,
+    chalanNumber: String(sale.chalanNumber || '').trim().toUpperCase(),
+    convertedFromChalan: sale.saleId,
+    docType: 'BILL',
+    createdAt: now,
+    documentDate: todayDmy,
+    customerName: (sale.customerName || 'Cash Customer').trim(),
+    customerAddress: (sale.customerAddress || '').trim(),
+    customerPhone: (sale.customerPhone || '').trim(),
+    vehicleType: (sale.vehicleType || '').trim(),
+    vehicleModel: (sale.vehicleModel || '').trim(),
+    vehicleNumber: (sale.vehicleNumber || '').trim().toUpperCase(),
+    billDescription: `Battery Chalan ${sale.chalanNumber || sale.saleId}`,
+    paymentMode: 'CASH',
+    paymentStatus: 'PAID',
+    includeBankDetails: true,
+    items,
+    subtotal,
+    totalTax,
+    grandTotal,
+    notes: `Converted from Chalan ${sale.chalanNumber || sale.saleId} (Sale Date: ${sale.saleDate || todayDmy})`
+  };
+
+  db.invoices.unshift(convertedBill);
+
+  // Update Chalan billNumber link cleanly so register reflects the generated Tax Bill #
+  const updatedUnits = Array.isArray(sale.batteries)
+    ? sale.batteries.map(u => ({ ...u, billNumber: newBillNumber }))
+    : sale.batteries;
+  db.batterySales[sIdx] = {
+    ...sale,
+    billNumber: newBillNumber,
+    batteries: updatedUnits,
+    updatedAt: now
+  };
+
+  saveData(db);
+  return { success: true, invoice: convertedBill, batterySale: db.batterySales[sIdx] };
+}
+
 function getInvoices() {
   const db = loadData();
   return db.invoices || [];
@@ -3267,6 +3393,7 @@ module.exports = {
   createInvoice,
   updateInvoice,
   convertEstimateToBill,
+  convertBatterySaleToBill,
   getInvoices,
   deleteInvoice,
   getQuotations,
