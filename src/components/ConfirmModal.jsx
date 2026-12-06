@@ -50,7 +50,7 @@ export default function ConfirmModal({
   const Icon = typeConfig.icon;
 
   return (
-    <div {...backdropCloseProps(onCancel)} className="fixed inset-0 z-60 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop">
+    <div {...backdropCloseProps(onCancel)} className="fixed inset-0 z-[80] flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
       <div className={`bg-white rounded-3xl shadow-elevated border ${typeConfig.border} w-full max-w-md overflow-hidden flex flex-col p-6 space-y-4`}>
         <div className="flex items-start justify-between">
           <div className="flex items-center gap-3">

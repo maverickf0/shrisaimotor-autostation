@@ -10,6 +10,8 @@ export const DEFAULT_VISIBLE_COLUMNS = [
 export const BUILT_IN_COLUMNS = [
   { id: 'partCode', label: 'Part Number / SKU', align: 'left', ownerOnly: false },
   { id: 'description', label: 'Description & Tags', align: 'left', ownerOnly: false },
+  { id: 'category', label: 'Category', align: 'left', ownerOnly: false },
+  { id: 'location', label: 'Location', align: 'left', ownerOnly: false },
   { id: 'warranty', label: 'Warranty', align: 'center', ownerOnly: false },
   { id: 'brand', label: 'Brand', align: 'left', ownerOnly: false },
   { id: 'oldSku', label: 'Old SKU', align: 'left', ownerOnly: false },

@@ -1,7 +1,7 @@
 {
   "name": "shrisaimotor-autostation",
   "productName": "Shrisaimotor AutoStation",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "main": "electron/main.cjs",
   "description": "Comprehensive Automotive & Tractor Spares Intelligence, Billing, Battery Warranty & Workshop OS",
   "scripts": {

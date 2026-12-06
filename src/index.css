@@ -80,6 +80,18 @@
 }
 
 @media print {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  .animate-pop {
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
   aside,
   header,
   .no-print,
@@ -90,6 +102,8 @@
   html,
   body,
   #root {
+    display: block !important;
+    width: 100% !important;
     background: #ffffff !important;
     color: #000000 !important;
     -webkit-font-smoothing: auto !important;
@@ -102,14 +116,25 @@
   }
 
   /* High-density crisp black text & borders on prints (prevents laser/inkjet gray halftoning) */
-  .printable-slip {
+  .printable-slip,
+  .printable-ratelist {
     color: #000000 !important;
     font-size: 12.5px !important;
     line-height: 1.45 !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    max-height: none !important;
+    overflow: visible !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
   }
 
   .printable-slip th,
-  .printable-slip td {
+  .printable-slip td,
+  .printable-ratelist th,
+  .printable-ratelist td {
     border-color: #18181b !important;
     color: #000000 !important;
   }
@@ -121,7 +146,14 @@
   .printable-slip div,
   .printable-slip span,
   .printable-slip strong,
-  .printable-slip input {
+  .printable-slip input,
+  .printable-ratelist h1,
+  .printable-ratelist h2,
+  .printable-ratelist h3,
+  .printable-ratelist p,
+  .printable-ratelist div,
+  .printable-ratelist span,
+  .printable-ratelist strong {
     color: #000000 !important;
   }
 
@@ -130,47 +162,61 @@
     color: revert !important;
   }
 
-  /* Reset outer fixed modal overlays so multi-page tables are not clipped during PDF/Print */
-  .fixed.inset-0 {
+  /* Reset outer fixed modal overlays ONLY for printable modals (never override .print:hidden modals!) */
+  .fixed.inset-0:not(.print\:hidden):not(.no-print),
+  .print-modal-root:not(.print\:hidden):not(.no-print) {
     position: static !important;
     inset: auto !important;
-    background: transparent !important;
+    background: #ffffff !important;
     backdrop-filter: none !important;
     padding: 0 !important;
+    margin: 0 !important;
     display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
     height: auto !important;
     max-height: none !important;
     overflow: visible !important;
   }
 
-  .fixed.inset-0 > div {
+  .fixed.inset-0:not(.print\:hidden):not(.no-print) > div,
+  .print-modal-card:not(.print\:hidden):not(.no-print),
+  .print-modal-body:not(.print\:hidden):not(.no-print) {
+    position: static !important;
+    width: 100% !important;
     max-width: 100% !important;
+    height: auto !important;
     max-height: none !important;
     overflow: visible !important;
     box-shadow: none !important;
     border: none !important;
     border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
   }
 
-  body * {
-    visibility: hidden;
+  .fixed.print\:hidden,
+  .print\:hidden,
+  .no-print {
+    display: none !important;
+    visibility: hidden !important;
   }
-  .printable-slip, .printable-slip *,
-  .printable-ratelist, .printable-ratelist * {
-    visibility: visible !important;
-  }
-  .printable-slip,
-  .printable-ratelist {
-    position: static !important;
-    display: block !important;
+
+  .printable-slip table,
+  .printable-ratelist table {
     width: 100% !important;
-    max-width: 100% !important;
-    max-height: none !important;
-    overflow: visible !important;
-    margin: 0 !important;
-    padding: 4px !important;
-    box-shadow: none !important;
-    border: none !important;
-    background: white !important;
+    page-break-inside: auto;
+  }
+
+  .printable-slip tr,
+  .printable-ratelist tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .printable-slip thead,
+  .printable-ratelist thead {
+    display: table-header-group;
   }
 }

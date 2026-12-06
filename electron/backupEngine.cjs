@@ -317,6 +317,7 @@ function buildBatteryHaystack(sale) {
     sale.customerPhone,
     sale.customerAddress,
     sale.batteryFitment,
+    sale.vehicleType,
     sale.vehicleModel,
     sale.vehicleNumber,
     sale.notes,

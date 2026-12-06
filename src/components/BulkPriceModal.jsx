@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
-import { X, Layers, Tag, Package, Percent, RotateCcw, DollarSign, PercentCircle } from 'lucide-react';
-import { bulkUpdateItemsApi } from '../api';
+import { X, Layers, Tag, Package, Percent, RotateCcw, DollarSign, PercentCircle, MapPin } from 'lucide-react';
+import { bulkUpdateItemsApi, updateGlobalSettings } from '../api';
 import { DEFAULT_TAX_SLABS } from '../utils/pricing';
+import { getProductCategoriesList, getStockLocationsList } from '../utils/categories';
 import ConfirmModal from './ConfirmModal';
+import LocationField from './LocationField';
 import { backdropCloseProps } from '../utils/modalHelper';
 
 export default function BulkPriceModal({
@@ -22,10 +24,26 @@ export default function BulkPriceModal({
   const [ndpInclGstChoice, setNdpInclGstChoice] = useState('KEEP'); // 'KEEP' | 'YES' | 'NO'
   const [brandChoice, setBrandChoice] = useState('KEEP');
   const [customBrand, setCustomBrand] = useState('');
+  const [categoryChoice, setCategoryChoice] = useState('KEEP'); // 'KEEP' | 'CLEAR' | '__CUSTOM__' | catName
+  const [customCategory, setCustomCategory] = useState('');
+  const [locationAction, setLocationAction] = useState('KEEP'); // 'KEEP' | 'SET' | 'CLEAR'
+  const [bulkLocation, setBulkLocation] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
 
+  const categoryList = getProductCategoriesList(globalSettings);
+  const stockLocationOptions = getStockLocationsList(globalSettings);
   const resolvedBrand = brandChoice === 'CUSTOM' ? customBrand.trim() : brandChoice;
+  const resolvedCategory = categoryChoice === '__CUSTOM__' ? customCategory.trim() : categoryChoice;
+
+  const handleSaveCustomLocation = async (newLoc) => {
+    const clean = String(newLoc || '').trim();
+    if (!clean) return;
+    const existing = Array.isArray(globalSettings?.stockLocations) ? globalSettings.stockLocations : [];
+    if (!existing.some(l => l.toLowerCase() === clean.toLowerCase())) {
+      await updateGlobalSettings({ ...globalSettings, stockLocations: [...existing, clean] });
+    }
+  };
 
   const executeSave = async () => {
     setIsSaving(true);
@@ -42,6 +60,16 @@ export default function BulkPriceModal({
       }
       if (brandChoice !== 'KEEP' && resolvedBrand) {
         updates.brand = resolvedBrand;
+      }
+      if (categoryChoice === 'CLEAR') {
+        updates.category = '__CLEAR__';
+      } else if (categoryChoice !== 'KEEP' && resolvedCategory) {
+        updates.category = resolvedCategory;
+      }
+      if (locationAction === 'CLEAR') {
+        updates.location = '__CLEAR__';
+      } else if (locationAction === 'SET' && bulkLocation.trim()) {
+        updates.location = bulkLocation.trim();
       }
       if (Object.keys(updates).length === 0) {
         onClose();
@@ -136,6 +164,59 @@ export default function BulkPriceModal({
                   value={customBrand}
                   onChange={(e) => setCustomBrand(e.target.value)}
                   className="mt-1.5 w-full px-3 py-1.5 bg-white border border-blue-400 rounded-xl font-semibold"
+                />
+              )}
+            </div>
+          </div>
+
+          {/* Bulk Location & Category Row */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-slate-50 border border-slate-200 rounded-2xl p-4 text-xs">
+            <div className="space-y-1.5">
+              <label className="font-bold text-slate-800 flex items-center gap-1.5">
+                <MapPin className="w-3.5 h-3.5 text-rose-500" />
+                <span>Bulk Set Rack / Location:</span>
+              </label>
+              <select
+                value={locationAction}
+                onChange={(e) => setLocationAction(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900"
+              >
+                <option value="KEEP">— Keep Existing Location —</option>
+                <option value="SET">Set Location for All Selected</option>
+                <option value="CLEAR">Clear Location</option>
+              </select>
+              {locationAction === 'SET' && (
+                <LocationField
+                  value={bulkLocation}
+                  onChange={setBulkLocation}
+                  options={stockLocationOptions}
+                  onAddCustomLocation={handleSaveCustomLocation}
+                  inputClassName="w-full pl-8 pr-14 py-2 bg-white border border-blue-400 rounded-xl font-semibold text-slate-900 focus:outline-none text-xs"
+                />
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="font-bold text-slate-800 block">Bulk Change Category:</label>
+              <select
+                value={categoryChoice}
+                onChange={(e) => setCategoryChoice(e.target.value)}
+                className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900"
+              >
+                <option value="KEEP">— Keep Existing / Brand Default —</option>
+                {categoryList.map(c => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+                <option value="__CUSTOM__">+ Custom Category...</option>
+                <option value="CLEAR">Reset to Brand Default</option>
+              </select>
+              {categoryChoice === '__CUSTOM__' && (
+                <input
+                  type="text"
+                  placeholder="Type category name"
+                  value={customCategory}
+                  onChange={(e) => setCustomCategory(e.target.value)}
+                  className="w-full px-3 py-1.5 bg-white border border-blue-400 rounded-xl font-semibold"
                 />
               )}
             </div>

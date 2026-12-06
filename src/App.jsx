@@ -22,10 +22,7 @@ import ItemPriceModal from './components/ItemPriceModal';
 import BulkPriceModal from './components/BulkPriceModal';
 import UploadModal from './components/UploadModal';
 import LoginModal from './components/LoginModal';
-import RegularlySoldModal from './components/RegularlySoldModal';
 import PrintRateListModal from './components/PrintRateListModal';
-import SupersessionModal from './components/SupersessionModal';
-import PriceListComparisonModal from './components/PriceListComparisonModal';
 import BrandLogo from './components/BrandLogo';
 import BranchModal from './components/BranchModal';
 import QuickCalcModal from './components/QuickCalcModal';
@@ -53,14 +50,12 @@ export default function App() {
 
   // Modals state
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [settingsFocus, setSettingsFocus] = useState({ tab: 'general', section: 'store', ts: 0 });
   const [showUploadModal, setShowUploadModal] = useState(false);
-  const [showComparisonModal, setShowComparisonModal] = useState(false);
-  const [showSupersessionModal, setShowSupersessionModal] = useState(false);
   const [showBranchModal, setShowBranchModal] = useState(false);
   const [showQuickCalcModal, setShowQuickCalcModal] = useState(false);
   const [editingItem, setEditingItem] = useState(null);
   const [bulkEditCodes, setBulkEditCodes] = useState(null);
-  const [showRegularlySoldModal, setShowRegularlySoldModal] = useState(false);
   const [printModalData, setPrintModalData] = useState({ isOpen: false, title: '', items: [] });
 
   // Quotation slip items
@@ -73,6 +68,7 @@ export default function App() {
   const [updateDlProgress, setUpdateDlProgress] = useState(null);
 
   const searchInputRef = useRef(null);
+  const hasLoadedOnceRef = useRef(false);
 
   useEffect(() => {
     loadData();
@@ -98,21 +94,29 @@ export default function App() {
     };
   }, []);
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadData = async (forceSpinner = false) => {
+    const isInitialLoad = !hasLoadedOnceRef.current || forceSpinner === true;
+    if (isInitialLoad) {
+      setLoading(true);
+    }
     setError(null);
     try {
       const res = await fetchCatalogData();
       if (res && res.success) {
+        hasLoadedOnceRef.current = true;
         setData(res.data);
       } else {
         throw new Error('Failed to load catalog data');
       }
     } catch (err) {
       console.error(err);
-      setError(err.message || 'Cannot connect to backend server.');
+      if (isInitialLoad) {
+        setError(err.message || 'Cannot connect to backend server.');
+      }
     } finally {
-      setLoading(false);
+      if (isInitialLoad) {
+        setLoading(false);
+      }
     }
   };
 
@@ -330,10 +334,10 @@ export default function App() {
   ];
 
   return (
-    <div className="min-h-screen bg-[#F4F5F7] flex flex-row font-sans selection:bg-zinc-900 selection:text-white text-zinc-900">
+    <div className="min-h-screen bg-[#F4F5F7] flex flex-row print:block print:min-h-0 print:bg-white font-sans selection:bg-zinc-900 selection:text-white text-zinc-900">
       
       {/* LEFT SIDEBAR STATION NAVIGATION */}
-      <aside className="w-60 shrink-0 bg-white border-r border-zinc-200/80 flex flex-col justify-between h-screen sticky top-0 z-40 select-none shadow-2xs overflow-y-auto">
+      <aside className="w-60 shrink-0 bg-white border-r border-zinc-200/80 flex flex-col justify-between h-screen sticky top-0 z-40 select-none shadow-2xs overflow-y-auto print:hidden">
         <div>
           <div className="p-4 border-b border-zinc-100 flex items-center gap-3">
             <BrandLogo size={34} />
@@ -455,16 +459,16 @@ export default function App() {
 
           <div className="pt-0.5 flex items-center justify-between text-[10px] text-zinc-400 font-mono">
             <span>AutoStation</span>
-            <span>v1.3.0</span>
+            <span>v1.4.0</span>
           </div>
         </div>
       </aside>
 
       {/* MAIN FLUID CONTENT AREA */}
-      <div className="flex-1 flex flex-col min-w-0 min-h-screen">
+      <div className={`flex-1 flex flex-col min-w-0 min-h-screen print:block print:min-h-0 ${printModalData.isOpen ? 'print:hidden' : ''}`}>
         
         {/* Clean Top Header with Right-Side Settings Gear */}
-        <header className="bg-white/90 backdrop-blur-md border-b border-zinc-200/80 sticky top-0 z-30 px-6 py-2.5 flex items-center justify-between gap-4 shadow-2xs">
+        <header className="bg-white/90 backdrop-blur-md border-b border-zinc-200/80 sticky top-0 z-30 px-6 py-2.5 flex items-center justify-between gap-4 shadow-2xs print:hidden">
           <div className="flex items-center gap-2.5">
             <span className="text-sm font-extrabold text-zinc-900">
               {navigationItems.find(i => i.id === stationModule)?.label}
@@ -480,7 +484,10 @@ export default function App() {
             {isOwner && (
               <button
                 type="button"
-                onClick={() => setShowSettingsDrawer(true)}
+                onClick={() => {
+                  setSettingsFocus({ tab: 'general', section: 'store', ts: Date.now() });
+                  setShowSettingsDrawer(true);
+                }}
                 className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
                 title="Manage Brands, Tax Slabs, Presets, Cleanup & PINs"
               >
@@ -491,7 +498,7 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 w-full p-5 md:p-6 min-w-0">
+        <main className="flex-1 w-full p-5 md:p-6 print:p-0 min-w-0">
           {remoteUpdate?.updateAvailable && !dismissedUpdateBanner && (
             <div className="mb-4 bg-gradient-to-r from-blue-600 to-indigo-700 text-white rounded-2xl px-5 py-3 shadow-md flex flex-col gap-2 print:hidden animate-pop">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -566,7 +573,7 @@ export default function App() {
               <AlertCircle className="w-8 h-8 text-red-600 mx-auto" />
               <h3 className="text-base font-bold text-red-900">Could Not Connect to Database</h3>
               <p className="text-xs text-zinc-500">{error}</p>
-              <button onClick={loadData} className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-medium rounded-xl text-xs cursor-pointer">
+              <button onClick={() => loadData(true)} className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-medium rounded-xl text-xs cursor-pointer">
                 Retry Connection
               </button>
             </div>
@@ -575,7 +582,7 @@ export default function App() {
           {!loading && !error && (
             <>
               {/* MODULE 1: Spare Parts & Catalog (Clean 2-tab layout) */}
-              <div className={stationModule === 'spares' ? 'block space-y-4' : 'hidden'}>
+              <div className={stationModule === 'spares' ? 'block space-y-4' : 'hidden print:hidden'}>
                 
                 {isOwner && (
                   <div className="flex items-center justify-between">
@@ -618,10 +625,7 @@ export default function App() {
                     onBulkEdit={(codes) => setBulkEditCodes(codes)}
                     onToggleRegularlySold={handleToggleRegularlySold}
                     onBulkSetRegularlySold={handleBulkSetRegularlySold}
-                    onOpenRegularlySoldModal={() => setShowRegularlySoldModal(true)}
                     onOpenPrintModal={handleOpenPrintModal}
-                    onOpenSupersessionModal={() => setShowSupersessionModal(true)}
-                    onOpenComparisonModal={() => setShowComparisonModal(true)}
                     searchInputRef={searchInputRef}
                     onRefreshData={loadData}
                   />
@@ -637,7 +641,7 @@ export default function App() {
               </div>
 
               {/* MODULE 2: Quotation (Separate from Estimate & Billing) */}
-              <div className={stationModule === 'quotes' ? 'block' : 'hidden'}>
+              <div className={stationModule === 'quotes' ? 'block' : 'hidden print:hidden'}>
                 <QuoteSlip
                   quoteItems={quoteItems}
                   onUpdateQty={handleUpdateQuoteQty}
@@ -649,24 +653,22 @@ export default function App() {
                   settings={data?.settings}
                   onRefreshData={loadData}
                   branchDetails={branchDetails}
-                  onOpenBranchModal={() => setShowBranchModal(true)}
                 />
               </div>
 
               {/* MODULE 3: Merged Estimate & Billing */}
-              <div className={stationModule === 'billing' ? 'block' : 'hidden'}>
+              <div className={stationModule === 'billing' ? 'block' : 'hidden print:hidden'}>
                 <BillingManager
                   allProducts={data?.products || {}}
                   branchDetails={branchDetails}
                   settings={data?.settings}
                   isOwner={isOwner}
                   onCatalogUpdated={loadData}
-                  onOpenBranchModal={() => setShowBranchModal(true)}
                 />
               </div>
 
               {/* MODULE 4: Battery & Warranty */}
-              <div className={stationModule === 'battery' ? 'block' : 'hidden'}>
+              <div className={stationModule === 'battery' ? 'block' : 'hidden print:hidden'}>
                 <BatteryTracker
                   branchDetails={branchDetails}
                   allProducts={data?.products || {}}
@@ -678,7 +680,7 @@ export default function App() {
               </div>
 
               {/* MODULE 5: Workshop */}
-              <div className={stationModule === 'workshop' ? 'block' : 'hidden'}>
+              <div className={stationModule === 'workshop' ? 'block' : 'hidden print:hidden'}>
                 <WorkshopManager
                   allProducts={data?.products || {}}
                   branchDetails={branchDetails}
@@ -691,6 +693,7 @@ export default function App() {
         </main>
       </div>
 
+      <div className="print:hidden">
       {/* Right-Side Settings Drawer */}
       {isOwner && (
         <SettingsDrawer
@@ -698,9 +701,10 @@ export default function App() {
           onClose={() => setShowSettingsDrawer(false)}
           settings={data?.settings}
           products={data?.products || {}}
+          history={data?.history || []}
           customBrands={data?.customBrands || []}
           onUpdated={loadData}
-          onOpenBranchModal={() => setShowBranchModal(true)}
+          initialFocus={settingsFocus}
         />
       )}
 
@@ -725,20 +729,7 @@ export default function App() {
         defaultProfitPercent={data?.settings?.defaultProfitPercent || 15}
         onAddToQuote={handleAddToQuote}
       />
-
-      <SupersessionModal
-        isOpen={showSupersessionModal}
-        onClose={() => setShowSupersessionModal(false)}
-        allProducts={data?.products || {}}
-        onMappingUpdated={loadData}
-      />
-
-      <RegularlySoldModal
-        isOpen={showRegularlySoldModal}
-        onClose={() => setShowRegularlySoldModal(false)}
-        regularlySoldItemsCount={regularlySoldItemsCount}
-        onSuccess={loadData}
-      />
+      </div>
 
       <PrintRateListModal
         isOpen={printModalData.isOpen}
@@ -749,6 +740,7 @@ export default function App() {
         branchDetails={branchDetails}
       />
 
+      <div className="print:hidden">
       {isOwner && showUploadModal && (
         <UploadModal
           currentSettings={data?.settings}
@@ -758,14 +750,6 @@ export default function App() {
             loadData();
             setShowUploadModal(false);
           }}
-        />
-      )}
-
-      {isOwner && showComparisonModal && (
-        <PriceListComparisonModal
-          isOpen={showComparisonModal}
-          onClose={() => setShowComparisonModal(false)}
-          onDataUpdated={loadData}
         />
       )}
 
@@ -788,6 +772,7 @@ export default function App() {
           onSuccess={loadData}
         />
       )}
+      </div>
 
     </div>
   );

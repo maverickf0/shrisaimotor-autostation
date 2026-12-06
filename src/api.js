@@ -6,11 +6,11 @@ export async function fetchBrands() {
   return res.json();
 }
 
-export async function addBrandApi(brand) {
+export async function addBrandApi(brand, category = '') {
   const res = await fetch(`${API_BASE}/brands`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ brand })
+    body: JSON.stringify({ brand, category })
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({}));
@@ -194,6 +194,16 @@ export async function claimBatteryWarrantyApi(saleId, claimNotes, unitId) {
     body: JSON.stringify({ saleId, claimNotes, unitId })
   });
   if (!res.ok) throw new Error('Failed to submit warranty claim');
+  return res.json();
+}
+
+export async function removeBatteryClaimApi(payload) {
+  const res = await fetch(`${API_BASE}/battery-claim/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) throw new Error('Failed to remove battery claim');
   return res.json();
 }
 
@@ -497,6 +507,36 @@ export async function deleteHistoryRecordApi(importId) {
     body: JSON.stringify({ importId })
   });
   if (!res.ok) throw new Error('Failed to delete upload history record');
+  return res.json();
+}
+
+export async function updateHistoryRecordApi(importId, updates) {
+  const res = await fetch(`${API_BASE}/history-record/update`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ importId, ...updates })
+  });
+  if (!res.ok) throw new Error('Failed to update upload history record');
+  return res.json();
+}
+
+export async function trimHistoryRecordsApi(keepPerBrand = 2, brand = null) {
+  const res = await fetch(`${API_BASE}/history-record/trim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keepPerBrand, brand })
+  });
+  if (!res.ok) throw new Error('Failed to clean old upload history');
+  return res.json();
+}
+
+export async function pruneBackupsApi(keepCount = 3) {
+  const res = await fetch(`${API_BASE}/backups/prune`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ keepCount })
+  });
+  if (!res.ok) throw new Error('Failed to clean old snapshot backups');
   return res.json();
 }
 

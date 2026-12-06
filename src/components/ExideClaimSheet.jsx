@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Plus, Printer, Trash2, Check, FileText, Save, RefreshCw, Search, ShieldCheck, X,
   ArrowLeft, FolderOpen, Clock, CheckCircle2, XCircle, BatteryCharging
@@ -7,11 +7,13 @@ import {
   fetchExideClaimSheetsApi,
   saveExideClaimSheetApi,
   deleteExideClaimSheetApi,
-  updateBatterySaleApi
+  updateBatterySaleApi,
+  removeBatteryClaimApi
 } from '../api';
 import ConfirmModal from './ConfirmModal';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps } from '../utils/modalHelper';
+import { formatTypedDate, formatTypedTime } from '../utils/dateHelper';
 
 const getTodayDmy = () => {
   const d = new Date();
@@ -54,22 +56,140 @@ const emptySheetRow = () => ({
 
 function ExideBrandHeaderGraphic() {
   return (
-    <div className="flex items-center justify-center gap-3 py-1">
-      <svg viewBox="0 0 64 42" className="w-12 h-8 shrink-0" aria-hidden="true">
-        <ellipse cx="32" cy="21" rx="30" ry="18" fill="#1D4ED8" />
-        <path
-          d="M12 24 L23 13 L30 22 L42 12 L52 17 L41 29 L33 21 L22 30 Z"
-          fill="#FFFFFF"
-        />
+    <div className="flex flex-col items-center justify-center py-1">
+      <svg viewBox="0 0 260 44" className="h-9 w-auto" role="img" aria-label="EXIDE">
+        {/* Official Exide Red Geometric Wordmark */}
+        <g transform="skewX(-12) translate(16, 4)">
+          <text
+            x="0"
+            y="29"
+            fill="#E31E24"
+            fontFamily="Arial Black, Impact, sans-serif"
+            fontWeight="900"
+            fontSize="33"
+            letterSpacing="4"
+          >
+            EXIDE
+          </text>
+        </g>
+        <rect x="26" y="38" width="208" height="2.8" rx="1.4" fill="#E31E24" />
       </svg>
-      <div className="leading-none text-left">
-        <div className="text-3xl sm:text-4xl font-black tracking-[0.14em] text-[#C8232C] uppercase">
-          EXIDE
-        </div>
-        <div className="text-[11px] font-extrabold tracking-[0.38em] text-[#1E3A8A] uppercase mt-0.5">
-          INDUSTRIES LIMITED
-        </div>
+      <div className="text-[11px] font-black tracking-[0.42em] text-zinc-900 uppercase mt-1">
+        INDUSTRIES LIMITED
       </div>
+    </div>
+  );
+}
+
+function ClaimBatteryModelInput({ value, onChange, options = [] }) {
+  const [open, setOpen] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(-1);
+  const wrapRef = useRef(null);
+
+  useEffect(() => {
+    const onDown = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, []);
+
+  const matches = useMemo(() => {
+    const q = String(value || '').trim().toLowerCase();
+    if (!q) return options.slice(0, 35);
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return options
+      .filter(o => {
+        const hay = `${o.name} ${o.description || ''} ${o.capacityAh || ''} ${o.brand || ''}`.toLowerCase();
+        return tokens.every(t => hay.includes(t));
+      })
+      .slice(0, 35);
+  }, [value, options]);
+
+  return (
+    <div className="relative" ref={wrapRef}>
+      <input
+        type="text"
+        placeholder="Battery Model"
+        value={value}
+        onFocus={() => {
+          setOpen(true);
+          setHighlightIdx(-1);
+        }}
+        onChange={(e) => {
+          onChange(e.target.value);
+          setOpen(true);
+          setHighlightIdx(-1);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            if (!open) setOpen(true);
+            if (matches.length > 0) setHighlightIdx(prev => (prev < matches.length - 1 ? prev + 1 : 0));
+            return;
+          }
+          if (e.key === 'ArrowUp') {
+            e.preventDefault();
+            if (!open) setOpen(true);
+            if (matches.length > 0) setHighlightIdx(prev => (prev > 0 ? prev - 1 : matches.length - 1));
+            return;
+          }
+          if (e.key === 'Enter' && open) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (highlightIdx >= 0 && matches[highlightIdx]) {
+              const opt = matches[highlightIdx];
+              onChange([opt.name, opt.capacityAh].filter(Boolean).join(' ').trim() || opt.name);
+            }
+            setOpen(false);
+            setHighlightIdx(-1);
+            return;
+          }
+          if (e.key === 'Escape' && open) {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(false);
+            setHighlightIdx(-1);
+          }
+        }}
+        className="w-full font-semibold bg-transparent focus:bg-blue-50/50 px-1 py-0.5 focus:outline-none print:placeholder-transparent"
+      />
+      {open && matches.length > 0 && (
+        <div className="absolute left-0 top-full mt-1 w-72 bg-white border border-zinc-300 rounded-xl shadow-2xl z-40 max-h-52 overflow-y-auto divide-y divide-zinc-100 print:hidden text-left">
+          {matches.map((opt, idx) => {
+            const label = [opt.name, opt.capacityAh].filter(Boolean).join(' ').trim();
+            return (
+              <button
+                key={`${opt.partCode || opt.name}_${opt.capacityAh || ''}`}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  onChange(label || opt.name);
+                  setOpen(false);
+                  setHighlightIdx(-1);
+                }}
+                className={`w-full text-left px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer ${
+                  highlightIdx === idx ? 'bg-blue-100' : 'hover:bg-blue-50'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="font-bold text-zinc-900 text-xs truncate">{opt.name}</div>
+                  {(opt.description || opt.warranty) && (
+                    <div className="text-[10px] text-zinc-500 truncate">
+                      {[opt.brand, opt.capacityAh, opt.warranty].filter(Boolean).join(' • ') || opt.description}
+                    </div>
+                  )}
+                </div>
+                {Number(opt.mrp) > 0 && (
+                  <span className="text-[10px] font-mono font-bold text-zinc-700 shrink-0">
+                    ₹{Number(opt.mrp).toLocaleString('en-IN')}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
@@ -77,6 +197,7 @@ function ExideBrandHeaderGraphic() {
 export default function ExideClaimSheet({
   sales = [],
   settings = {},
+  modelOptions = [],
   onSynced
 }) {
   const defaultDealerCode = settings?.dealerCode || '16301';
@@ -110,12 +231,16 @@ export default function ExideClaimSheet({
   const [saving, setSaving] = useState(false);
   const [saveBanner, setSaveBanner] = useState('');
   const [sheetToDelete, setSheetToDelete] = useState(null);
+  const [claimEntriesToDelete, setClaimEntriesToDelete] = useState(null); // array of entry objects to remove from Claims
+  const [deletingClaims, setDeletingClaims] = useState(false);
 
   // Quick Status Edit Modal for individual claimed battery
   const [statusEditEntry, setStatusEditEntry] = useState(null);
   const [statusDraft, setStatusDraft] = useState('PENDING');
   const [ticketDraft, setTicketDraft] = useState('');
+  const [replModelDraft, setReplModelDraft] = useState('');
   const [replSerialDraft, setReplSerialDraft] = useState('');
+  const [replPriceDraft, setReplPriceDraft] = useState('');
   const [savingRowStatus, setSavingRowStatus] = useState(false);
 
   useEffect(() => {
@@ -185,7 +310,9 @@ export default function ExideClaimSheet({
           rowId: r.rowId,
           rowIdx: idx,
           ticketNo: r.ticketNo || '',
+          newBatteryModel: r.newBatteryModel || '',
           newBatterySerial: r.newBatterySerial || '',
+          replacementPrice: Number(r.replacementPrice || 0) || 0,
           claimStatus: r.claimStatus || 'PENDING'
         };
         if (r.unitId && !latestSheetInfoByUnitId.has(r.unitId)) {
@@ -235,9 +362,11 @@ export default function ExideClaimSheet({
         batteryType: [u.batteryModel || u.model, u.capacityAh].filter(Boolean).join(' ').trim(),
         serialNumber: ser,
         saleDate: u.saleDate || '',
+        newBatteryModel: (u.replacementBatteryModel || u.replacementBatteryAh || linkedSh?.newBatteryModel || '').trim(),
         newBatterySerial: (u.replacementBatterySerial && u.replacementBatterySerial.trim())
           ? u.replacementBatterySerial.trim().toUpperCase()
           : (linkedSh?.newBatterySerial || NO_REPL_PREFILL),
+        replacementPrice: Number(u.replacementBatteryAmount || linkedSh?.replacementPrice || 0) || 0,
         customerName: u.customerName || '',
         chalanNumber: u.chalanNumber || u.billNumber || '',
         claimStatus: ['PENDING', 'APPROVED', 'REJECTED'].includes(effStatus) ? effStatus : 'PENDING'
@@ -269,7 +398,9 @@ export default function ExideClaimSheet({
           batteryType: r.batteryType || '',
           serialNumber: ser,
           saleDate: r.saleDate || '',
+          newBatteryModel: r.newBatteryModel || '',
           newBatterySerial: r.newBatterySerial || NO_REPL_PREFILL,
+          replacementPrice: Number(r.replacementPrice || 0) || 0,
           customerName: '',
           chalanNumber: '',
           claimStatus: ['PENDING', 'APPROVED', 'REJECTED'].includes(effStatus) ? effStatus : 'PENDING'
@@ -422,7 +553,9 @@ export default function ExideClaimSheet({
     setStatusEditEntry(entry);
     setStatusDraft(entry.claimStatus || 'PENDING');
     setTicketDraft(entry.ticketNo || '');
+    setReplModelDraft(entry.newBatteryModel || '');
     setReplSerialDraft(entry.newBatterySerial === NO_REPL_PREFILL ? '' : (entry.newBatterySerial || ''));
+    setReplPriceDraft(entry.replacementPrice > 0 ? String(entry.replacementPrice) : '');
   };
 
   const handleSaveEntryStatus = async (e) => {
@@ -431,7 +564,9 @@ export default function ExideClaimSheet({
     setSavingRowStatus(true);
     try {
       const nextTicket = ticketDraft.trim().toUpperCase();
+      const nextReplModel = replModelDraft.trim();
       const nextRepl = replSerialDraft.trim().toUpperCase();
+      const nextReplPrice = Number(replPriceDraft) || 0;
 
       if (statusEditEntry.saleId) {
         // Backend updateBatterySale syncs both the specific battery unit and any matching rows in db.exideClaimSheets
@@ -440,7 +575,9 @@ export default function ExideClaimSheet({
           status: 'CLAIMED',
           claimStatus: statusDraft,
           exideTicketNo: nextTicket,
-          ...(nextRepl ? { replacementBatterySerial: nextRepl } : {})
+          replacementBatteryModel: nextReplModel,
+          ...(nextRepl ? { replacementBatterySerial: nextRepl } : {}),
+          replacementBatteryAmount: nextReplPrice
         });
       } else if (statusEditEntry.sheetId) {
         const targetSheet = savedSheets.find(s => s.sheetId === statusEditEntry.sheetId);
@@ -451,7 +588,9 @@ export default function ExideClaimSheet({
                 ...r,
                 claimStatus: statusDraft,
                 ticketNo: nextTicket,
-                newBatterySerial: nextRepl || r.newBatterySerial || NO_REPL_PREFILL
+                newBatteryModel: nextReplModel,
+                newBatterySerial: nextRepl || r.newBatterySerial || NO_REPL_PREFILL,
+                replacementPrice: nextReplPrice
               };
             }
             return r;
@@ -543,10 +682,30 @@ export default function ExideClaimSheet({
 
   const handlePrintSavedSopSheet = (sh) => {
     handleLoadSavedSheet(sh, true);
-    setTimeout(() => {
-      previewOrPrint(`Exide_Claim_Sheet_${(sh.sheetDate || sh.sheetId || 'SOP').replace(/\//g, '-')}`);
-    }, 150);
+    previewOrPrint(`Exide_Claim_Sheet_${(sh.sheetDate || sh.sheetId || 'SOP').replace(/\//g, '-')}`);
   };
+
+  const combinedBatteryModelOptions = useMemo(() => {
+    const byName = new Map();
+    (modelOptions || []).forEach(opt => {
+      const k = String(opt?.name || '').trim().toUpperCase();
+      if (k && !byName.has(k)) byName.set(k, opt);
+    });
+    allFlatUnits.forEach(u => {
+      const k = String(u.batteryModel || u.model || '').trim().toUpperCase();
+      if (k && !byName.has(k)) {
+        byName.set(k, {
+          partCode: k,
+          name: String(u.batteryModel || u.model).trim(),
+          capacityAh: u.capacityAh || '',
+          warranty: u.warranty || '',
+          brand: 'Exide',
+          mrp: Number(u.mrp) || 0
+        });
+      }
+    });
+    return Array.from(byName.values());
+  }, [modelOptions, allFlatUnits]);
 
   const handleConfirmDeleteSheet = async () => {
     if (!sheetToDelete) return;
@@ -560,6 +719,30 @@ export default function ExideClaimSheet({
       await loadSavedSheets();
     } catch (err) {
       alert('Failed to delete claim sheet: ' + err.message);
+    }
+  };
+
+  const handleConfirmDeleteClaimedEntries = async () => {
+    if (!claimEntriesToDelete || claimEntriesToDelete.length === 0) return;
+    setDeletingClaims(true);
+    try {
+      for (const entry of claimEntriesToDelete) {
+        await removeBatteryClaimApi({
+          saleId: entry.saleId || null,
+          unitId: entry.unitId || null,
+          sheetId: entry.sheetId || null,
+          rowId: entry.rowId || null,
+          serialNumber: entry.serialNumber || ''
+        });
+      }
+      setSelectedBatteryKeys(new Set());
+      setClaimEntriesToDelete(null);
+      await loadSavedSheets();
+      if (onSynced) await onSynced();
+    } catch (err) {
+      alert('Failed to remove claimed battery: ' + err.message);
+    } finally {
+      setDeletingClaims(false);
     }
   };
 
@@ -596,7 +779,7 @@ export default function ExideClaimSheet({
       <div className="space-y-4">
 
         {/* PRINTABLE REPORT FOR FILTERED INDIVIDUAL BATTERIES (Pending / Approved / Rejected / All) */}
-        <div className="hidden print:block printable-slip bg-white p-6 border-2 border-zinc-900 text-xs text-zinc-950">
+        <div className="hidden print:block printable-slip bg-white p-6 print:p-3 border-2 border-zinc-900 text-xs text-zinc-950">
           <div className="border-b-2 border-zinc-900 pb-3 mb-3 flex items-center justify-between">
             <div>
               <div className="text-xl font-black tracking-wide uppercase text-zinc-950">
@@ -787,14 +970,24 @@ export default function ExideClaimSheet({
                   {allFilteredBatteriesSelected ? 'Clear All' : `Select All ${filteredClaimedBatteries.length}`}
                 </button>
               </div>
-              <button
-                type="button"
-                onClick={handleCreateSheetFromSelected}
-                className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                <span>Create Exide Claim Sheet ({selectedBatteryKeys.size})</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setClaimEntriesToDelete(allClaimedBatteries.filter(e => selectedBatteryKeys.has(e.entryKey)))}
+                  className="px-3 py-1.5 bg-zinc-800 hover:bg-red-700 text-red-200 hover:text-white border border-zinc-700 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Remove Selected ({selectedBatteryKeys.size})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleCreateSheetFromSelected}
+                  className="px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-xl font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Create Exide Claim Sheet ({selectedBatteryKeys.size})</span>
+                </button>
+              </div>
             </div>
           )}
 
@@ -884,7 +1077,15 @@ export default function ExideClaimSheet({
                             <td className="py-3 px-3.5 font-mono font-bold text-zinc-900">
                               {entry.ticketNo || <span className="text-zinc-300 font-normal">—</span>}
                             </td>
-                            <td className="py-3 px-3.5 font-mono text-zinc-700">{entry.newBatterySerial}</td>
+                            <td className="py-3 px-3.5 text-zinc-700">
+                              <div className="font-mono font-semibold">{entry.newBatterySerial}</div>
+                              {(entry.newBatteryModel || entry.replacementPrice > 0) && (
+                                <div className="text-[10px] text-zinc-500">
+                                  {entry.newBatteryModel}{entry.newBatteryModel && entry.replacementPrice > 0 ? ' • ' : ''}
+                                  {entry.replacementPrice > 0 ? `₹${Number(entry.replacementPrice).toLocaleString('en-IN')}` : ''}
+                                </div>
+                              )}
+                            </td>
                             <td className="py-3 px-3.5 text-[11px]">
                               <div className="font-semibold text-zinc-800">{entry.customerName || 'Walk-in Customer'}</div>
                               <div className="text-[10px] text-zinc-500 font-mono">
@@ -904,18 +1105,28 @@ export default function ExideClaimSheet({
                               onClick={(e) => e.stopPropagation()}
                               onDoubleClick={(e) => e.stopPropagation()}
                             >
-                              <button
-                                type="button"
-                                onClick={() => openStatusEditModal(entry)}
-                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${STATUS_BADGE_STYLES[entry.claimStatus] || STATUS_BADGE_STYLES.PENDING}`}
-                                title="Change Claim Status (Pending / Approved / Rejected)"
-                              >
-                                {entry.claimStatus === 'APPROVED'
-                                  ? 'Approved ▾'
-                                  : entry.claimStatus === 'REJECTED'
-                                  ? 'Rejected ▾'
-                                  : 'Pending ▾'}
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => openStatusEditModal(entry)}
+                                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${STATUS_BADGE_STYLES[entry.claimStatus] || STATUS_BADGE_STYLES.PENDING}`}
+                                  title="Change Claim Status (Pending / Approved / Rejected)"
+                                >
+                                  {entry.claimStatus === 'APPROVED'
+                                    ? 'Approved ▾'
+                                    : entry.claimStatus === 'REJECTED'
+                                    ? 'Rejected ▾'
+                                    : 'Pending ▾'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setClaimEntriesToDelete([entry])}
+                                  className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
+                                  title="Delete / Remove from Claims"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );
@@ -1094,7 +1305,37 @@ export default function ExideClaimSheet({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="font-bold text-zinc-700 block mb-1">Replacement Battery Model</label>
+                    <div className="bg-zinc-50 border border-zinc-200 rounded-xl px-2 py-1 focus-within:bg-white focus-within:border-zinc-900">
+                      <ClaimBatteryModelInput
+                        value={replModelDraft}
+                        onChange={(val) => {
+                          setReplModelDraft(val);
+                          const matched = combinedBatteryModelOptions.find(o => {
+                            const lbl = [o.name, o.capacityAh].filter(Boolean).join(' ').trim();
+                            return lbl.toLowerCase() === String(val || '').trim().toLowerCase() || o.name.toLowerCase() === String(val || '').trim().toLowerCase();
+                          });
+                          if (matched && Number(matched.mrp || matched.paidAmount) > 0) {
+                            setReplPriceDraft(String(matched.mrp || matched.paidAmount));
+                          }
+                        }}
+                        options={combinedBatteryModelOptions}
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="font-bold text-zinc-700 block mb-1">Replacement Price (₹)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      value={replPriceDraft}
+                      onChange={(e) => setReplPriceDraft(e.target.value)}
+                      placeholder="e.g. 4500"
+                      className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-1.5 font-mono font-bold focus:bg-white focus:border-zinc-900"
+                    />
+                  </div>
                   <div>
                     <label className="font-bold text-zinc-700 block mb-1">Exide Ticket No.</label>
                     <input
@@ -1148,6 +1389,19 @@ export default function ExideClaimSheet({
           onConfirm={handleConfirmDeleteSheet}
           onCancel={() => setSheetToDelete(null)}
         />
+
+        <ConfirmModal
+          isOpen={Boolean(claimEntriesToDelete && claimEntriesToDelete.length > 0)}
+          title="Remove Claimed Battery"
+          message={claimEntriesToDelete && claimEntriesToDelete.length > 1
+            ? `Remove ${claimEntriesToDelete.length} selected batteries from Exide Claims and linked dispatch sheets?`
+            : `Remove "${claimEntriesToDelete?.[0]?.batteryType || 'Battery'} (${claimEntriesToDelete?.[0]?.serialNumber || 'No Serial'})" from Exide Claims and linked dispatch sheets?`}
+          confirmText={deletingClaims ? 'Removing...' : 'Remove from Claims'}
+          cancelText="Cancel"
+          type="danger"
+          onConfirm={handleConfirmDeleteClaimedEntries}
+          onCancel={() => setClaimEntriesToDelete(null)}
+        />
       </div>
     );
   }
@@ -1159,7 +1413,7 @@ export default function ExideClaimSheet({
     <div className="space-y-4">
 
       {/* Top Screen Controls Bar */}
-      <div className="bg-white border border-zinc-200/90 rounded-2xl p-4 shadow-2xs space-y-3 print:hidden">
+      <div className="no-print bg-white border border-zinc-200/90 rounded-2xl p-4 shadow-2xs space-y-3 print:hidden">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <button
@@ -1309,10 +1563,11 @@ export default function ExideClaimSheet({
                 <button
                   type="button"
                   onClick={() => setSheetToDelete(sheetId)}
-                  className="ml-auto p-1.5 text-red-600 hover:bg-red-50 border border-red-200 rounded-xl cursor-pointer"
+                  className="ml-auto px-2.5 py-1.5 text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded-xl font-bold flex items-center gap-1 cursor-pointer"
                   title="Delete Saved Sheet"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
+                  <span>Delete Sheet</span>
                 </button>
               )}
             </div>
@@ -1331,7 +1586,7 @@ export default function ExideClaimSheet({
               Pls find the list of claims batteries to be submitted as per new service SOP. I hereby acknowledge the new service process &amp; confirm to provide correct batterys details
             </p>
             {editorRowStatusFilter !== 'ALL' && (
-              <div className="inline-block px-3 py-0.5 bg-zinc-900 text-white text-[10px] font-black uppercase tracking-wider rounded-full">
+              <div className="inline-block px-3.5 py-0.5 bg-zinc-100 text-zinc-950 border-2 border-zinc-900 print:bg-white print:text-black text-[10px] font-black uppercase tracking-wider rounded-full">
                 Filtered: {editorRowStatusFilter} Claims Only
               </div>
             )}
@@ -1387,7 +1642,7 @@ export default function ExideClaimSheet({
                     type="text"
                     placeholder="e.g. 11:30 AM"
                     value={visitTime}
-                    onChange={(e) => setVisitTime(e.target.value)}
+                    onChange={(e) => setVisitTime(prev => formatTypedTime(e.target.value, prev))}
                     className="w-full font-mono font-semibold text-zinc-950 bg-transparent focus:bg-blue-50/40 px-1 py-0.5 focus:outline-none text-center print:placeholder-transparent"
                   />
                 </td>
@@ -1397,7 +1652,7 @@ export default function ExideClaimSheet({
                     type="text"
                     placeholder="e.g. 12:00 PM"
                     value={outTime}
-                    onChange={(e) => setOutTime(e.target.value)}
+                    onChange={(e) => setOutTime(prev => formatTypedTime(e.target.value, prev))}
                     className="w-full font-mono font-semibold text-zinc-950 bg-transparent focus:bg-blue-50/40 px-1 py-0.5 focus:outline-none text-center print:placeholder-transparent"
                   />
                 </td>
@@ -1445,12 +1700,10 @@ export default function ExideClaimSheet({
                       />
                     </td>
                     <td className="border-r border-zinc-900 px-1.5 py-1">
-                      <input
-                        type="text"
-                        placeholder="Battery Model"
+                      <ClaimBatteryModelInput
                         value={r.batteryType}
-                        onChange={(e) => handleRowChange(idx, 'batteryType', e.target.value)}
-                        className="w-full font-semibold bg-transparent focus:bg-blue-50/50 px-1 py-0.5 focus:outline-none print:placeholder-transparent"
+                        onChange={(val) => handleRowChange(idx, 'batteryType', val)}
+                        options={combinedBatteryModelOptions}
                       />
                     </td>
                     <td className="border-r border-zinc-900 px-1.5 py-1">
@@ -1467,7 +1720,7 @@ export default function ExideClaimSheet({
                         type="text"
                         placeholder="DD/MM/YYYY"
                         value={r.saleDate}
-                        onChange={(e) => handleRowChange(idx, 'saleDate', e.target.value)}
+                        onChange={(e) => handleRowChange(idx, 'saleDate', formatTypedDate(e.target.value, r.saleDate))}
                         className="w-full font-mono text-center bg-transparent focus:bg-blue-50/50 px-1 py-0.5 focus:outline-none print:placeholder-transparent"
                       />
                     </td>
@@ -1557,7 +1810,7 @@ export default function ExideClaimSheet({
                   <input
                     type="text"
                     value={sheetDate}
-                    onChange={(e) => setSheetDate(e.target.value)}
+                    onChange={(e) => setSheetDate(prev => formatTypedDate(e.target.value, prev))}
                     className="w-full bg-transparent focus:bg-blue-50/40 px-1 py-0.5 font-mono font-bold focus:outline-none"
                   />
                 </td>

@@ -22,6 +22,9 @@ const {
   comparePreviousLists,
   deletePreviousList,
   deleteHistoryRecord,
+  updateHistoryRecord,
+  trimHistoryRecords,
+  pruneBackups,
   deleteBackupFile,
   bulkUpdateOverrides,
   bulkUpdateItems,
@@ -56,6 +59,7 @@ const {
   updateBatterySale,
   deleteBatterySale,
   updateBatteryClaim,
+  removeBatteryClaim,
   getExideClaimSheets,
   saveExideClaimSheet,
   deleteExideClaimSheet,
@@ -451,6 +455,27 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, result);
     }
 
+    if (pathname === '/api/history-record/update' && method === 'POST') {
+      const raw = await parseBody(req);
+      const { importId, effectiveFrom, validFrom, docTitle } = JSON.parse(raw.toString('utf8'));
+      const result = updateHistoryRecord(importId, { effectiveFrom, validFrom, docTitle });
+      return sendJSON(res, 200, result);
+    }
+
+    if (pathname === '/api/history-record/trim' && method === 'POST') {
+      const raw = await parseBody(req);
+      const { keepPerBrand, brand } = JSON.parse(raw.toString('utf8'));
+      const result = trimHistoryRecords({ keepPerBrand, brand });
+      return sendJSON(res, 200, result);
+    }
+
+    if (pathname === '/api/backups/prune' && method === 'POST') {
+      const raw = await parseBody(req);
+      const { keepCount } = JSON.parse(raw.toString('utf8') || '{}');
+      const result = pruneBackups(keepCount);
+      return sendJSON(res, 200, result);
+    }
+
     if (pathname === '/api/backup' && method === 'DELETE') {
       const raw = await parseBody(req);
       const { filename } = JSON.parse(raw.toString('utf8'));
@@ -492,8 +517,8 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/brands' && method === 'POST') {
       const raw = await parseBody(req);
-      const { brand } = JSON.parse(raw.toString('utf8'));
-      const result = addBrand(brand);
+      const { brand, category } = JSON.parse(raw.toString('utf8'));
+      const result = addBrand(brand, category);
       return sendJSON(res, 200, result);
     }
 
@@ -606,6 +631,13 @@ const server = http.createServer(async (req, res) => {
       const raw = await parseBody(req);
       const { saleId, claimNotes, unitId } = JSON.parse(raw.toString('utf8'));
       const result = updateBatteryClaim(saleId, claimNotes, unitId);
+      return sendJSON(res, 200, result);
+    }
+
+    if (pathname === '/api/battery-claim/remove' && method === 'POST') {
+      const raw = await parseBody(req);
+      const payload = JSON.parse(raw.toString('utf8'));
+      const result = removeBatteryClaim(payload);
       return sendJSON(res, 200, result);
     }
 

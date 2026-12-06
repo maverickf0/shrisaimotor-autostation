@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { X, Building2, Phone, MapPin, Receipt, Check, AlertCircle, Landmark } from 'lucide-react';
+import { X, Building2, Phone, MapPin, Receipt, Check, AlertCircle } from 'lucide-react';
 import { updateBranchDetailsApi } from '../api';
 import { backdropCloseProps } from '../utils/modalHelper';
 
@@ -13,12 +13,6 @@ export default function BranchModal({ isOpen, onClose, currentSettings, onSaved 
   const [branchGstin, setBranchGstin] = useState(currentSettings?.branchGstin || '');
   const [dealerCode, setDealerCode] = useState(currentSettings?.dealerCode || '16301');
   const [exideDealerName, setExideDealerName] = useState(currentSettings?.exideDealerName || 'SHREE SAI MOTORS');
-  const [bankName, setBankName] = useState(currentSettings?.bankName || '');
-  const [bankAccountName, setBankAccountName] = useState(currentSettings?.bankAccountName || '');
-  const [bankAccountNumber, setBankAccountNumber] = useState(currentSettings?.bankAccountNumber || '');
-  const [bankIfsc, setBankIfsc] = useState(currentSettings?.bankIfsc || '');
-  const [bankBranch, setBankBranch] = useState(currentSettings?.bankBranch || '');
-  const [bankUpiId, setBankUpiId] = useState(currentSettings?.bankUpiId || '');
   const [saving, setSaving] = useState(false);
   const [successMsg, setSuccessMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -40,13 +34,7 @@ export default function BranchModal({ isOpen, onClose, currentSettings, onSaved 
         branchAddress: branchAddress.trim(),
         branchGstin: branchGstin.trim().toUpperCase(),
         dealerCode: dealerCode.trim(),
-        exideDealerName: exideDealerName.trim(),
-        bankName: bankName.trim(),
-        bankAccountName: bankAccountName.trim(),
-        bankAccountNumber: bankAccountNumber.trim(),
-        bankIfsc: bankIfsc.trim().toUpperCase(),
-        bankBranch: bankBranch.trim(),
-        bankUpiId: bankUpiId.trim()
+        exideDealerName: exideDealerName.trim()
       });
 
       if (res && res.success) {
@@ -205,77 +193,6 @@ export default function BranchModal({ isOpen, onClose, currentSettings, onSaved 
                 placeholder="SHREE SAI MOTORS"
                 className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-bold uppercase text-zinc-900"
               />
-            </div>
-          </div>
-
-          {/* Bank Details Section */}
-          <div className="pt-3 border-t border-zinc-100 space-y-3">
-            <div className="flex items-center gap-1.5 text-xs font-extrabold text-zinc-900">
-              <Landmark className="w-4 h-4 text-blue-600" />
-              <span>Bank Details (Prints on Bills, Estimates &amp; Quotations)</span>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-zinc-700">Bank Name</label>
-                <input
-                  type="text"
-                  value={bankName}
-                  onChange={(e) => setBankName(e.target.value)}
-                  placeholder="e.g. State Bank of India"
-                  className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 focus:bg-white focus:border-zinc-900 rounded-xl text-xs font-medium text-zinc-900 focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-zinc-700">Account Holder Name</label>
-                <input
-                  type="text"
-                  value={bankAccountName}
-                  onChange={(e) => setBankAccountName(e.target.value)}
-                  placeholder="e.g. Shrisaimotor"
-                  className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 focus:bg-white focus:border-zinc-900 rounded-xl text-xs font-medium text-zinc-900 focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-zinc-700">Account Number</label>
-                <input
-                  type="text"
-                  value={bankAccountNumber}
-                  onChange={(e) => setBankAccountNumber(e.target.value)}
-                  placeholder="e.g. 30123456789"
-                  className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 focus:bg-white focus:border-zinc-900 rounded-xl text-xs font-mono font-semibold text-zinc-900 focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-zinc-700">IFSC Code</label>
-                <input
-                  type="text"
-                  value={bankIfsc}
-                  onChange={(e) => setBankIfsc(e.target.value)}
-                  placeholder="e.g. SBIN0001234"
-                  className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 focus:bg-white focus:border-zinc-900 rounded-xl text-xs font-mono font-semibold uppercase text-zinc-900 focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-zinc-700">Bank Branch</label>
-                <input
-                  type="text"
-                  value={bankBranch}
-                  onChange={(e) => setBankBranch(e.target.value)}
-                  placeholder="e.g. Main Market Branch"
-                  className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 focus:bg-white focus:border-zinc-900 rounded-xl text-xs font-medium text-zinc-900 focus:outline-none"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-zinc-700">UPI ID (Optional)</label>
-                <input
-                  type="text"
-                  value={bankUpiId}
-                  onChange={(e) => setBankUpiId(e.target.value)}
-                  placeholder="e.g. shrisaimotor@sbi"
-                  className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 focus:bg-white focus:border-zinc-900 rounded-xl text-xs font-mono font-medium text-zinc-900 focus:outline-none"
-                />
-              </div>
             </div>
           </div>
 

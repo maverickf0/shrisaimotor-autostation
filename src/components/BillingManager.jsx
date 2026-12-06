@@ -10,6 +10,7 @@ import {
   deleteInvoiceApi,
   convertEstimateToBillApi,
   updateItemDetailsApi,
+  addProductManualApi,
   updateGlobalSettings,
   searchArchivesApi
 } from '../api';
@@ -20,9 +21,11 @@ import {
   formatExactCurrency
 } from '../utils/pricing';
 import ConfirmModal from './ConfirmModal';
+import AddProductModal from './AddProductModal';
 import CustomSelectField from './CustomSelectField';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps } from '../utils/modalHelper';
+import { formatTypedDate } from '../utils/dateHelper';
 
 const DEFAULT_VEHICLE_TYPES = [
   'Tractor',
@@ -96,8 +99,7 @@ export default function BillingManager({
   branchDetails = {},
   settings = {},
   isOwner = false,
-  onCatalogUpdated,
-  onOpenBranchModal
+  onCatalogUpdated
 }) {
   const taxSlabs = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0
     ? settings.taxSlabs
@@ -155,13 +157,29 @@ export default function BillingManager({
   const [notes, setNotes] = useState('');
   const [lineItems, setLineItems] = useState([emptyLineItem()]);
   const [activeSuggestRowIdx, setActiveSuggestRowIdx] = useState(null);
+  const [suggestHighlightIdx, setSuggestHighlightIdx] = useState(-1);
 
   // Owner-only Catalog MRP / Price Sync Prompt when bill rate differs from catalog rate
   const [catalogSyncPrompt, setCatalogSyncPrompt] = useState(null); // { pendingInvoice, changes: [{ idx, partCode, description, oldRate, newRate, oldMrp, oldNdp, gst, action: 'FIXED_PRICE' | 'SET_NDP' | 'SKIP', customNdp }] }
+  const [newPartPrompt, setNewPartPrompt] = useState(null); // { pendingPayload, items: [{ idx, partCode, description, rate, gst }] }
+  const [registerProductModal, setRegisterProductModal] = useState(null); // { rowIdx, fromSavePrompt, initialValues }
   const [isSavingBill, setIsSavingBill] = useState(false);
 
   const formRef = useRef(null);
   const suggestWrapRef = useRef(null);
+  const chalanInputRef = useRef(null);
+
+  useEffect(() => {
+    if (showNewModal) {
+      const t = setTimeout(() => {
+        if (chalanInputRef.current) {
+          chalanInputRef.current.focus();
+          if (typeof chalanInputRef.current.select === 'function') chalanInputRef.current.select();
+        }
+      }, 60);
+      return () => clearTimeout(t);
+    }
+  }, [showNewModal]);
 
   useEffect(() => {
     loadInvoices();
@@ -378,16 +396,54 @@ export default function BillingManager({
     setLineItems(prev => prev.filter((_, i) => i !== idx));
   };
 
-  const grandTotal = lineItems.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
-  const subtotal = Number(
-    lineItems.reduce((acc, it) => {
-      const ratePct = parseFloat(String(it.gst || '0').replace('%', '')) || 0;
-      const lineTotal = Number(it.total) || 0;
-      const base = ratePct > 0 ? lineTotal / (1 + ratePct / 100) : lineTotal;
-      return acc + base;
-    }, 0).toFixed(2)
-  );
-  const totalTax = Number((grandTotal - subtotal).toFixed(2));
+  const computeInvoiceTotals = (itemsArr) => {
+    const gTotal = itemsArr.reduce((acc, it) => acc + (Number(it.total) || 0), 0);
+    const sub = Number(
+      itemsArr.reduce((acc, it) => {
+        const ratePct = parseFloat(String(it.gst || '0').replace('%', '')) || 0;
+        const lineTotal = Number(it.total) || 0;
+        const base = ratePct > 0 ? lineTotal / (1 + ratePct / 100) : lineTotal;
+        return acc + base;
+      }, 0).toFixed(2)
+    );
+    return {
+      subtotal: sub,
+      totalTax: Number((gTotal - sub).toFixed(2)),
+      grandTotal: Number(gTotal.toFixed(2))
+    };
+  };
+
+  const { subtotal, totalTax, grandTotal } = computeInvoiceTotals(lineItems);
+
+  const findCatalogProduct = (rawCode) => {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) return null;
+    if (allProducts?.[code]) return allProducts[code];
+    return productsArr.find(p =>
+      (p.previousPartCodes || []).some(old => String(old || '').trim().toUpperCase() === code)
+    ) || null;
+  };
+
+  const allUniqueBrands = Array.from(new Set([
+    'MG India', 'Bajaj', 'Bosch', 'Mahindra', 'Exide', 'Amaron',
+    ...(settings?.customBrands || []),
+    ...productsArr.map(p => p.brand).filter(Boolean)
+  ])).sort();
+
+  const openRegisterProductForRow = (rowIdx, fromSavePrompt = false) => {
+    const row = lineItems[rowIdx];
+    if (!row) return;
+    setRegisterProductModal({
+      rowIdx,
+      fromSavePrompt,
+      initialValues: {
+        partCode: String(row.partCode || '').trim().toUpperCase(),
+        description: String(row.description || '').trim(),
+        mrp: Number(row.rate) > 0 ? Number(row.rate) : '',
+        gst: row.gst || '18%'
+      }
+    });
+  };
 
   const persistInvoicePayload = async (payload) => {
     setIsSavingBill(true);
@@ -407,6 +463,45 @@ export default function BillingManager({
     } finally {
       setIsSavingBill(false);
     }
+  };
+
+  const proceedAfterNewPartCheck = async (targetPayload, targetLines = lineItems) => {
+    if (isOwner) {
+      const modifiedCatalogItems = [];
+      targetLines.forEach((it, idx) => {
+        if (!it.partCode) return;
+        const catProd = findCatalogProduct(it.partCode);
+        if (!catProd) return;
+        const baseCatalogRate = Number(catProd.finalPriceWithTax || catProd.mrp || 0);
+        const newRate = Number(it.rate) || 0;
+        if (Math.abs(newRate - baseCatalogRate) > 0.01 && newRate > 0) {
+          const brandRule = resolveBrandRule(settings, catProd.brand || 'MG India');
+          const effMode = normalizePricingMode(catProd.pricingOverride?.mode || brandRule?.mode || settings?.calculationMode || 'TIP_MARKUP');
+          const effPct = catProd.pricingOverride ? Number(catProd.pricingOverride.value || 0) : (brandRule ? Number(brandRule.profitPercent || 0) : Number(settings?.defaultProfitPercent ?? 15));
+          const suggestedNdp = estimateReverseNdp(newRate, catProd.gst || it.gst, effMode, effPct);
+
+          modifiedCatalogItems.push({
+            idx,
+            partCode: catProd.partCode,
+            description: catProd.description || it.description,
+            oldRate: baseCatalogRate,
+            newRate,
+            oldMrp: Number(catProd.mrp || 0),
+            oldNdp: Number(catProd.ndp || 0),
+            gst: it.gst || catProd.gst || '18%',
+            action: 'FIXED_PRICE',
+            customNdp: suggestedNdp
+          });
+        }
+      });
+
+      if (modifiedCatalogItems.length > 0) {
+        setCatalogSyncPrompt({ pendingPayload: targetPayload, changes: modifiedCatalogItems });
+        return;
+      }
+    }
+
+    await persistInvoicePayload(targetPayload);
   };
 
   const handleSubmitBillForm = async (e) => {
@@ -451,43 +546,98 @@ export default function BillingManager({
       grandTotal: Number(grandTotal.toFixed(2))
     };
 
-    // Check if Owner modified MRP/Rate of any catalog-linked item -> Ask whether to sync main list!
-    if (isOwner) {
-      const modifiedCatalogItems = [];
-      lineItems.forEach((it, idx) => {
-        if (!it.partCode) return;
-        const catProd = allProducts?.[String(it.partCode).trim().toUpperCase()];
-        if (!catProd) return;
-        const baseCatalogRate = Number(catProd.finalPriceWithTax || catProd.mrp || 0);
-        const newRate = Number(it.rate) || 0;
-        if (Math.abs(newRate - baseCatalogRate) > 0.01 && newRate > 0) {
-          const brandRule = resolveBrandRule(settings, catProd.brand || 'MG India');
-          const effMode = normalizePricingMode(catProd.pricingOverride?.mode || brandRule?.mode || settings?.calculationMode || 'TIP_MARKUP');
-          const effPct = catProd.pricingOverride ? Number(catProd.pricingOverride.value || 0) : (brandRule ? Number(brandRule.profitPercent || 0) : Number(settings?.defaultProfitPercent ?? 15));
-          const suggestedNdp = estimateReverseNdp(newRate, catProd.gst || it.gst, effMode, effPct);
-
-          modifiedCatalogItems.push({
-            idx,
-            partCode: catProd.partCode,
-            description: catProd.description || it.description,
-            oldRate: baseCatalogRate,
-            newRate,
-            oldMrp: Number(catProd.mrp || 0),
-            oldNdp: Number(catProd.ndp || 0),
-            gst: it.gst || catProd.gst || '18%',
-            action: 'FIXED_PRICE', // 'FIXED_PRICE' | 'SET_NDP' | 'SKIP'
-            customNdp: suggestedNdp
-          });
-        }
-      });
-
-      if (modifiedCatalogItems.length > 0) {
-        setCatalogSyncPrompt({ pendingPayload: payload, changes: modifiedCatalogItems });
-        return;
+    // Detect any entered Part Number(s) that are NOT yet registered in the Product Catalog
+    const unregisteredItems = [];
+    lineItems.forEach((it, idx) => {
+      const code = String(it.partCode || '').trim();
+      if (code.length >= 2 && !findCatalogProduct(code)) {
+        unregisteredItems.push({
+          idx,
+          partCode: code.toUpperCase(),
+          description: String(it.description || '').trim(),
+          rate: Number(it.rate) || 0,
+          gst: it.gst || '18%'
+        });
       }
+    });
+
+    if (unregisteredItems.length > 0) {
+      setNewPartPrompt({ pendingPayload: payload, items: unregisteredItems });
+      return;
     }
 
-    await persistInvoicePayload(payload);
+    await proceedAfterNewPartCheck(payload, lineItems);
+  };
+
+  const handleSkipNewPartsAndSave = async () => {
+    if (!newPartPrompt) return;
+    const { pendingPayload } = newPartPrompt;
+    setNewPartPrompt(null);
+    await proceedAfterNewPartCheck(pendingPayload, lineItems);
+  };
+
+  const handleBillProductAdded = async (productData) => {
+    const res = await addProductManualApi(productData);
+    const savedProd = res?.item || {
+      ...productData,
+      finalPriceWithTax: Number(productData.mrp) || 0
+    };
+    const rowIdx = registerProductModal?.rowIdx;
+    const fromSavePrompt = Boolean(registerProductModal?.fromSavePrompt);
+    const nextRate = Number(savedProd.finalPriceWithTax || savedProd.mrp || 0);
+
+    let updatedLinesSnapshot = lineItems;
+    if (rowIdx !== undefined && rowIdx !== null && lineItems[rowIdx]) {
+      updatedLinesSnapshot = lineItems.map((it, idx) => {
+        if (idx !== rowIdx) return it;
+        const qty = Number(it.qty) || 1;
+        const finalRate = nextRate > 0 ? nextRate : (Number(it.rate) || 0);
+        return {
+          ...it,
+          partCode: savedProd.partCode,
+          description: savedProd.description || it.description,
+          rate: finalRate,
+          gst: savedProd.gst || it.gst,
+          total: Number((qty * finalRate).toFixed(2)),
+          catalogOriginalRate: finalRate,
+          catalogMrp: Number(savedProd.mrp || 0),
+          catalogNdp: Number(savedProd.ndp || 0),
+          catalogBrand: savedProd.brand || ''
+        };
+      });
+      setLineItems(updatedLinesSnapshot);
+    }
+
+    if (onCatalogUpdated) {
+      await onCatalogUpdated();
+    }
+
+    if (fromSavePrompt && newPartPrompt) {
+      const remaining = newPartPrompt.items.filter(x => x.idx !== rowIdx);
+      const rebuiltItems = updatedLinesSnapshot
+        .filter(it => (it.partCode && it.partCode.trim()) || (it.description && it.description.trim()))
+        .map(it => ({
+          partCode: (it.partCode || '').trim(),
+          description: (it.description || it.partCode || '').trim(),
+          subDescription: (it.subDescription || '').trim(),
+          qty: Number(it.qty) || 1,
+          rate: Number(it.rate) || 0,
+          gst: it.gst || '18%',
+          total: Number(it.total) || 0
+        }));
+      const nextPayload = {
+        ...newPartPrompt.pendingPayload,
+        items: rebuiltItems,
+        ...computeInvoiceTotals(rebuiltItems)
+      };
+
+      if (remaining.length > 0) {
+        setNewPartPrompt({ pendingPayload: nextPayload, items: remaining });
+      } else {
+        setNewPartPrompt(null);
+        await proceedAfterNewPartCheck(nextPayload, updatedLinesSnapshot);
+      }
+    }
   };
 
   const handleConfirmCatalogSyncAndSaveBill = async () => {
@@ -523,26 +673,20 @@ export default function BillingManager({
     }
   };
 
-  // Enter-key focus navigation across Billing form inputs & selects (#13)
+  // Enter-key navigation & dropdown close on open Part Code selector (#13)
   const handleBillFormKeyDown = (e) => {
     if (e.key !== 'Enter') return;
     const tag = e.target?.tagName;
     const type = e.target?.type;
     if (tag === 'TEXTAREA' || type === 'submit' || tag === 'BUTTON') return;
 
-    // If typing in a row's catalog search with open dropdown & matches, let Enter select first match instead of jumping away
-    const rowSearchAttr = e.target?.getAttribute?.('data-part-search');
-    if (rowSearchAttr !== null && rowSearchAttr !== undefined && activeSuggestRowIdx !== null) {
-      const idx = Number(rowSearchAttr);
-      const q = String(lineItems[idx]?.partCode || '').trim();
-      const matches = q ? getRowCatalogMatches(q) : [];
-      if (matches.length > 0 && activeSuggestRowIdx === idx) {
-        e.preventDefault();
-        handleSelectCatalogForRow(idx, matches[0]);
-        const nextTitleEl = formRef.current?.querySelector(`[data-row-qty="${idx}"]`);
-        if (nextTitleEl) nextTitleEl.focus();
-        return;
-      }
+    // If any Part Code / Catalog dropdown is open, pressing Enter handles selection or closes it immediately
+    if (activeSuggestRowIdx !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      setActiveSuggestRowIdx(null);
+      setSuggestHighlightIdx(-1);
+      return;
     }
 
     e.preventDefault();
@@ -630,7 +774,8 @@ export default function BillingManager({
   const billCount = invoices.length - estimateCount;
 
   return (
-    <div className="space-y-5 pb-16">
+    <div className="space-y-5 pb-16 print:pb-0">
+      <div className={`space-y-5 ${activePrintInvoice ? 'print:hidden' : ''}`}>
 
       {/* Module Header Bar */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 print:hidden">
@@ -649,17 +794,6 @@ export default function BillingManager({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end">
-          {onOpenBranchModal && (
-            <button
-              type="button"
-              onClick={onOpenBranchModal}
-              className="px-3 py-2 border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer"
-              title="Add or edit your Bank Details, GSTIN and Store Address"
-            >
-              <Landmark className="w-3.5 h-3.5" />
-              <span>Bank &amp; Store Details</span>
-            </button>
-          )}
           <button
             onClick={loadInvoices}
             className="p-2 border border-zinc-200 hover:bg-zinc-50 text-zinc-600 rounded-xl transition cursor-pointer"
@@ -982,12 +1116,13 @@ export default function BillingManager({
                       Chalan #:
                     </label>
                     <input
+                      ref={chalanInputRef}
                       type="text"
                       placeholder="Optional Chalan #"
                       value={chalanNumber}
                       onChange={(e) => setChalanNumber(e.target.value)}
                       title="Optional manual chalan number for internal lookup (not printed on bill)"
-                      className="w-32 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold uppercase text-zinc-900"
+                      className="w-32 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold uppercase text-zinc-900 focus:border-blue-600 focus:outline-none"
                     />
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -997,7 +1132,7 @@ export default function BillingManager({
                       type="text"
                       placeholder="DD/MM/YYYY"
                       value={documentDate}
-                      onChange={(e) => setDocumentDate(e.target.value)}
+                      onChange={(e) => setDocumentDate(prev => formatTypedDate(e.target.value, prev))}
                       className="w-28 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold text-zinc-900"
                     />
                   </div>
@@ -1135,13 +1270,54 @@ export default function BillingManager({
                                       data-part-search={idx}
                                       placeholder="Search Part #, Old SKU or Type Part # / Custom Name..."
                                       value={item.partCode}
-                                      onFocus={() => setActiveSuggestRowIdx(idx)}
+                                      onFocus={() => {
+                                        setActiveSuggestRowIdx(idx);
+                                        setSuggestHighlightIdx(-1);
+                                      }}
                                       onChange={(e) => {
                                         handleLineItemChange(idx, 'partCode', e.target.value);
                                         setActiveSuggestRowIdx(idx);
+                                        setSuggestHighlightIdx(-1);
                                       }}
                                       onKeyDown={(e) => {
-                                        if (e.key === 'Escape') setActiveSuggestRowIdx(null);
+                                        if (e.key === 'ArrowDown') {
+                                          e.preventDefault();
+                                          if (activeSuggestRowIdx !== idx) {
+                                            const freshMatches = getRowCatalogMatches(rowQuery);
+                                            setActiveSuggestRowIdx(idx);
+                                            setSuggestHighlightIdx(freshMatches.length > 0 ? 0 : -1);
+                                          } else if (rowMatches.length > 0) {
+                                            setSuggestHighlightIdx(prev => (prev < rowMatches.length - 1 ? prev + 1 : 0));
+                                          }
+                                          return;
+                                        }
+                                        if (e.key === 'ArrowUp') {
+                                          e.preventDefault();
+                                          if (activeSuggestRowIdx !== idx) {
+                                            const freshMatches = getRowCatalogMatches(rowQuery);
+                                            setActiveSuggestRowIdx(idx);
+                                            setSuggestHighlightIdx(freshMatches.length > 0 ? freshMatches.length - 1 : -1);
+                                          } else if (rowMatches.length > 0) {
+                                            setSuggestHighlightIdx(prev => (prev > 0 ? prev - 1 : rowMatches.length - 1));
+                                          }
+                                          return;
+                                        }
+                                        if (e.key === 'Enter' && activeSuggestRowIdx === idx) {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          if (suggestHighlightIdx >= 0 && rowMatches[suggestHighlightIdx]) {
+                                            handleSelectCatalogForRow(idx, rowMatches[suggestHighlightIdx]);
+                                          }
+                                          setActiveSuggestRowIdx(null);
+                                          setSuggestHighlightIdx(-1);
+                                          return;
+                                        }
+                                        if (e.key === 'Escape' && activeSuggestRowIdx === idx) {
+                                          e.preventDefault();
+                                          e.stopPropagation();
+                                          setActiveSuggestRowIdx(null);
+                                          setSuggestHighlightIdx(-1);
+                                        }
                                       }}
                                       className="w-full pl-6 pr-6 py-1 bg-zinc-50 border border-zinc-200 rounded-lg font-mono font-bold text-zinc-900 focus:bg-white focus:border-blue-600 focus:outline-none"
                                     />
@@ -1168,7 +1344,7 @@ export default function BillingManager({
                                   className="w-full px-2 py-1 bg-white border border-zinc-200 rounded-lg font-semibold text-zinc-900 focus:border-zinc-900 focus:outline-none"
                                 />
 
-                                {/* Small Description / Tyre No / Note right below part inside line item */}
+                                  {/* Small Description / Tyre No / Note right below part inside line item */}
                                 <input
                                   type="text"
                                   placeholder="Small note below part (optional, e.g. Tyre S/N, Fitting detail...)"
@@ -1176,31 +1352,63 @@ export default function BillingManager({
                                   onChange={(e) => handleLineItemChange(idx, 'subDescription', e.target.value)}
                                   className="w-full px-2 py-0.5 bg-zinc-50/70 border border-dashed border-zinc-200 rounded text-[11px] text-zinc-600 focus:bg-white focus:border-zinc-400 focus:outline-none"
                                 />
+
+                                {/* Inline Quick Register trigger whenever an unrecognized Part # is entered */}
+                                {String(item.partCode || '').trim().length >= 2 && !findCatalogProduct(item.partCode) && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openRegisterProductForRow(idx, false)}
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold cursor-pointer"
+                                  >
+                                    <Plus className="w-3 h-3" />
+                                    <span>&quot;{String(item.partCode).trim().toUpperCase()}&quot; not in catalog — Add as New Product</span>
+                                  </button>
+                                )}
                               </div>
 
                               {/* Inline Catalog Dropdown */}
                               {activeSuggestRowIdx === idx && (
                                 <div className="absolute left-3 right-3 top-10 bg-white border border-blue-200 rounded-xl shadow-xl z-40 max-h-52 overflow-y-auto divide-y divide-slate-100">
                                   <div className="px-2.5 py-1 bg-slate-50 text-[10px] font-bold uppercase text-slate-500 flex items-center justify-between sticky top-0">
-                                    <span>Catalog Matches ({rowMatches.length}) — Enter selects first</span>
+                                    <span>Catalog Matches ({rowMatches.length}) — ↑/↓ Select • Enter Close</span>
                                     <button type="button" onClick={() => setActiveSuggestRowIdx(null)} className="text-slate-400 hover:text-slate-800 cursor-pointer">
                                       Close
                                     </button>
                                   </div>
+                                  {String(item.partCode || '').trim().length >= 2 && !findCatalogProduct(item.partCode) && (
+                                    <button
+                                      type="button"
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        setActiveSuggestRowIdx(null);
+                                        openRegisterProductForRow(idx, false);
+                                      }}
+                                      className="w-full px-2.5 py-2 text-left bg-blue-50 hover:bg-blue-100 text-blue-800 text-[11px] font-bold flex items-center justify-between gap-2 cursor-pointer"
+                                    >
+                                      <span className="flex items-center gap-1.5">
+                                        <Plus className="w-3.5 h-3.5" />
+                                        <span>Register &quot;{String(item.partCode).trim().toUpperCase()}&quot; as New Product in Catalog</span>
+                                      </span>
+                                      <span className="text-[10px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold">Open Modal</span>
+                                    </button>
+                                  )}
                                   {rowMatches.length === 0 ? (
                                     <div className="p-2.5 text-[11px] text-slate-500">
-                                      No catalog match. Keep typing to use as a custom item!
+                                      No catalog match. Click above to register in Catalog, or keep typing for this bill only.
                                     </div>
                                   ) : (
-                                    rowMatches.map(prod => (
+                                    rowMatches.map((prod, mIdx) => (
                                       <button
                                         key={prod.partCode}
                                         type="button"
                                         onMouseDown={(e) => {
                                           e.preventDefault();
                                           handleSelectCatalogForRow(idx, prod);
+                                          setSuggestHighlightIdx(-1);
                                         }}
-                                        className="w-full px-2.5 py-1.5 text-left hover:bg-blue-50 flex items-center justify-between gap-2 cursor-pointer"
+                                        className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 cursor-pointer ${
+                                          suggestHighlightIdx === mIdx ? 'bg-blue-100' : 'hover:bg-blue-50'
+                                        }`}
                                       >
                                         <div className="min-w-0">
                                           <span className="font-mono font-bold text-blue-700 mr-2">{prod.partCode}</span>
@@ -1333,15 +1541,6 @@ export default function BillingManager({
                       />
                       <span>Show Bank Details on Print</span>
                     </label>
-                    {onOpenBranchModal && (
-                      <button
-                        type="button"
-                        onClick={onOpenBranchModal}
-                        className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
-                      >
-                        {hasBankConfigured ? 'Edit Bank' : '+ Add Bank Details'}
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -1383,6 +1582,70 @@ export default function BillingManager({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Popup Prompt: Register New Part Number(s) Found in Estimate / Bill */}
+      {newPartPrompt && (
+        <div {...backdropCloseProps(() => setNewPartPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+          <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-lg overflow-hidden flex flex-col max-h-[88vh]">
+            <div className="px-5 py-4 bg-zinc-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center shrink-0">
+                  <Plus className="w-4 h-4 text-white" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-black">Add New Part Number(s) to Catalog?</h4>
+                  <p className="text-[11px] text-zinc-300">
+                    These part numbers are not in your Master Catalog yet. Register them now or save on this {docType === 'ESTIMATE' ? 'Estimate' : 'Bill'} only.
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setNewPartPrompt(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2.5 overflow-y-auto text-xs">
+              {newPartPrompt.items.map((np) => (
+                <div key={np.idx} className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-mono font-black text-blue-700">{np.partCode}</div>
+                    <div className="text-zinc-700 font-semibold truncate">{np.description || 'No description entered'}</div>
+                    <div className="text-[11px] font-mono text-zinc-500 mt-0.5">
+                      Rate: ₹{formatExactCurrency(np.rate)} • GST: {np.gst}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openRegisterProductForRow(np.idx, true)}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-[11px] flex items-center gap-1 shrink-0 cursor-pointer shadow-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Add Product Details</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="px-5 py-3.5 bg-zinc-50 border-t border-zinc-200 flex flex-wrap items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setNewPartPrompt(null)}
+                className="px-3.5 py-2 border border-zinc-200 rounded-xl font-semibold text-zinc-600 hover:bg-white cursor-pointer"
+              >
+                Back to Edit
+              </button>
+              <button
+                type="button"
+                disabled={isSavingBill}
+                onClick={handleSkipNewPartsAndSave}
+                className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl cursor-pointer"
+              >
+                Skip — Save {docType === 'ESTIMATE' ? 'Estimate' : 'Bill'} Only
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -1512,14 +1775,15 @@ export default function BillingManager({
           </div>
         </div>
       )}
+      </div>
 
       {/* Printable Estimate / Tax Bill Modal View */}
       {activePrintInvoice && (() => {
         const isEst = isDocEstimate(activePrintInvoice);
         const showBank = (activePrintInvoice.includeBankDetails !== false) && hasBankConfigured;
         return (
-          <div {...backdropCloseProps(() => setActivePrintInvoice(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop">
-            <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]">
+          <div {...backdropCloseProps(() => setActivePrintInvoice(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print-modal-root">
+            <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh] print-modal-card">
               <div className="no-print px-6 py-3 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
                 <span className="font-bold text-zinc-900 text-xs flex items-center gap-2">
                   <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
@@ -1563,7 +1827,7 @@ export default function BillingManager({
                 </div>
               </div>
 
-              <div className="p-8 print:p-2 overflow-y-auto space-y-5 text-xs print:text-[13px] printable-slip">
+              <div className="p-8 print:p-2 overflow-y-auto space-y-5 text-xs print:text-[13px] printable-slip print-modal-body">
                 {/* Bill-Style Header with Clear ESTIMATE vs TAX INVOICE Heading */}
                 <div className="border-b-2 border-zinc-900 print:border-black pb-3 flex justify-between items-start">
                   <div>
@@ -1702,6 +1966,15 @@ export default function BillingManager({
           </div>
         );
       })()}
+
+      <AddProductModal
+        isOpen={Boolean(registerProductModal)}
+        onClose={() => setRegisterProductModal(null)}
+        existingBrands={allUniqueBrands}
+        settings={settings}
+        initialValues={registerProductModal?.initialValues || null}
+        onProductAdded={handleBillProductAdded}
+      />
 
       {/* Delete Confirmation Modal */}
       <ConfirmModal

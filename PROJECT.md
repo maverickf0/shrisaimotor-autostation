@@ -41,10 +41,12 @@
 
 ## 3. Key Product & Engineering Decisions
 
-### A. Catalog Pricing, GST & Bulk Operations
+### A. Catalog Pricing, Categories, Stock Locations & Bulk Operations
 1. **GST Handling on Imports:** Sheets imported without a GST column should not force a wrong GST slab if NDP-inclusive vs exclusive differs; both per-item and **Bulk GST / Price Edit** support changing GST slabs (`0%`, `5%`, `12%`, `18%`, `28%`) and recalculating NDP-included GST values cleanly.
-2. **Select All Everywhere:** Bulk tables include a **"Select All Matching"** option (not capped at 50/100/200 page size).
-3. **Double-Click to Edit Everywhere:** Double-clicking any row across Catalog, Saved Quotations, Bills/Estimates, Battery Chalans, and Workshop Job Cards opens its edit/detail modal directly. Action cells call `onDoubleClick={(e) => e.stopPropagation()}` so button double-clicks don't open modals accidentally.
+2. **Category → Brand Hierarchy ([src/utils/categories.js](file:///C:/Users/MANAV/OneDrive/Desktop/priceChart/src/utils/categories.js)):** Brands map to customizable `settings.productCategories` via `settings.brandCategories` (e.g., `Batteries` → `Exide`/`Amaron`, `Tyres & Tubes` → `MRF`/`BKT`) with optional per-product `item.category` overrides. Clicking a Category in `PriceCatalog.jsx` automatically narrows `BrandFilterBar.jsx` to brands inside that category.
+3. **Rack / Stock Location (`LocationField.jsx`):** Products store an optional `item.location` using a dual-mode combobox (type freely OR pick from customizable `settings.stockLocations`, auto-remembered on save, editable in single-item/add/bulk modals, searchable, filterable, and available as a toggleable column).
+4. **Select All Everywhere:** Bulk tables include a **"Select All Matching"** option (not capped at 50/100/200 page size).
+5. **Double-Click to Edit Everywhere:** Double-clicking any row across Catalog, Saved Quotations, Bills/Estimates, Battery Chalans, and Workshop Job Cards opens its edit/detail modal directly. Action cells call `onDoubleClick={(e) => e.stopPropagation()}` so button double-clicks don't open modals accidentally.
 
 ### B. Quotations (`QuoteSlip.jsx`)
 - **Saved Quotation History:** Quotations are saved persistently (`db.quotations`) with an organized **Active Quote / Saved List** switcher so previous customer quotes can be searched, reopened, edited, or reprinted cleanly.
@@ -67,7 +69,8 @@
    - One Battery Chalan represents one sale/chalan number and can hold 1 or more battery units in `batteries[]`.
    - **Independent Lifecycle per Unit:** Free period, Pro-Rata stage, warranty claim registration (`ACTIVE` / `CLAIMED` / `EXPIRED`), claim decision (`PENDING` / `APPROVED` / `REJECTED`), `replacementBatterySaleDate`, and replacement serials all operate independently per battery unit inside a chalan.
    - A unit-splitting tool also supports separating legacy chalans if needed.
-2. **Claim Workflow UX:**
+- **Custom Vehicle Types & Models + Vehicle Reg #:** Uses the shared `CustomSelectField.jsx` (`settings.vehicleTypes` & `settings.vehicleModels`) directly inside Battery Chalan create/edit/detail/print views, and indexes `vehicleType`, `vehicleModel`, and `vehicleNumber` across active search, column order, Excel export, and `backupEngine.cjs` archive search.
+- **Exide Claim Workflow UX:**
    - Chalan rows have a quick inline status dropdown button (`Claim` / `Pending ▾` / `Approved ▾` / `Rejected ▾`) plus `CLAIMED` sub-filters (`All`, `Pending`, `Approved`, `Rejected`).
    - **Exide Claim Sheet (`ExideClaimSheet.jsx`):** Defaults cleanly to a deduplicated **Claimed Batteries** list (instead of showing duplicate claim sheet wrappers) with status filters (`Pending` / `Approved` / `Rejected`), printable filtered lists, and **Pull Claimed Batteries** checkboxes to generate an Exide SOP Claim Dispatch Sheet.
 

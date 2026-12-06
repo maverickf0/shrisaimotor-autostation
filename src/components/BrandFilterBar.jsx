@@ -2,6 +2,7 @@ import React, { useState, useRef } from 'react';
 import { Tag, Plus, ChevronLeft, ChevronRight } from 'lucide-react';
 import { addBrandApi } from '../api';
 import { backdropCloseProps } from '../utils/modalHelper';
+import { getProductCategoriesList } from '../utils/categories';
 
 const BRAND_ACCENTS = [
   'border-blue-200 bg-blue-50/70 text-blue-900 hover:bg-blue-100',
@@ -17,23 +18,40 @@ export default function BrandFilterBar({
   selectedBrand = 'ALL', 
   onSelectBrand,
   totalPartsCount = 0,
-  onAddNewBrand
+  onAddNewBrand,
+  settings = {},
+  selectedCategory = 'ALL'
 }) {
   const [showAddModal, setShowAddModal] = useState(false);
   const [newBrandName, setNewBrandName] = useState('');
+  const [newBrandCategory, setNewBrandCategory] = useState('');
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [saving, setSaving] = useState(false);
   const scrollContainerRef = useRef(null);
+
+  const categoryOptions = getProductCategoriesList(settings);
+
+  const handleOpenAddModal = () => {
+    setNewBrandName('');
+    setCustomCategoryInput('');
+    setNewBrandCategory(selectedCategory && selectedCategory !== 'ALL' ? selectedCategory : (categoryOptions[0] || 'Spare Parts'));
+    setShowAddModal(true);
+  };
 
   const handleAddSubmit = async (e) => {
     e.preventDefault();
     const clean = newBrandName.trim();
     if (!clean) return;
+    const resolvedCategory = newBrandCategory === '__CUSTOM__'
+      ? customCategoryInput.trim()
+      : newBrandCategory;
     setSaving(true);
     try {
-      await addBrandApi(clean);
+      await addBrandApi(clean, resolvedCategory);
       setNewBrandName('');
+      setCustomCategoryInput('');
       setShowAddModal(false);
-      if (onAddNewBrand) onAddNewBrand(clean);
+      if (onAddNewBrand) onAddNewBrand(clean, resolvedCategory);
     } catch (err) {
       alert('Failed to add brand: ' + err.message);
     } finally {
@@ -117,9 +135,9 @@ export default function BrandFilterBar({
 
         <button
           type="button"
-          onClick={() => setShowAddModal(true)}
+          onClick={handleOpenAddModal}
           className="px-2.5 py-1.5 rounded-lg text-xs font-semibold text-blue-700 hover:text-blue-900 bg-blue-50/50 hover:bg-blue-100 border border-dashed border-blue-300 transition cursor-pointer flex items-center gap-1 shrink-0"
-          title="Add and save a new brand"
+          title="Add and save a new brand inside category"
         >
           <Plus className="w-3 h-3" />
           <span>New Brand</span>
@@ -139,21 +157,47 @@ export default function BrandFilterBar({
         <div {...backdropCloseProps(() => setShowAddModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 backdrop-blur-xs p-4 animate-pop">
           <div className="bg-white rounded-2xl shadow-xl border border-zinc-200 p-5 w-full max-w-sm space-y-4">
             <div>
-              <h4 className="text-sm font-bold text-zinc-900">Add Spare Parts Brand</h4>
+              <h4 className="text-sm font-bold text-zinc-900">Add Brand to Category</h4>
               <p className="text-xs text-zinc-500 mt-0.5">
-                Saves permanently so you can add products to it anytime
+                Saves permanently so you can filter by Category → Brand anytime
               </p>
             </div>
             <form onSubmit={handleAddSubmit} className="space-y-3">
-              <input
-                type="text"
-                autoFocus
-                placeholder="Enter Brand Name (e.g. Bajaj, Hero)"
-                value={newBrandName}
-                onChange={(e) => setNewBrandName(e.target.value)}
-                className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 focus:bg-white focus:border-zinc-900 rounded-xl text-xs font-medium text-zinc-900 focus:outline-none transition"
-                required
-              />
+              <div>
+                <label className="text-[11px] font-bold text-zinc-600 block mb-1">Brand Name *</label>
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="e.g. Exide, Amaron, BKT, MRF, Bajaj"
+                  value={newBrandName}
+                  onChange={(e) => setNewBrandName(e.target.value)}
+                  className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 focus:bg-white focus:border-zinc-900 rounded-xl text-xs font-medium text-zinc-900 focus:outline-none transition"
+                  required
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold text-zinc-600 block mb-1">Category</label>
+                <select
+                  value={newBrandCategory}
+                  onChange={(e) => setNewBrandCategory(e.target.value)}
+                  className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-bold text-zinc-900 focus:outline-none focus:border-zinc-900"
+                >
+                  {categoryOptions.map(c => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                  <option value="__CUSTOM__">+ Add Custom Category...</option>
+                </select>
+                {newBrandCategory === '__CUSTOM__' && (
+                  <input
+                    type="text"
+                    placeholder="Type category (e.g. Tyres & Tubes)"
+                    value={customCategoryInput}
+                    onChange={(e) => setCustomCategoryInput(e.target.value)}
+                    className="mt-1.5 w-full px-3 py-1.5 bg-white border border-blue-400 rounded-xl text-xs font-semibold"
+                    required
+                  />
+                )}
+              </div>
               <div className="flex items-center justify-end gap-2 pt-1">
                 <button
                   type="button"

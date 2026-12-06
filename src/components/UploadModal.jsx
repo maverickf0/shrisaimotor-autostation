@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { 
   UploadCloud, AlertTriangle, Sparkles, X, RefreshCw, Check, ArrowRight,
   ArrowLeft, Star, Tag, FileSpreadsheet, Download, ClipboardPaste, Plus,
-  GripVertical, Eye, Columns, Scissors, Search
+  GripVertical, Eye, Columns, Scissors, Search, Calendar
 } from 'lucide-react';
 import { 
   parsePdfPreview, parsePastedTableApi, ingestPdfData, checkDefaultSample, compareUploadApi,
@@ -18,6 +18,7 @@ import {
 } from '../utils/pricing';
 import ConfirmModal from './ConfirmModal';
 import { backdropCloseProps } from '../utils/modalHelper';
+import { formatTypedDate } from '../utils/dateHelper';
 
 export default function UploadModal({ onClose, onImportSuccess, currentSettings, existingBrands = [] }) {
   const taxSlabs = Array.isArray(currentSettings?.taxSlabs) && currentSettings.taxSlabs.length > 0
@@ -75,6 +76,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
   const [isRemapping, setIsRemapping] = useState(false);
   const [uploadBrand, setUploadBrand] = useState('MG India');
   const [customUploadBrand, setCustomUploadBrand] = useState('');
+  const [effectiveFromDate, setEffectiveFromDate] = useState('');
 
   // Composite Part Number (for sheets without a single Part # column, e.g. BKT Size + Pattern)
   const [useCompositePartCode, setUseCompositePartCode] = useState(false);
@@ -712,7 +714,8 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
           : null,
         newCustomColumns: uploadCustomCols,
         syncFields,
-        brand: targetBrand
+        brand: targetBrand,
+        effectiveFrom: effectiveFromDate.trim()
       };
 
       const res = await ingestPdfData(parsedData, currentSettings, options);
@@ -808,6 +811,26 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                 >
                   <FileSpreadsheet className="w-4 h-4" /> Select PDF / Excel / CSV
                 </button>
+              </div>
+
+              {/* Effective From Date input asked during Upload */}
+              <div className="bg-indigo-50/60 border border-indigo-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-indigo-600 shrink-0" />
+                  <div>
+                    <div className="font-extrabold text-indigo-950">List Effective From Date</div>
+                    <div className="text-[11px] text-indigo-700">
+                      Official supplier price list effective date (e.g. type <span className="font-mono font-bold">11122026</span> → <span className="font-mono font-bold">11/12/2026</span>)
+                    </div>
+                  </div>
+                </div>
+                <input
+                  type="text"
+                  placeholder="DD/MM/YYYY"
+                  value={effectiveFromDate}
+                  onChange={(e) => setEffectiveFromDate(prev => formatTypedDate(e.target.value, prev))}
+                  className="w-36 bg-white border border-indigo-300 rounded-xl px-3 py-1.5 font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-600"
+                />
               </div>
 
               {/* Paste Copied Table Option */}
@@ -1888,12 +1911,25 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
             }}
             onCancel={() => setShowConfirmModal(false)}
           >
-            <div className="mt-2.5 p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1 font-mono text-[11px]">
+            <div className="mt-2.5 p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5 font-mono text-[11px]">
               <div>• Brand: <strong>{resolvedTargetBrand}</strong></div>
               <div>• New items: <strong>{comparison?.totalNewCount || 0}</strong></div>
               <div>• Updating prices on: <strong>{(comparison?.priceChangedProducts?.length || 0) - keepOldPriceCodes.size}</strong> items</div>
               <div>• Keeping previous price on: <strong>{keepOldPriceCodes.size}</strong> items</div>
               <div>• Saved copy: <strong>data/previous_lists_db.json</strong></div>
+              <div className="pt-1.5 border-t border-slate-200 flex items-center justify-between gap-2 font-sans">
+                <label className="font-bold text-slate-700 flex items-center gap-1">
+                  <Calendar className="w-3.5 h-3.5 text-indigo-600" />
+                  <span>Effective From Date:</span>
+                </label>
+                <input
+                  type="text"
+                  placeholder="DD/MM/YYYY"
+                  value={effectiveFromDate}
+                  onChange={(e) => setEffectiveFromDate(prev => formatTypedDate(e.target.value, prev))}
+                  className="w-32 bg-white border border-slate-300 rounded-lg px-2 py-1 font-mono font-bold text-slate-900 focus:outline-none focus:border-blue-600"
+                />
+              </div>
             </div>
           </ConfirmModal>
 

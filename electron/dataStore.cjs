@@ -71,6 +71,25 @@ const DEFAULT_SETTINGS = {
   defaultColumns: ['partCode', 'description', 'mrp', 'sellingPrice', 'purchaseCost', 'profit'],
   brandColumns: {}, // Per-brand column layout: { 'Exide': ['partCode', 'description', 'warranty', 'mrp', 'sellingPrice', 'purchaseCost', 'profit'] }
   customColumns: [], // User-created custom columns: [{ id: 'custom_ah', label: 'Capacity (Ah)' }]
+  productCategories: ['Spare Parts', 'Batteries', 'Tyres & Tubes', 'Tractor Implements', 'Lubricants & Oils', 'Accessories'],
+  brandCategories: {
+    Exide: 'Batteries',
+    Amaron: 'Batteries',
+    'SF Sonic': 'Batteries',
+    Luminous: 'Batteries',
+    Livguard: 'Batteries',
+    MRF: 'Tyres & Tubes',
+    BKT: 'Tyres & Tubes',
+    Apollo: 'Tyres & Tubes',
+    CEAT: 'Tyres & Tubes',
+    JK: 'Tyres & Tubes',
+    'Tractor Implements': 'Tractor Implements',
+    'MG India': 'Spare Parts',
+    Bosch: 'Spare Parts',
+    Mahindra: 'Spare Parts',
+    Bajaj: 'Spare Parts'
+  },
+  stockLocations: ['Rack A-1', 'Rack A-2', 'Rack B-1', 'Counter Shelf', 'Godown'],
   batteryFitments: ['Tractor', 'Car / SUV', 'Truck / Commercial', '2-Wheeler', 'Inverter / Home UPS', 'E-Rickshaw'],
   vehicleTypes: ['Tractor', 'Car / SUV', 'Truck / Commercial', 'Harvester', 'Rotavator / Implement', '2-Wheeler', '3-Wheeler / Auto', 'Inverter / Home UPS'],
   vehicleModels: [
@@ -288,6 +307,16 @@ function loadData() {
     if (!Array.isArray(db.settings.customColumns)) {
       db.settings.customColumns = [];
     }
+    if (!Array.isArray(db.settings.productCategories) || db.settings.productCategories.length === 0) {
+      db.settings.productCategories = [...DEFAULT_SETTINGS.productCategories];
+    }
+    db.settings.brandCategories = {
+      ...DEFAULT_SETTINGS.brandCategories,
+      ...(db.settings.brandCategories && typeof db.settings.brandCategories === 'object' ? db.settings.brandCategories : {})
+    };
+    if (!Array.isArray(db.settings.stockLocations) || db.settings.stockLocations.length === 0) {
+      db.settings.stockLocations = [...DEFAULT_SETTINGS.stockLocations];
+    }
     if (!Array.isArray(db.settings.profitBrackets) || db.settings.profitBrackets.length === 0) {
       db.settings.profitBrackets = [...DEFAULT_SETTINGS.profitBrackets];
     }
@@ -347,6 +376,20 @@ function createBackup(db, reason = 'auto') {
   const backupFilename = `backup_${reason}_${timestamp}.json`;
   const backupPath = path.join(BACKUPS_DIR, backupFilename);
   backupEngine.atomicWriteFileSync(backupPath, JSON.stringify(db, null, 2), 'utf8');
+
+  // Auto-prune older pre-import / pre-delete snapshots so only latest 5 auto-snapshots stay on disk
+  try {
+    if (reason !== 'manual_backup' && fs.existsSync(BACKUPS_DIR)) {
+      const autoFiles = fs.readdirSync(BACKUPS_DIR)
+        .filter(f => f.startsWith('backup_') && !f.startsWith('backup_manual_backup_') && f.endsWith('.json'))
+        .map(f => ({ name: f, mtime: fs.statSync(path.join(BACKUPS_DIR, f)).mtimeMs }))
+        .sort((a, b) => b.mtime - a.mtime);
+      for (const stale of autoFiles.slice(5)) {
+        try { fs.unlinkSync(path.join(BACKUPS_DIR, stale.name)); } catch (_) {}
+      }
+    }
+  } catch (_) {}
+
   return { filename: backupFilename, path: backupPath };
 }
 
@@ -378,6 +421,8 @@ function saveUploadedListRecord(parsedResult, targetBrand, summary = {}) {
   const entry = {
     listId,
     timestamp: summary.timestamp || new Date().toISOString(),
+    effectiveFrom: String(summary.effectiveFrom || summary.validFrom || '').trim(),
+    validFrom: String(summary.effectiveFrom || summary.validFrom || '').trim(),
     filename: parsedResult.metadata?.filename || 'Uploaded Price List',
     docTitle: parsedResult.metadata?.docTitle || parsedResult.metadata?.filename || 'Supplier Price List',
     brand: targetBrand || 'MG India',
@@ -434,7 +479,119 @@ function deleteHistoryRecord(importId) {
   const db = loadData();
   db.history = (db.history || []).filter(h => h.importId !== importId);
   saveData(db);
+
+  // Also keep previous_lists_db.json in sync
+  const prevDb = loadPreviousLists();
+  const nextPrev = prevDb.lists.filter(l => l.listId !== importId);
+  if (nextPrev.length !== prevDb.lists.length) {
+    savePreviousLists({ lists: nextPrev });
+  }
   return { success: true };
+}
+
+function updateHistoryRecord(importId, updates = {}) {
+  if (!importId) throw new Error('importId is required');
+  const db = loadData();
+  const nextEff = updates.effectiveFrom !== undefined ? updates.effectiveFrom : updates.validFrom;
+  let updatedRecord = null;
+  db.history = (db.history || []).map(h => {
+    if (h.importId !== importId) return h;
+    updatedRecord = {
+      ...h,
+      ...(nextEff !== undefined ? { effectiveFrom: String(nextEff || '').trim(), validFrom: String(nextEff || '').trim() } : {}),
+      ...(updates.docTitle !== undefined && String(updates.docTitle).trim()
+        ? { docTitle: String(updates.docTitle).trim() }
+        : {})
+    };
+    return updatedRecord;
+  });
+  saveData(db);
+
+  // Sync effectiveFrom / docTitle into previous_lists_db.json if present
+  const prevDb = loadPreviousLists();
+  let prevChanged = false;
+  prevDb.lists = prevDb.lists.map(l => {
+    if (l.listId !== importId) return l;
+    prevChanged = true;
+    return {
+      ...l,
+      ...(nextEff !== undefined ? { effectiveFrom: String(nextEff || '').trim(), validFrom: String(nextEff || '').trim() } : {}),
+      ...(updates.docTitle !== undefined && String(updates.docTitle).trim()
+        ? { docTitle: String(updates.docTitle).trim() }
+        : {})
+    };
+  });
+  if (prevChanged) savePreviousLists(prevDb);
+
+  return { success: Boolean(updatedRecord), record: updatedRecord };
+}
+
+function trimHistoryRecords({ keepPerBrand = 2, brand = null } = {}) {
+  const keepN = Math.max(1, Math.min(20, Number(keepPerBrand) || 2));
+  const targetBrandLower = brand ? String(brand).trim().toLowerCase() : null;
+  const db = loadData();
+  const countsByBrand = new Map();
+  const removedIds = new Set();
+
+  const keptHistory = [];
+  for (const h of (db.history || [])) {
+    const bKey = String(h.brand || 'MG India').trim().toLowerCase();
+    if (targetBrandLower && bKey !== targetBrandLower) {
+      keptHistory.push(h);
+      continue;
+    }
+    const seen = countsByBrand.get(bKey) || 0;
+    if (seen < keepN) {
+      countsByBrand.set(bKey, seen + 1);
+      keptHistory.push(h);
+    } else if (h.importId) {
+      removedIds.add(h.importId);
+    }
+  }
+
+  db.history = keptHistory;
+  saveData(db);
+
+  // Also trim matching entries in previous_lists_db.json cleanly per brand
+  const prevDb = loadPreviousLists();
+  const prevCounts = new Map();
+  const nextPrevLists = [];
+  for (const l of prevDb.lists) {
+    if (l.listId && removedIds.has(l.listId)) continue;
+    const bKey = String(l.brand || 'MG India').trim().toLowerCase();
+    if (targetBrandLower && bKey !== targetBrandLower) {
+      nextPrevLists.push(l);
+      continue;
+    }
+    const seen = prevCounts.get(bKey) || 0;
+    if (seen < keepN) {
+      prevCounts.set(bKey, seen + 1);
+      nextPrevLists.push(l);
+    }
+  }
+  if (nextPrevLists.length !== prevDb.lists.length) {
+    savePreviousLists({ lists: nextPrevLists });
+  }
+
+  return { success: true, removedCount: removedIds.size, remainingHistory: keptHistory.length };
+}
+
+function pruneBackups(keepCount = 3) {
+  const keep = Math.max(1, Math.min(30, Number(keepCount) || 3));
+  if (!fs.existsSync(BACKUPS_DIR)) return { success: true, deletedCount: 0, remainingCount: 0 };
+  const files = fs.readdirSync(BACKUPS_DIR)
+    .filter(f => f.endsWith('.json'))
+    .map(f => ({ name: f, mtime: fs.statSync(path.join(BACKUPS_DIR, f)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime);
+
+  let deletedCount = 0;
+  for (const f of files.slice(keep)) {
+    try {
+      fs.unlinkSync(path.join(BACKUPS_DIR, f.name));
+      deletedCount++;
+    } catch (_) {}
+  }
+  return { success: true, deletedCount, remainingCount: Math.min(keep, files.length) };
 }
 
 function deleteBackupFile(filename) {
@@ -811,9 +968,12 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
     (existingProducts[k].brand || 'MG India').toLowerCase() === targetBrand.toLowerCase()
   ).length;
 
+  const effectiveFrom = String(options?.effectiveFrom || options?.validFrom || '').trim();
   const importRecord = {
     importId,
     timestamp: now,
+    effectiveFrom,
+    validFrom: effectiveFrom,
     filename: parsedResult.metadata?.filename || 'Uploaded File',
     docTitle: parsedResult.metadata?.docTitle || parsedResult.metadata?.filename || 'Supplier Price List',
     totalPages: parsedResult.metadata?.totalPages || 1,
@@ -831,6 +991,7 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
   saveUploadedListRecord(parsedResult, targetBrand, {
     importId,
     timestamp: now,
+    effectiveFrom,
     newCount,
     changedCount: priceChangeCount,
     discontinuedCount,
@@ -1112,6 +1273,24 @@ function updateItemDetails(partCode, updates) {
   if (updates.warranty !== undefined) {
     item.warranty = String(updates.warranty || '').trim() || undefined;
   }
+  if (updates.location !== undefined) {
+    const loc = String(updates.location || '').trim();
+    if (loc) {
+      item.location = loc;
+      ensureSettingListValue(db, 'stockLocations', loc);
+    } else {
+      delete item.location;
+    }
+  }
+  if (updates.category !== undefined) {
+    const cat = String(updates.category || '').trim();
+    if (cat) {
+      item.category = cat;
+      ensureSettingListValue(db, 'productCategories', cat);
+    } else {
+      delete item.category;
+    }
+  }
   if (updates.customFields && typeof updates.customFields === 'object') {
     const cleaned = { ...(item.customFields || {}) };
     for (const [k, v] of Object.entries(updates.customFields)) {
@@ -1234,6 +1413,8 @@ function addProductManual(productData) {
     ndp: Number(productData.ndp) || 0,
     mrp: Number(productData.mrp) || 0,
     warranty: productData.warranty ? String(productData.warranty).trim() : undefined,
+    location: productData.location ? String(productData.location).trim() : undefined,
+    category: productData.category ? String(productData.category).trim() : undefined,
     customFields: productData.customFields && Object.keys(productData.customFields).length > 0 ? productData.customFields : undefined,
     ndpIncludesGst: Boolean(productData.ndpIncludesGst),
     brand: String(productData.brand || 'MG India').trim(),
@@ -1242,6 +1423,9 @@ function addProductManual(productData) {
     pricingOverride: productData.pricingOverride || null,
     updatedAt: now
   };
+
+  if (rawItem.location) ensureSettingListValue(db, 'stockLocations', rawItem.location);
+  if (rawItem.category) ensureSettingListValue(db, 'productCategories', rawItem.category);
 
   // Register brand in customBrands list
   db.customBrands = db.customBrands || [];
@@ -1258,7 +1442,7 @@ function addProductManual(productData) {
 /**
  * Explicitly saves a new brand name so it persists even before products are added to it.
  */
-function addBrand(brandName) {
+function addBrand(brandName, category = '') {
   const db = loadData();
   const clean = String(brandName || '').trim();
   if (!clean) throw new Error('Brand name is required');
@@ -1269,11 +1453,20 @@ function addBrand(brandName) {
     ...Object.values(db.products || {}).map(p => (p.brand || 'MG India').trim().toLowerCase())
   ]);
 
+  let changed = false;
   if (!existingBrands.has(clean.toLowerCase())) {
     db.customBrands.push(clean);
-    saveData(db);
+    changed = true;
   }
-  return { success: true, brand: clean, brands: getBrands() };
+  const cleanCat = String(category || '').trim();
+  if (cleanCat) {
+    db.settings = db.settings || { ...DEFAULT_SETTINGS };
+    db.settings.brandCategories = { ...(db.settings.brandCategories || {}), [clean]: cleanCat };
+    ensureSettingListValue(db, 'productCategories', cleanCat);
+    changed = true;
+  }
+  if (changed) saveData(db);
+  return { success: true, brand: clean, brands: getBrands(), settings: db.settings };
 }
 
 /**
@@ -1398,17 +1591,27 @@ function bulkUpdateItems(partCodes = [], updates = {}) {
   const hasGst = updates.gst !== undefined && String(updates.gst).trim() !== '';
   const hasBrand = updates.brand !== undefined && String(updates.brand).trim() !== '';
   const hasNdpIncl = updates.ndpIncludesGst !== undefined;
+  const hasLocation = updates.location !== undefined;
+  const hasCategory = updates.category !== undefined;
 
   const formattedGst = hasGst
     ? (String(updates.gst).trim().endsWith('%') ? String(updates.gst).trim() : `${String(updates.gst).trim()}%`)
     : null;
   const cleanBrand = hasBrand ? String(updates.brand).trim() : null;
+  const cleanLocation = hasLocation ? String(updates.location || '').trim() : null;
+  const cleanCategory = hasCategory ? String(updates.category || '').trim() : null;
 
   if (cleanBrand) {
     db.customBrands = db.customBrands || [];
     if (!db.customBrands.some(b => b.toLowerCase() === cleanBrand.toLowerCase())) {
       db.customBrands.push(cleanBrand);
     }
+  }
+  if (cleanLocation && cleanLocation !== '__CLEAR__') {
+    ensureSettingListValue(db, 'stockLocations', cleanLocation);
+  }
+  if (cleanCategory && cleanCategory !== '__CLEAR__') {
+    ensureSettingListValue(db, 'productCategories', cleanCategory);
   }
 
   for (const rawCode of partCodes) {
@@ -1419,6 +1622,14 @@ function bulkUpdateItems(partCodes = [], updates = {}) {
     if (formattedGst) db.products[target].gst = formattedGst;
     if (cleanBrand) db.products[target].brand = cleanBrand;
     if (hasNdpIncl) db.products[target].ndpIncludesGst = Boolean(updates.ndpIncludesGst);
+    if (hasLocation) {
+      if (cleanLocation && cleanLocation !== '__CLEAR__') db.products[target].location = cleanLocation;
+      else delete db.products[target].location;
+    }
+    if (hasCategory) {
+      if (cleanCategory && cleanCategory !== '__CLEAR__') db.products[target].category = cleanCategory;
+      else delete db.products[target].category;
+    }
     db.products[target] = calculateItemPricing(db.products[target], db.settings);
     db.products[target].updatedAt = now;
     updatedCount++;
@@ -1460,6 +1671,13 @@ function renameBrand(oldBrand, newBrand) {
     if (colKey && colKey !== newClean) {
       db.settings.brandColumns[newClean] = db.settings.brandColumns[colKey];
       delete db.settings.brandColumns[colKey];
+    }
+  }
+  if (db.settings?.brandCategories) {
+    const catKey = Object.keys(db.settings.brandCategories).find(k => k.toLowerCase() === oldClean.toLowerCase());
+    if (catKey && catKey !== newClean) {
+      db.settings.brandCategories[newClean] = db.settings.brandCategories[catKey];
+      delete db.settings.brandCategories[catKey];
     }
   }
 
@@ -1594,7 +1812,9 @@ function exportToExcel(targetPath) {
     const row = {
       'Part Code': p.partCode,
       'Old SKUs': Array.isArray(p.previousPartCodes) ? p.previousPartCodes.join(', ') : '',
+      'Category': p.category || db.settings?.brandCategories?.[p.brand || 'MG India'] || '',
       'Brand': p.brand || 'MG India',
+      'Location': p.location || '',
       'Description': p.description,
       'Warranty': p.warranty || '',
       'HSN Code': p.hsn,
@@ -2245,6 +2465,7 @@ function normalizeBatteryUnitRecord(rawUnit = {}, saleDateObj, parentSaleId, idx
     paidAmount: paidAmt,
     sellingPrice: paidAmt,
     mrp: Number(rawUnit.mrp !== undefined && rawUnit.mrp !== '' ? rawUnit.mrp : paidAmt) || 0,
+    replacementBatteryModel: String(rawUnit.replacementBatteryModel || '').trim(),
     replacementBatteryAh: String(rawUnit.replacementBatteryAh || '').trim(),
     replacementBatterySerial: String(rawUnit.replacementBatterySerial || '').trim().toUpperCase(),
     replacementBatterySaleDate: String(rawUnit.replacementBatterySaleDate || '').trim(),
@@ -2259,16 +2480,40 @@ function normalizeBatteryUnitRecord(rawUnit = {}, saleDateObj, parentSaleId, idx
   };
 }
 
+function normalizeOtherItemRecord(rawItem = {}, parentSaleId, idx) {
+  const qty = Math.max(1, Number(rawItem.qty) || 1);
+  const rate = Number(rawItem.rate !== undefined ? rawItem.rate : (rawItem.mrp || 0)) || 0;
+  const amount = Number(rawItem.amount !== undefined && rawItem.amount !== '' ? rawItem.amount : (qty * rate)) || 0;
+  const name = String(rawItem.name || rawItem.description || rawItem.partCode || 'Other Item').trim();
+  return {
+    itemId: String(rawItem.itemId || `${parentSaleId}-OTH-${idx + 1}`),
+    partCode: String(rawItem.partCode || '').trim().toUpperCase(),
+    name,
+    category: String(rawItem.category || '').trim(),
+    qty,
+    rate,
+    amount: Number(amount.toFixed(2)),
+    serialNumber: String(rawItem.serialNumber || '').trim().toUpperCase(),
+    warranty: String(rawItem.warranty || '').trim(),
+    notes: String(rawItem.notes || '').trim()
+  };
+}
+
 function mirrorPrimaryUnitToChalan(sale) {
   const units = Array.isArray(sale.batteries) && sale.batteries.length > 0 ? sale.batteries : [sale];
   const primary = units[0];
   const totalPaid = units.reduce((sum, u) => sum + (Number(u.paidAmount) || 0), 0);
+  const otherItems = Array.isArray(sale.otherItems) ? sale.otherItems : [];
+  const otherItemsTotal = otherItems.reduce((sum, o) => sum + (Number(o.amount) || 0), 0);
   const anyClaimed = units.some(u => u.status === 'CLAIMED');
   const allExpired = units.every(u => u.isExpired);
 
   return {
     ...sale,
     batteries: units,
+    otherItems,
+    otherItemsTotal: Number(otherItemsTotal.toFixed(2)),
+    grandTotal: Number((totalPaid + otherItemsTotal).toFixed(2)),
     batteryModel: units.length > 1 ? units.map(u => u.batteryModel).join(' + ') : primary.batteryModel,
     model: primary.batteryModel,
     brand: primary.brand,
@@ -2280,6 +2525,7 @@ function mirrorPrimaryUnitToChalan(sale) {
     paidAmount: totalPaid,
     sellingPrice: totalPaid,
     mrp: primary.mrp,
+    replacementBatteryModel: primary.replacementBatteryModel || '',
     replacementBatteryAh: primary.replacementBatteryAh,
     replacementBatterySerial: primary.replacementBatterySerial,
     replacementBatterySaleDate: primary.replacementBatterySaleDate || '',
@@ -2306,7 +2552,9 @@ function recordBatterySale(saleData) {
     getNextSequentialNumber(db.batterySales, 'billNumber', 'E-');
   const nextChalanNum = String(saleData.chalanNumber || '').trim() ||
     getNextSequentialNumber(db.batterySales, 'chalanNumber', 'CH-');
-  const fitment = String(saleData.batteryFitment || saleData.vehicleModel || '').trim();
+  const fitment = String(saleData.batteryFitment || '').trim();
+  const vehicleType = String(saleData.vehicleType || '').trim();
+  const vehicleModel = String(saleData.vehicleModel || '').trim();
 
   if (fitment) {
     db.settings.batteryFitments = Array.isArray(db.settings.batteryFitments) ? db.settings.batteryFitments : [...DEFAULT_SETTINGS.batteryFitments];
@@ -2314,12 +2562,19 @@ function recordBatterySale(saleData) {
       db.settings.batteryFitments.push(fitment);
     }
   }
+  if (vehicleType) ensureSettingListValue(db, 'vehicleTypes', vehicleType);
+  if (vehicleModel) ensureSettingListValue(db, 'vehicleModels', vehicleModel);
 
   const rawUnits = Array.isArray(saleData.batteries) && saleData.batteries.length > 0
     ? saleData.batteries
     : [saleData];
 
   const normalizedUnits = rawUnits.map((u, idx) => normalizeBatteryUnitRecord(u, dateObj, saleId, idx, nowDate));
+
+  const rawOtherItems = Array.isArray(saleData.otherItems) ? saleData.otherItems : [];
+  const normalizedOtherItems = rawOtherItems
+    .filter(o => String(o?.name || o?.description || o?.partCode || '').trim())
+    .map((o, idx) => normalizeOtherItemRecord(o, saleId, idx));
 
   // Persist custom battery models cleanly for reuse if requested
   rawUnits.forEach((u, idx) => {
@@ -2350,8 +2605,11 @@ function recordBatterySale(saleData) {
     customerAddress: String(saleData.customerAddress || '').trim(),
     customerPhone: String(saleData.customerPhone || '').trim(),
     batteryFitment: fitment,
+    vehicleType,
+    vehicleModel,
     vehicleNumber: String(saleData.vehicleNumber || '').trim().toUpperCase(),
-    batteries: normalizedUnits
+    batteries: normalizedUnits,
+    otherItems: normalizedOtherItems
   });
 
   db.batterySales.unshift(newSale);
@@ -2368,6 +2626,9 @@ function getBatterySales() {
       ? sale.batteries
       : [sale];
     const normalizedUnits = rawUnits.map((u, idx) => normalizeBatteryUnitRecord(u, dateObj, sale.saleId, idx, now));
+    const normalizedOtherItems = Array.isArray(sale.otherItems)
+      ? sale.otherItems.map((o, idx) => normalizeOtherItemRecord(o, sale.saleId, idx))
+      : [];
     return mirrorPrimaryUnitToChalan({
       ...sale,
       billNumber: sale.billNumber || sale.invoiceRef || '',
@@ -2375,8 +2636,12 @@ function getBatterySales() {
       saleDate: displayDate,
       saleDateIso: sale.saleDateIso || isoDate,
       customerAddress: sale.customerAddress || '',
-      batteryFitment: sale.batteryFitment || sale.vehicleModel || '',
-      batteries: normalizedUnits
+      batteryFitment: sale.batteryFitment || '',
+      vehicleType: sale.vehicleType || '',
+      vehicleModel: sale.vehicleModel || '',
+      vehicleNumber: sale.vehicleNumber || '',
+      batteries: normalizedUnits,
+      otherItems: normalizedOtherItems
     });
   });
 }
@@ -2430,6 +2695,8 @@ function updateBatterySale(saleId, updates = {}) {
   }
 
   const fitment = updates.batteryFitment !== undefined ? String(updates.batteryFitment).trim() : (cur.batteryFitment || '');
+  const vehicleType = updates.vehicleType !== undefined ? String(updates.vehicleType).trim() : (cur.vehicleType || '');
+  const vehicleModel = updates.vehicleModel !== undefined ? String(updates.vehicleModel).trim() : (cur.vehicleModel || '');
   if (fitment) {
     db.settings = db.settings || { ...DEFAULT_SETTINGS };
     db.settings.batteryFitments = Array.isArray(db.settings.batteryFitments) ? db.settings.batteryFitments : [...DEFAULT_SETTINGS.batteryFitments];
@@ -2437,6 +2704,14 @@ function updateBatterySale(saleId, updates = {}) {
       db.settings.batteryFitments.push(fitment);
     }
   }
+  if (vehicleType) ensureSettingListValue(db, 'vehicleTypes', vehicleType);
+  if (vehicleModel) ensureSettingListValue(db, 'vehicleModels', vehicleModel);
+
+  const nextOtherItems = Array.isArray(updates.otherItems)
+    ? updates.otherItems
+        .filter(o => String(o?.name || o?.description || o?.partCode || '').trim())
+        .map((o, oIdx) => normalizeOtherItemRecord(o, saleId, oIdx))
+    : (Array.isArray(cur.otherItems) ? cur.otherItems.map((o, oIdx) => normalizeOtherItemRecord(o, saleId, oIdx)) : []);
 
   const updated = mirrorPrimaryUnitToChalan({
     ...cur,
@@ -2448,8 +2723,11 @@ function updateBatterySale(saleId, updates = {}) {
     customerAddress: updates.customerAddress !== undefined ? String(updates.customerAddress).trim() : (cur.customerAddress || ''),
     customerPhone: updates.customerPhone !== undefined ? String(updates.customerPhone).trim() : cur.customerPhone,
     batteryFitment: fitment,
+    vehicleType,
+    vehicleModel,
     vehicleNumber: updates.vehicleNumber !== undefined ? String(updates.vehicleNumber).trim().toUpperCase() : (cur.vehicleNumber || ''),
     batteries: nextUnits,
+    otherItems: nextOtherItems,
     updatedAt: new Date().toISOString()
   });
 
@@ -2470,6 +2748,8 @@ function updateBatterySale(saleId, updates = {}) {
             if (u.claimStatus && u.claimStatus !== 'NONE') r.claimStatus = u.claimStatus;
             if (u.exideTicketNo) r.ticketNo = u.exideTicketNo;
             if (u.replacementBatterySerial) r.newBatterySerial = u.replacementBatterySerial;
+            if (u.replacementBatteryModel) r.newBatteryModel = u.replacementBatteryModel;
+            if (Number(u.replacementBatteryAmount) > 0) r.replacementPrice = Number(u.replacementBatteryAmount);
           }
         }
       }
@@ -2517,6 +2797,60 @@ function updateBatteryClaim(saleId, claimNotes, unitId) {
   return { success: true, batterySale: updated };
 }
 
+function removeBatteryClaim({ saleId = null, unitId = null, sheetId = null, rowId = null, serialNumber = '' } = {}) {
+  const db = loadData();
+  const nowIso = new Date().toISOString();
+  const serialUpper = String(serialNumber || '').trim().toUpperCase();
+
+  // 1. Revert claimed battery unit back to non-claimed in Battery Chalan Register
+  if (saleId) {
+    const idx = (db.batterySales || []).findIndex(s => s.saleId === saleId);
+    if (idx !== -1) {
+      const cur = db.batterySales[idx];
+      const { dateObj } = parseManualBatteryDate(cur.saleDate || cur.createdAt);
+      const existingUnits = (Array.isArray(cur.batteries) && cur.batteries.length > 0 ? cur.batteries : [cur])
+        .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx));
+
+      const nextUnits = existingUnits.map((u, uIdx) => {
+        const match = (unitId && u.unitId === unitId) ||
+          (serialUpper && String(u.serialNumber || '').trim().toUpperCase() === serialUpper) ||
+          (!unitId && !serialUpper && uIdx === 0);
+        if (!match) return u;
+        return normalizeBatteryUnitRecord({
+          ...u,
+          status: 'ACTIVE',
+          claimStatus: 'NONE',
+          exideTicketNo: '',
+          claimNotes: '',
+          claimedAt: null
+        }, dateObj, saleId, uIdx);
+      });
+      db.batterySales[idx] = mirrorPrimaryUnitToChalan({ ...cur, batteries: nextUnits, updatedAt: nowIso });
+    }
+  }
+
+  // 2. Also remove any matching row from Exide Claim Dispatch Sheets
+  if (Array.isArray(db.exideClaimSheets)) {
+    db.exideClaimSheets = db.exideClaimSheets.map(sh => {
+      if (sheetId && !saleId && sh.sheetId !== sheetId) return sh;
+      const nextRows = (sh.rows || []).filter(r => {
+        if (sheetId && rowId && sh.sheetId === sheetId && r.rowId === rowId) return false;
+        if (unitId && r.unitId === unitId) return false;
+        if (serialUpper && String(r.serialNumber || '').trim().toUpperCase() === serialUpper) return false;
+        if (!unitId && saleId && r.saleId === saleId) return false;
+        return true;
+      });
+      if (nextRows.length === (sh.rows || []).length) return sh;
+      return { ...sh, rows: nextRows, updatedAt: nowIso };
+    });
+  }
+
+  saveData(db);
+  return { success: true };
+}
+
+const IGNORED_REPL_SERIALS = new Set(['N/A', 'NA', 'NONE', 'PENDING', 'NOT GIVEN', 'NOT GIVEN (PENDING)', 'NO REPL']);
+
 function getExideClaimSheets() {
   const db = loadData();
   return db.exideClaimSheets || [];
@@ -2537,11 +2871,13 @@ function saveExideClaimSheet(sheetData = {}) {
     batteryType: String(r.batteryType || '').trim(),
     serialNumber: String(r.serialNumber || '').trim().toUpperCase(),
     saleDate: String(r.saleDate || '').trim(),
+    newBatteryModel: String(r.newBatteryModel || '').trim(),
     newBatterySerial: String(r.newBatterySerial || '').trim().toUpperCase(),
+    replacementPrice: Number(r.replacementPrice || 0) || 0,
     claimStatus: String(r.claimStatus || 'PENDING').trim().toUpperCase()
   }));
 
-  // Sync status, ticketNo & newBatterySerial back to the specific matching battery unit inside Chalan records
+  // Sync status, ticketNo, newBatteryModel, newBatterySerial & replacementPrice back to the specific matching battery unit inside Chalan records
   for (const r of cleanRows) {
     for (let sIdx = 0; sIdx < db.batterySales.length; sIdx++) {
       const sale = db.batterySales[sIdx];
@@ -2555,9 +2891,11 @@ function saveExideClaimSheet(sheetData = {}) {
         if (matchedUnit) {
           if (r.ticketNo) matchedUnit.exideTicketNo = r.ticketNo;
           if (r.claimStatus) matchedUnit.claimStatus = r.claimStatus;
-          if (r.newBatterySerial && !['N/A', 'NA', 'NONE', 'PENDING', 'NOT GIVEN', 'NO REPL'].includes(r.newBatterySerial)) {
+          if (r.newBatterySerial && !IGNORED_REPL_SERIALS.has(r.newBatterySerial)) {
             matchedUnit.replacementBatterySerial = r.newBatterySerial;
           }
+          if (r.newBatteryModel) matchedUnit.replacementBatteryModel = r.newBatteryModel;
+          if (r.replacementPrice > 0) matchedUnit.replacementBatteryAmount = r.replacementPrice;
           matchedUnit.status = 'CLAIMED';
           db.batterySales[sIdx] = mirrorPrimaryUnitToChalan({ ...sale, batteries: units, updatedAt: now });
           break;
@@ -2565,9 +2903,11 @@ function saveExideClaimSheet(sheetData = {}) {
       } else if ((r.saleId && sale.saleId === r.saleId) || (r.serialNumber && String(sale.serialNumber || '').trim().toUpperCase() === r.serialNumber)) {
         if (r.ticketNo) sale.exideTicketNo = r.ticketNo;
         if (r.claimStatus) sale.claimStatus = r.claimStatus;
-        if (r.newBatterySerial && !['N/A', 'NA', 'NONE', 'PENDING', 'NOT GIVEN', 'NO REPL'].includes(r.newBatterySerial)) {
+        if (r.newBatterySerial && !IGNORED_REPL_SERIALS.has(r.newBatterySerial)) {
           sale.replacementBatterySerial = r.newBatterySerial;
         }
+        if (r.newBatteryModel) sale.replacementBatteryModel = r.newBatteryModel;
+        if (r.replacementPrice > 0) sale.replacementBatteryAmount = r.replacementPrice;
         sale.status = 'CLAIMED';
         sale.updatedAt = now;
         break;
@@ -2616,6 +2956,9 @@ const BATTERY_FIELD_LABELS = {
   customerAddress: 'Address',
   customerPhone: 'Mobile Number',
   batteryFitment: 'Battery Fitment',
+  vehicleType: 'Vehicle Type',
+  vehicleModel: 'Vehicle Model',
+  vehicleNumber: 'Vehicle Reg #',
   batteryModel: 'Battery Model',
   serialNumber: 'Battery Serial Number',
   warranty: 'Warranty',
@@ -2897,6 +3240,9 @@ module.exports = {
   getPreviousListDetails,
   deletePreviousList,
   deleteHistoryRecord,
+  updateHistoryRecord,
+  trimHistoryRecords,
+  pruneBackups,
   deleteBackupFile,
   comparePreviousLists,
   bulkUpdateOverrides,
@@ -2931,6 +3277,7 @@ module.exports = {
   updateBatterySale,
   deleteBatterySale,
   updateBatteryClaim,
+  removeBatteryClaim,
   getExideClaimSheets,
   saveExideClaimSheet,
   deleteExideClaimSheet,

@@ -1,8 +1,8 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   FileText, Printer, Copy, Check, Trash2, Plus, Search, User, Phone,
-  X, Edit3, Save, ListFilter, ChevronDown, MapPin, Landmark, Calendar,
-  Image as ImageIcon, Eye, Upload, History, RefreshCw
+  X, Edit3, Save, ListFilter, ChevronDown, MapPin, Calendar,
+  History, RefreshCw, ArrowLeft
 } from 'lucide-react';
 import {
   fetchQuotationsApi,
@@ -13,6 +13,17 @@ import ConfirmModal from './ConfirmModal';
 import { DEFAULT_TAX_SLABS } from '../utils/pricing';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps } from '../utils/modalHelper';
+import { formatTypedDate } from '../utils/dateHelper';
+import {
+  PRESET_BRAND_LOGOS,
+  PresetLogoSvg,
+  resolveQuoteCustomization
+} from '../utils/quoteBranding';
+
+const getTodayDmy = () => {
+  const d = new Date();
+  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
+};
 
 const formatExact = (val) => {
   const num = Number(val) || 0;
@@ -20,130 +31,6 @@ const formatExact = (val) => {
     minimumFractionDigits: num % 1 !== 0 ? 2 : 0,
     maximumFractionDigits: 2
   });
-};
-
-const DEFAULT_QUOTE_FIELDS = {
-  serial: true,
-  partCode: true,
-  description: true,
-  gst: true,
-  mrp: true,
-  qty: true,
-  unitRate: true,
-  total: true,
-  taxSummary: true,
-  bankDetails: true,
-  address: true,
-  phone: true,
-  validity: true
-};
-
-const QUOTE_FIELD_LABELS = [
-  { key: 'serial', label: '#' },
-  { key: 'partCode', label: 'Part Code' },
-  { key: 'description', label: 'Description' },
-  { key: 'gst', label: 'GST %' },
-  { key: 'mrp', label: 'Printed MRP' },
-  { key: 'qty', label: 'Qty' },
-  { key: 'unitRate', label: 'Unit Rate' },
-  { key: 'total', label: 'Total (₹)' },
-  { key: 'taxSummary', label: 'Tax Breakdown' },
-  { key: 'bankDetails', label: 'Bank Details' },
-  { key: 'phone', label: 'Phone' },
-  { key: 'address', label: 'Address' },
-  { key: 'validity', label: 'Validity' }
-];
-
-// Ready-to-use brand & category vector badges (user can also upload custom brand/product images)
-const PRESET_BRAND_LOGOS = [
-  { id: 'exide', label: 'EXIDE', sub: 'Batteries', accent: '#DC2626', iconType: 'battery' },
-  { id: 'castrol', label: 'CASTROL', sub: 'Oils & Lubes', accent: '#15803D', iconType: 'oil' },
-  { id: 'bkt', label: 'BKT', sub: 'Tractor Tyres', accent: '#1E3A8A', iconType: 'tyre' },
-  { id: 'rotavator', label: 'ROTAVATOR', sub: 'Implements', accent: '#B45309', iconType: 'rotavator' },
-  { id: 'tractor_spares', label: 'TRACTOR', sub: 'Genuine Spares', accent: '#374151', iconType: 'tractor' },
-  { id: 'batteries', label: 'BATTERIES', sub: '2W / 4W / Inv', accent: '#B91C1C', iconType: 'battery' },
-  { id: 'tyres', label: 'TYRES & TUBES', sub: 'All Sizes', accent: '#0F172A', iconType: 'tyre' },
-  { id: 'oils', label: 'OILS & GREASE', sub: 'Lubricants', accent: '#047857', iconType: 'oil' }
-];
-
-function PresetLogoSvg({ iconType, accent }) {
-  if (iconType === 'battery') {
-    return (
-      <svg viewBox="0 0 28 24" className="w-6 h-5 shrink-0" fill="none">
-        <rect x="2" y="5" width="24" height="17" rx="2.5" stroke={accent} strokeWidth="2" />
-        <rect x="6" y="2" width="4" height="3" rx="0.8" fill={accent} />
-        <rect x="18" y="2" width="4" height="3" rx="0.8" fill={accent} />
-        <path d="M15 9l-3 4.5h3.5L13 18" stroke={accent} strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
-    );
-  }
-  if (iconType === 'oil') {
-    return (
-      <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" fill="none">
-        <path d="M12 2.5C12 2.5 5.5 10 5.5 14.5a6.5 6.5 0 0013 0C18.5 10 12 2.5 12 2.5z" stroke={accent} strokeWidth="2" />
-        <path d="M9.5 15.5a2.5 2.5 0 002.5 2.5" stroke={accent} strokeWidth="1.8" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  if (iconType === 'tyre') {
-    return (
-      <svg viewBox="0 0 24 24" className="w-5 h-5 shrink-0" fill="none">
-        <circle cx="12" cy="12" r="9" stroke={accent} strokeWidth="2.5" />
-        <circle cx="12" cy="12" r="4" stroke={accent} strokeWidth="1.8" />
-        <path d="M12 3v5M12 16v5M3 12h5M16 12h5" stroke={accent} strokeWidth="1.6" strokeLinecap="round" />
-      </svg>
-    );
-  }
-  if (iconType === 'rotavator') {
-    return (
-      <svg viewBox="0 0 28 24" className="w-6 h-5 shrink-0" fill="none">
-        <path d="M3 7h22M5 7v5M23 7v5" stroke={accent} strokeWidth="2" strokeLinecap="round" />
-        <circle cx="9" cy="15" r="4.5" stroke={accent} strokeWidth="1.8" strokeDasharray="3 2" />
-        <circle cx="19" cy="15" r="4.5" stroke={accent} strokeWidth="1.8" strokeDasharray="3 2" />
-        <path d="M9 15h10" stroke={accent} strokeWidth="1.8" />
-      </svg>
-    );
-  }
-  return (
-    <svg viewBox="0 0 28 24" className="w-6 h-5 shrink-0" fill="none">
-      <circle cx="8" cy="16" r="5" stroke={accent} strokeWidth="2" />
-      <circle cx="21" cy="17.5" r="3.5" stroke={accent} strokeWidth="2" />
-      <path d="M8 11h8l3 4h4v-3.5l-4-2.5V5h-8v6" stroke={accent} strokeWidth="1.8" strokeLinejoin="round" />
-    </svg>
-  );
-}
-
-const compressImageToDataUrl = (file, maxHeight = 140) =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Failed to read image file'));
-    reader.onload = () => {
-      const img = new window.Image();
-      img.onerror = () => reject(new Error('Unsupported image format'));
-      img.onload = () => {
-        const scale = img.height > maxHeight ? maxHeight / img.height : 1;
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        const isTransparentType = file.type === 'image/png' || file.type === 'image/webp' || file.type === 'image/svg+xml';
-        resolve(canvas.toDataURL(isTransparentType ? 'image/png' : 'image/jpeg', 0.88));
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
-  });
-
-const readLocalJson = (key, fallback) => {
-  try {
-    const raw = localStorage.getItem(key);
-    return raw ? JSON.parse(raw) : fallback;
-  } catch {
-    return fallback;
-  }
 };
 
 export default function QuoteSlip({
@@ -155,10 +42,9 @@ export default function QuoteSlip({
   onLoadQuoteItems,
   allProducts,
   settings = {},
-  branchDetails = {},
-  onOpenBranchModal
+  branchDetails = {}
 }) {
-  const [quoteView, setQuoteView] = useState('slip'); // 'slip' | 'history'
+  const [quoteView, setQuoteView] = useState('history'); // Opens Saved Quotations List first -> Create Quotation
   const [savedQuotes, setSavedQuotes] = useState([]);
   const [loadingSavedQuotes, setLoadingSavedQuotes] = useState(false);
   const [savedQuoteSearch, setSavedQuoteSearch] = useState('');
@@ -167,6 +53,7 @@ export default function QuoteSlip({
   const [quoteSaveMsg, setQuoteSaveMsg] = useState('');
   const [quoteToDelete, setQuoteToDelete] = useState(null);
 
+  const [quoteDate, setQuoteDate] = useState(getTodayDmy);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerAddress, setCustomerAddress] = useState('');
@@ -176,54 +63,16 @@ export default function QuoteSlip({
   const [showClearConfirm, setShowClearConfirm] = useState(false);
   const [itemToRemove, setItemToRemove] = useState(null);
 
-  // Show/Hide specific Quotation columns & blocks
-  const [visibleFields, setVisibleFields] = useState(() => ({
-    ...DEFAULT_QUOTE_FIELDS,
-    ...readLocalJson('ssm_quote_visible_fields_v1', {})
-  }));
-  const [showCustomizePanel, setShowCustomizePanel] = useState(false);
-
-  // Branding Logos & Category Photos Strip
-  const [activePresetLogos, setActivePresetLogos] = useState(() =>
-    readLocalJson('ssm_quote_preset_logos_v1', [])
-  );
-  const [customLogos, setCustomLogos] = useState(() =>
-    readLocalJson('ssm_quote_custom_logos_v1', [])
-  );
-  const [logoPosition, setLogoPosition] = useState(() =>
-    localStorage.getItem('ssm_quote_logo_pos_v1') || 'TOP'
-  ); // 'TOP' | 'BOTTOM' | 'HIDDEN'
-  const logoFileInputRef = useRef(null);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('ssm_quote_visible_fields_v1', JSON.stringify(visibleFields));
-    } catch (_) {}
-  }, [visibleFields]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('ssm_quote_preset_logos_v1', JSON.stringify(activePresetLogos));
-    } catch (_) {}
-  }, [activePresetLogos]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('ssm_quote_custom_logos_v1', JSON.stringify(customLogos));
-    } catch (_) {}
-  }, [customLogos]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem('ssm_quote_logo_pos_v1', logoPosition);
-    } catch (_) {}
-  }, [logoPosition]);
+  // Quotation Fields & Brand Logos loaded cleanly from Global Settings
+  const { visibleFields, activePresetLogos, customLogos, logoPosition } = resolveQuoteCustomization(settings);
 
   // Unified Catalog Search & Dropdown Picker
   const [listScope, setListScope] = useState('ALL'); // 'ALL' | 'REGULAR'
   const [brandFilter, setBrandFilter] = useState('ALL');
   const [showUnifiedDropdown, setShowUnifiedDropdown] = useState(false);
+  const [unifiedHighlightIdx, setUnifiedHighlightIdx] = useState(-1);
   const unifiedPickerRef = useRef(null);
+  const customerNameInputRef = useRef(null);
 
   // In-Quotation Row Editor Modal
   const [editingRow, setEditingRow] = useState(null);
@@ -238,7 +87,9 @@ export default function QuoteSlip({
   });
   const [editCatalogQuery, setEditCatalogQuery] = useState('');
   const [showTopCatalogSuggest, setShowTopCatalogSuggest] = useState(false);
+  const [topHighlightIdx, setTopHighlightIdx] = useState(-1);
   const [showInlinePartSuggest, setShowInlinePartSuggest] = useState(false);
+  const [inlineHighlightIdx, setInlineHighlightIdx] = useState(-1);
   const topSuggestWrapRef = useRef(null);
   const inlineSuggestWrapRef = useRef(null);
 
@@ -313,50 +164,6 @@ export default function QuoteSlip({
     const upper = String(code || '').trim().toUpperCase();
     if (!upper) return null;
     return allProducts?.[upper] || productsArr.find(p => String(p.partCode || '').trim().toUpperCase() === upper) || null;
-  };
-
-  const toggleField = (key) => {
-    setVisibleFields(prev => ({ ...prev, [key]: !prev[key] }));
-  };
-
-  const togglePresetLogo = (id) => {
-    setActivePresetLogos(prev => (
-      prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]
-    ));
-  };
-
-  const handleUploadLogoFiles = async (e) => {
-    const files = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (files.length === 0) return;
-    try {
-      const added = [];
-      for (const f of files) {
-        const dataUrl = await compressImageToDataUrl(f, 140);
-        const cleanName = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
-        added.push({
-          id: `logo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-          label: cleanName.slice(0, 24),
-          dataUrl,
-          enabled: true
-        });
-      }
-      setCustomLogos(prev => [...prev, ...added]);
-    } catch (err) {
-      alert('Could not load logo image: ' + err.message);
-    }
-  };
-
-  const toggleCustomLogo = (id) => {
-    setCustomLogos(prev => prev.map(l => l.id === id ? { ...l, enabled: !l.enabled } : l));
-  };
-
-  const handleUpdateCustomLogoLabel = (id, label) => {
-    setCustomLogos(prev => prev.map(l => l.id === id ? { ...l, label } : l));
-  };
-
-  const handleRemoveCustomLogo = (id) => {
-    setCustomLogos(prev => prev.filter(l => l.id !== id));
   };
 
   const handlePickCatalogToQuote = (prod, openEditorImmediately = false) => {
@@ -482,6 +289,7 @@ export default function QuoteSlip({
     try {
       const res = await saveQuotationApi({
         quoteNumber: activeQuoteNumber || undefined,
+        quoteDate: quoteDate.trim() || getTodayDmy(),
         customerName: customerName.trim() || 'Walk-in Customer',
         customerPhone: customerPhone.trim(),
         customerAddress: customerAddress.trim(),
@@ -506,6 +314,7 @@ export default function QuoteSlip({
 
   const handleLoadSavedQuotation = (q, printImmediately = false) => {
     setActiveQuoteNumber(q.quoteNumber);
+    setQuoteDate(q.quoteDate || getTodayDmy());
     setCustomerName(q.customerName || '');
     setCustomerPhone(q.customerPhone || '');
     setCustomerAddress(q.customerAddress || '');
@@ -515,20 +324,20 @@ export default function QuoteSlip({
     }
     setQuoteView('slip');
     if (printImmediately) {
-      setTimeout(() => {
-        previewOrPrint(`Quotation_${q.quoteNumber}_${q.customerName || 'Customer'}`);
-      }, 150);
+      previewOrPrint(`Quotation_${q.quoteNumber}_${q.customerName || 'Customer'}`);
     }
   };
 
   const handleStartNewQuote = () => {
     setActiveQuoteNumber(null);
+    setQuoteDate(getTodayDmy());
     setCustomerName('');
     setCustomerPhone('');
     setCustomerAddress('');
     setValidityText('Valid for 7 days');
     onClearAll();
     setQuoteView('slip');
+    setTimeout(() => customerNameInputRef.current?.focus(), 60);
   };
 
   const executeDeleteSavedQuotation = async () => {
@@ -582,7 +391,7 @@ export default function QuoteSlip({
     if (customerName) text += `Customer: ${customerName}\n`;
     if (customerPhone) text += `Phone: ${customerPhone}\n`;
     if (customerAddress) text += `Address: ${customerAddress}\n`;
-    text += `Date: ${new Date().toLocaleDateString('en-IN')}\n`;
+    text += `Date: ${quoteDate || getTodayDmy()}\n`;
     if (validityText) text += `Validity: ${validityText}\n`;
     text += `\n`;
 
@@ -644,7 +453,7 @@ export default function QuoteSlip({
   };
 
   return (
-    <div className="space-y-5 max-w-5xl mx-auto pb-16">
+    <div className="space-y-5 max-w-5xl print:max-w-full mx-auto print:mx-0 pb-16 print:pb-0">
 
       {/* Organized 2-Row Quotation Header & Contextual Action Bar */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl shadow-2xs overflow-hidden print:hidden">
@@ -656,92 +465,50 @@ export default function QuoteSlip({
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
-                <h2 className="text-base font-extrabold text-zinc-900 leading-tight">Formal Quotation</h2>
-                {activeQuoteNumber && (
+                <h2 className="text-base font-extrabold text-zinc-900 leading-tight">
+                  {quoteView === 'history' ? `Quotations (${savedQuotes.length})` : 'Formal Quotation'}
+                </h2>
+                {quoteView === 'slip' && activeQuoteNumber && (
                   <span className="font-mono text-[11px] font-bold bg-blue-50 text-blue-800 border border-blue-200 px-2 py-0.5 rounded-md">
                     {activeQuoteNumber}
                   </span>
                 )}
               </div>
               <p className="text-xs text-zinc-500 truncate mt-0.5">
-                {quoteItems.length} {quoteItems.length === 1 ? 'part' : 'parts'}
-                {customerName.trim() ? ` • Customer: ${customerName.trim()}` : ' • Ready to customize, save & print'}
+                {quoteView === 'history'
+                  ? 'Select a saved quotation to edit/print, or click Create Quotation'
+                  : `${quoteItems.length} ${quoteItems.length === 1 ? 'part' : 'parts'}${customerName.trim() ? ` • Customer: ${customerName.trim()}` : ' • Enter customer details, then add products'}`}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <div className="bg-zinc-100 p-1 rounded-xl inline-flex items-center gap-1 text-xs font-bold border border-zinc-200/70">
-              <button
-                type="button"
-                onClick={() => setQuoteView('slip')}
-                className={`px-3 py-1.5 rounded-lg cursor-pointer transition ${
-                  quoteView === 'slip' ? 'bg-zinc-900 text-white shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
-                }`}
-              >
-                Create / Edit Quote
-              </button>
+            {quoteView === 'slip' && (
               <button
                 type="button"
                 onClick={() => { setQuoteView('history'); loadSavedQuotes(); }}
-                className={`px-3 py-1.5 rounded-lg cursor-pointer transition flex items-center gap-1.5 ${
-                  quoteView === 'history' ? 'bg-blue-600 text-white shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
-                }`}
+                className="px-3.5 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition"
               >
-                <History className="w-3.5 h-3.5" />
-                <span>Previous Quotations ({savedQuotes.length})</span>
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back</span>
               </button>
-            </div>
+            )}
 
             <button
               type="button"
               onClick={handleStartNewQuote}
-              className="px-3 py-2 border border-zinc-200 bg-white hover:bg-zinc-50 rounded-xl text-xs font-bold text-zinc-700 flex items-center gap-1 cursor-pointer transition"
-              title="Clear and start a fresh quotation for a new customer"
+              className="px-3.5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer transition shadow-2xs"
+              title="Start a fresh quotation (Customer details first, then add parts)"
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>New Quote</span>
+              <span>Create Quotation</span>
             </button>
           </div>
         </div>
 
-        {/* Row 2: Focused Actions for Active Quote Only (Left = Customize Layout, Right = Save & Export) */}
+        {/* Row 2: Focused Save, Share & Print Actions */}
         {quoteView === 'slip' && (
-          <div className="px-5 py-2.5 bg-zinc-50/80 border-t border-zinc-100 flex flex-wrap items-center justify-between gap-2.5">
-            {/* Customize & Store Setup */}
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[10px] font-extrabold uppercase tracking-wider text-zinc-400 mr-0.5 hidden md:inline">
-                Layout:
-              </span>
-              <button
-                type="button"
-                onClick={() => setShowCustomizePanel(s => !s)}
-                className={`px-3 py-1.5 border rounded-xl text-xs font-bold flex items-center gap-1.5 transition cursor-pointer ${
-                  showCustomizePanel
-                    ? 'bg-zinc-900 text-white border-zinc-900'
-                    : 'border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-800'
-                }`}
-                title="Show/hide quote columns & add brand/product logos (Exide, Castrol, Rotavator, Tyres, Oils...)"
-              >
-                <Eye className="w-3.5 h-3.5" />
-                <span>Fields &amp; Brand Logos</span>
-              </button>
-
-              {onOpenBranchModal && (
-                <button
-                  type="button"
-                  onClick={onOpenBranchModal}
-                  className="px-3 py-1.5 border border-zinc-200 bg-white hover:bg-blue-50 hover:border-blue-200 rounded-xl text-xs font-bold text-zinc-700 hover:text-blue-800 flex items-center gap-1.5 transition cursor-pointer"
-                  title="Edit Bank Details & Store Header"
-                >
-                  <Landmark className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Bank &amp; Store Info</span>
-                </button>
-              )}
-            </div>
-
-            {/* Save, Share & Print Actions */}
-            <div className="flex flex-wrap items-center gap-2 ml-auto">
+          <div className="px-5 py-2.5 bg-zinc-50/80 border-t border-zinc-100 flex flex-wrap items-center justify-end gap-2">
               <button
                 type="button"
                 disabled={quoteItems.length === 0 || savingQuote}
@@ -782,7 +549,6 @@ export default function QuoteSlip({
                 <Printer className="w-3.5 h-3.5" />
                 <span>Print Preview</span>
               </button>
-            </div>
           </div>
         )}
       </div>
@@ -850,10 +616,18 @@ export default function QuoteSlip({
                     <tr><td colSpan={6} className="py-12 text-center text-zinc-400">Loading saved quotations...</td></tr>
                   ) : filteredSavedQuotes.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="py-14 text-center text-zinc-400 space-y-2">
+                      <td colSpan={6} className="py-14 text-center text-zinc-400 space-y-2.5">
                         <History className="w-8 h-8 mx-auto opacity-40" />
-                        <p className="text-sm font-bold text-zinc-700">No Saved Quotations Found</p>
-                        <p className="text-xs">Prepare a quote and click &quot;Save Quote&quot; to archive it here for future lookup.</p>
+                        <p className="text-sm font-bold text-zinc-700">No Saved Quotations Yet</p>
+                        <p className="text-xs">Click below to start your first quotation.</p>
+                        <button
+                          type="button"
+                          onClick={handleStartNewQuote}
+                          className="mt-1 px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Create Quotation</span>
+                        </button>
                       </td>
                     </tr>
                   ) : (
@@ -928,273 +702,7 @@ export default function QuoteSlip({
 
       {quoteView === 'slip' && (
         <>
-      {/* Show / Hide Fields & Dealership Logos Studio (Hidden on Print) */}
-      {showCustomizePanel && (
-        <div className="bg-white border border-zinc-200 rounded-2xl p-4 space-y-4 shadow-xs text-xs print:hidden animate-pop">
-          {/* 1. Show / Hide Fields Before Print */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="font-extrabold text-zinc-900 flex items-center gap-1.5">
-                <Eye className="w-4 h-4 text-blue-600" />
-                <span>Show / Hide Fields on Quote &amp; Print:</span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setVisibleFields(DEFAULT_QUOTE_FIELDS)}
-                className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
-              >
-                Show All Fields
-              </button>
-            </div>
-            <div className="flex flex-wrap gap-1.5">
-              {QUOTE_FIELD_LABELS.map(f => {
-                const active = Boolean(visibleFields[f.key]);
-                return (
-                  <button
-                    key={f.key}
-                    type="button"
-                    onClick={() => toggleField(f.key)}
-                    className={`px-2.5 py-1 rounded-lg border font-bold text-[11px] cursor-pointer flex items-center gap-1 transition ${
-                      active
-                        ? 'bg-zinc-900 text-white border-zinc-900'
-                        : 'bg-zinc-50 text-zinc-500 border-zinc-200 hover:bg-zinc-100 line-through'
-                    }`}
-                  >
-                    {active && <Check className="w-3 h-3 text-emerald-400" />}
-                    <span>{f.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* 2. Brand & Product Category Logos */}
-          <div className="pt-3 border-t border-zinc-100 space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="font-extrabold text-zinc-900 flex items-center gap-1.5">
-                <ImageIcon className="w-4 h-4 text-amber-600" />
-                <span>Dealership Brand &amp; Product Logos (Prints on Quotation):</span>
-              </span>
-              <div className="flex items-center gap-2">
-                <select
-                  value={logoPosition}
-                  onChange={(e) => setLogoPosition(e.target.value)}
-                  className="bg-zinc-50 border border-zinc-300 rounded-lg px-2 py-1 text-[11px] font-bold text-zinc-800"
-                >
-                  <option value="TOP">Show Under Header</option>
-                  <option value="BOTTOM">Show Above Footer</option>
-                  <option value="HIDDEN">Hide Logo Strip</option>
-                </select>
-                <input
-                  ref={logoFileInputRef}
-                  type="file"
-                  accept="image/*"
-                  multiple
-                  onChange={handleUploadLogoFiles}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => logoFileInputRef.current?.click()}
-                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-[11px] flex items-center gap-1 cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" /> Upload Brand / Product Image
-                </button>
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {PRESET_BRAND_LOGOS.map(p => {
-                const selected = activePresetLogos.includes(p.id);
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => togglePresetLogo(p.id)}
-                    className={`px-2.5 py-1.5 rounded-xl border font-bold text-[11px] flex items-center gap-1.5 cursor-pointer transition ${
-                      selected
-                        ? 'bg-emerald-50 border-emerald-500 text-emerald-950 shadow-2xs'
-                        : 'bg-zinc-50 border-zinc-200 text-zinc-600 hover:bg-zinc-100'
-                    }`}
-                  >
-                    <PresetLogoSvg iconType={p.iconType} accent={p.accent} />
-                    <span>{p.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {customLogos.length > 0 && (
-              <div className="flex flex-wrap gap-2 pt-1">
-                {customLogos.map(cl => (
-                  <div
-                    key={cl.id}
-                    className={`flex items-center gap-2 px-2.5 py-1.5 rounded-xl border ${
-                      cl.enabled ? 'bg-blue-50/60 border-blue-300' : 'bg-zinc-50 border-zinc-200 opacity-60'
-                    }`}
-                  >
-                    <input
-                      type="checkbox"
-                      checked={cl.enabled}
-                      onChange={() => toggleCustomLogo(cl.id)}
-                      className="cursor-pointer"
-                    />
-                    <img src={cl.dataUrl} alt={cl.label} className="h-7 w-auto max-w-[70px] object-contain bg-white rounded p-0.5 border border-zinc-200" />
-                    <input
-                      type="text"
-                      value={cl.label}
-                      placeholder="Label..."
-                      onChange={(e) => handleUpdateCustomLogoLabel(cl.id, e.target.value)}
-                      className="w-24 bg-white border border-zinc-200 rounded px-1.5 py-0.5 text-[11px] font-semibold"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => handleRemoveCustomLogo(cl.id)}
-                      className="text-zinc-400 hover:text-red-600 cursor-pointer"
-                      title="Delete logo"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Unified Search + Dropdown Catalog Picker */}
-      <div className="bg-white border border-zinc-200/90 rounded-2xl p-4 space-y-3 shadow-2xs print:hidden">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span className="font-extrabold text-zinc-900 flex items-center gap-1.5">
-            <ListFilter className="w-4 h-4 text-blue-600" />
-            <span>Add Parts from Catalog (Search or Browse Dropdown):</span>
-          </span>
-          <span className="text-[11px] text-zinc-500">{fetchListOptions.length.toLocaleString('en-IN')} products available</span>
-        </div>
-
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
-          <select
-            value={listScope}
-            onChange={(e) => setListScope(e.target.value)}
-            className="sm:col-span-2 bg-zinc-50 border border-zinc-300 rounded-xl px-2.5 py-2 font-bold text-zinc-800"
-          >
-            <option value="ALL">All Catalog</option>
-            <option value="REGULAR">Regular List Only</option>
-          </select>
-
-          <select
-            value={brandFilter}
-            onChange={(e) => setBrandFilter(e.target.value)}
-            className="sm:col-span-2 bg-zinc-50 border border-zinc-300 rounded-xl px-2.5 py-2 font-bold text-zinc-800"
-          >
-            <option value="ALL">All Brands</option>
-            {availableBrands.map(b => (
-              <option key={b} value={b}>{b}</option>
-            ))}
-          </select>
-
-          <div ref={unifiedPickerRef} className="sm:col-span-8 relative">
-            <div className="bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 flex items-center gap-2 focus-within:bg-white focus-within:border-zinc-900 transition">
-              <Search className="w-4 h-4 text-zinc-400 shrink-0" />
-              <input
-                type="text"
-                placeholder={`Type Part Code, Old SKU, Description — or click dropdown arrow (${fetchListOptions.length} items)...`}
-                value={searchQuery}
-                onFocus={() => setShowUnifiedDropdown(true)}
-                onChange={(e) => {
-                  setSearchQuery(e.target.value);
-                  setShowUnifiedDropdown(true);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Escape') setShowUnifiedDropdown(false);
-                  if (e.key === 'Enter' && showUnifiedDropdown && unifiedMatches.length > 0) {
-                    e.preventDefault();
-                    handlePickCatalogToQuote(unifiedMatches[0], false);
-                  }
-                }}
-                className="w-full text-xs font-semibold text-zinc-900 placeholder-zinc-400 bg-transparent focus:outline-none"
-              />
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => { setSearchQuery(''); setShowUnifiedDropdown(true); }}
-                  className="text-zinc-400 hover:text-zinc-700 cursor-pointer"
-                  title="Clear search"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setShowUnifiedDropdown(o => !o)}
-                className="text-zinc-500 hover:text-zinc-900 p-0.5 rounded cursor-pointer"
-                title="Toggle catalog dropdown"
-              >
-                <ChevronDown className={`w-4 h-4 transition-transform ${showUnifiedDropdown ? 'rotate-180' : ''}`} />
-              </button>
-            </div>
-
-            {showUnifiedDropdown && (
-              <div className="absolute left-0 right-0 top-full mt-1.5 bg-white border border-zinc-200 rounded-2xl shadow-elevated overflow-hidden z-30 max-h-72 overflow-y-auto divide-y divide-zinc-100">
-                <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[10px] font-bold uppercase text-zinc-500 sticky top-0">
-                  <span>
-                    {searchQuery.trim()
-                      ? `${unifiedMatches.length} matching parts`
-                      : `Showing first ${unifiedMatches.length} of ${fetchListOptions.length} parts — type to narrow`}
-                  </span>
-                  <button type="button" onClick={() => setShowUnifiedDropdown(false)} className="text-zinc-400 hover:text-zinc-700 cursor-pointer">
-                    Close
-                  </button>
-                </div>
-                {unifiedMatches.length === 0 ? (
-                  <div className="p-4 text-center text-xs text-zinc-400">
-                    No parts found matching &quot;{searchQuery}&quot; in selected Catalog/Brand filter.
-                  </div>
-                ) : (
-                  unifiedMatches.map((prod) => (
-                    <div
-                      key={prod.partCode}
-                      className="p-2.5 hover:bg-zinc-50 flex flex-wrap items-center justify-between gap-2 transition text-xs"
-                    >
-                      <div className="min-w-0 flex-1">
-                        <span className="font-mono font-bold text-zinc-900 mr-2">{prod.partCode}</span>
-                        {prod.previousPartCodes?.length > 0 && (
-                          <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-mono font-bold mr-2">
-                            Old: {prod.previousPartCodes.join(', ')}
-                          </span>
-                        )}
-                        <span className="font-semibold text-zinc-800">{prod.description}</span>
-                        <span className="text-[10px] text-zinc-400 ml-2 font-mono">{prod.brand} • HSN: {prod.hsn}</span>
-                      </div>
-                      <div className="flex items-center gap-1.5 font-mono shrink-0">
-                        <span className="text-zinc-400 text-[11px]">MRP: ₹{formatExact(prod.mrp)}</span>
-                        <span className="font-bold text-emerald-700">₹{formatExact(prod.finalPriceWithTax)}</span>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => { e.preventDefault(); handlePickCatalogToQuote(prod, false); }}
-                          className="bg-zinc-900 hover:bg-zinc-800 text-white px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
-                        >
-                          <Plus className="w-3 h-3" /> Add
-                        </button>
-                        <button
-                          type="button"
-                          onMouseDown={(e) => { e.preventDefault(); handlePickCatalogToQuote(prod, true); }}
-                          className="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3 h-3" /> Add &amp; Edit
-                        </button>
-                      </div>
-                    </div>
-                  ))
-                )}
-              </div>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* Main Quotation Slip Document */}
+      {/* Main Quotation Slip Document (Step 1: Customer & Editable Quote Date FIRST -> Step 2: Add Product -> Step 3: Items & Print) */}
       <div className="bg-white border border-zinc-200/90 print:border-black rounded-3xl p-8 print:p-2 shadow-2xs space-y-6 printable-slip">
 
         {/* Store & Branch Printable Header */}
@@ -1214,13 +722,24 @@ export default function QuoteSlip({
               </p>
             )}
           </div>
-          <div className="text-right">
+          <div className="text-right space-y-1">
             <div className="text-[11px] font-extrabold tracking-widest uppercase text-zinc-600 print:text-black">
               Quotation{activeQuoteNumber ? ` • ${activeQuoteNumber}` : ''}
             </div>
+            <div className="flex items-center justify-end gap-1.5 text-xs text-zinc-700 print:text-black font-mono">
+              <Calendar className="w-3.5 h-3.5 text-zinc-400 print:hidden" />
+              <span className="font-bold text-zinc-500 print:text-black">Date:</span>
+              <input
+                type="text"
+                aria-label="Quotation Date"
+                placeholder="DD/MM/YYYY"
+                value={quoteDate}
+                onChange={(e) => setQuoteDate(prev => formatTypedDate(e.target.value, prev))}
+                className="text-right font-mono font-bold text-zinc-900 print:text-black bg-transparent border-b border-dashed border-zinc-300 focus:border-zinc-900 focus:outline-none w-28 print:border-0"
+              />
+            </div>
             {visibleFields.validity && (
-              <div className="mt-1 flex items-center justify-end gap-1.5 text-xs text-zinc-700 print:text-black font-mono">
-                <Calendar className="w-3.5 h-3.5 text-zinc-400 print:hidden" />
+              <div className="flex items-center justify-end gap-1.5 text-xs text-zinc-700 print:text-black font-mono">
                 <input
                   type="text"
                   value={validityText}
@@ -1236,14 +755,15 @@ export default function QuoteSlip({
         {/* Dealership Branding Logos Strip (Top position) */}
         {logoPosition === 'TOP' && renderBrandingLogosStrip()}
 
-        {/* Customer Header Info: Name, Phone (optional), Address (optional) */}
+        {/* Step 1: Customer Details FIRST (Name, Phone, Address) */}
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-zinc-200 print:border-black pb-5">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 w-full">
-            <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2">
+            <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2 focus-within:border-blue-600">
               <User className="w-4 h-4 text-zinc-400 print:hidden shrink-0" />
               <div className="min-w-0 flex-1">
                 <span className="text-[10px] uppercase font-bold text-zinc-400 print:text-black block">Customer Name:</span>
                 <input
+                  ref={customerNameInputRef}
                   type="text"
                   placeholder="e.g. Ramesh Patel"
                   value={customerName}
@@ -1254,7 +774,7 @@ export default function QuoteSlip({
             </div>
 
             {visibleFields.phone && (
-              <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2">
+              <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2 focus-within:border-blue-600">
                 <Phone className="w-4 h-4 text-zinc-400 print:hidden shrink-0" />
                 <div className="min-w-0 flex-1">
                   <span className="text-[10px] uppercase font-bold text-zinc-400 print:text-black block">Phone Number:</span>
@@ -1270,7 +790,7 @@ export default function QuoteSlip({
             )}
 
             {visibleFields.address && (
-              <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2">
+              <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2 focus-within:border-blue-600">
                 <MapPin className="w-4 h-4 text-zinc-400 print:hidden shrink-0" />
                 <div className="min-w-0 flex-1">
                   <span className="text-[10px] uppercase font-bold text-zinc-400 print:text-black block">Customer Address:</span>
@@ -1285,9 +805,169 @@ export default function QuoteSlip({
               </div>
             )}
           </div>
+        </div>
 
-          <div className="text-right text-xs text-zinc-500 print:text-black print:font-bold font-mono shrink-0">
-            Date: <strong>{new Date().toLocaleDateString('en-IN', { year: 'numeric', month: 'short', day: 'numeric' })}</strong>
+        {/* Step 2: Add Product in Quotation (Directly Below Customer Details, hidden on Print) */}
+        <div className="bg-slate-50/80 border border-slate-200 rounded-2xl p-3.5 space-y-2.5 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="font-extrabold text-zinc-900 flex items-center gap-1.5">
+              <ListFilter className="w-4 h-4 text-blue-600" />
+              <span>Add Product to Quotation (Search or ↑/↓ Arrow Select):</span>
+            </span>
+            <span className="text-[11px] text-zinc-500">{fetchListOptions.length.toLocaleString('en-IN')} products available</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 text-xs">
+            <select
+              value={listScope}
+              onChange={(e) => setListScope(e.target.value)}
+              className="sm:col-span-2 bg-white border border-zinc-300 rounded-xl px-2.5 py-2 font-bold text-zinc-800"
+            >
+              <option value="ALL">All Catalog</option>
+              <option value="REGULAR">Regular List Only</option>
+            </select>
+
+            <select
+              value={brandFilter}
+              onChange={(e) => setBrandFilter(e.target.value)}
+              className="sm:col-span-2 bg-white border border-zinc-300 rounded-xl px-2.5 py-2 font-bold text-zinc-800"
+            >
+              <option value="ALL">All Brands</option>
+              {availableBrands.map(b => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+
+            <div ref={unifiedPickerRef} className="sm:col-span-8 relative">
+              <div className="bg-white border border-zinc-300 rounded-xl px-3 py-2 flex items-center gap-2 focus-within:border-zinc-900 transition">
+                <Search className="w-4 h-4 text-zinc-400 shrink-0" />
+                <input
+                  type="text"
+                  placeholder={`Type Part Code, Old SKU, Description — ↑/↓ to highlight, Enter to pick/close...`}
+                  value={searchQuery}
+                  onFocus={() => {
+                    setShowUnifiedDropdown(true);
+                    setUnifiedHighlightIdx(-1);
+                  }}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setShowUnifiedDropdown(true);
+                    setUnifiedHighlightIdx(-1);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      if (!showUnifiedDropdown) setShowUnifiedDropdown(true);
+                      if (unifiedMatches.length > 0) {
+                        setUnifiedHighlightIdx(prev => (prev < unifiedMatches.length - 1 ? prev + 1 : 0));
+                      }
+                      return;
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      if (!showUnifiedDropdown) setShowUnifiedDropdown(true);
+                      if (unifiedMatches.length > 0) {
+                        setUnifiedHighlightIdx(prev => (prev > 0 ? prev - 1 : unifiedMatches.length - 1));
+                      }
+                      return;
+                    }
+                    if (e.key === 'Enter' && showUnifiedDropdown) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (unifiedHighlightIdx >= 0 && unifiedMatches[unifiedHighlightIdx]) {
+                        handlePickCatalogToQuote(unifiedMatches[unifiedHighlightIdx], false);
+                      }
+                      setShowUnifiedDropdown(false);
+                      setUnifiedHighlightIdx(-1);
+                      return;
+                    }
+                    if (e.key === 'Escape' && showUnifiedDropdown) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setShowUnifiedDropdown(false);
+                      setUnifiedHighlightIdx(-1);
+                    }
+                  }}
+                  className="w-full text-xs font-semibold text-zinc-900 placeholder-zinc-400 bg-transparent focus:outline-none"
+                />
+                {searchQuery && (
+                  <button
+                    type="button"
+                    onClick={() => { setSearchQuery(''); setShowUnifiedDropdown(true); setUnifiedHighlightIdx(-1); }}
+                    className="text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                    title="Clear search"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowUnifiedDropdown(o => !o)}
+                  className="text-zinc-500 hover:text-zinc-900 p-0.5 rounded cursor-pointer"
+                  title="Toggle catalog dropdown"
+                >
+                  <ChevronDown className={`w-4 h-4 transition-transform ${showUnifiedDropdown ? 'rotate-180' : ''}`} />
+                </button>
+              </div>
+
+              {showUnifiedDropdown && (
+                <div className="absolute left-0 right-0 top-full mt-1.5 bg-white border border-zinc-200 rounded-2xl shadow-elevated overflow-hidden z-30 max-h-72 overflow-y-auto divide-y divide-zinc-100">
+                  <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[10px] font-bold uppercase text-zinc-500 sticky top-0">
+                    <span>
+                      {searchQuery.trim()
+                        ? `${unifiedMatches.length} matching parts`
+                        : `Showing first ${unifiedMatches.length} of ${fetchListOptions.length} parts — type or ↑/↓ to select`}
+                    </span>
+                    <button type="button" onClick={() => setShowUnifiedDropdown(false)} className="text-zinc-400 hover:text-zinc-700 cursor-pointer">
+                      Close
+                    </button>
+                  </div>
+                  {unifiedMatches.length === 0 ? (
+                    <div className="p-4 text-center text-xs text-zinc-400">
+                      No parts found matching &quot;{searchQuery}&quot; in selected Catalog/Brand filter.
+                    </div>
+                  ) : (
+                    unifiedMatches.map((prod, uIdx) => (
+                      <div
+                        key={prod.partCode}
+                        className={`p-2.5 flex flex-wrap items-center justify-between gap-2 transition text-xs ${
+                          unifiedHighlightIdx === uIdx ? 'bg-blue-100' : 'hover:bg-zinc-50'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1">
+                          <span className="font-mono font-bold text-zinc-900 mr-2">{prod.partCode}</span>
+                          {prod.previousPartCodes?.length > 0 && (
+                            <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-mono font-bold mr-2">
+                              Old: {prod.previousPartCodes.join(', ')}
+                            </span>
+                          )}
+                          <span className="font-semibold text-zinc-800">{prod.description}</span>
+                          <span className="text-[10px] text-zinc-400 ml-2 font-mono">{prod.brand} • HSN: {prod.hsn}</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 font-mono shrink-0">
+                          <span className="text-zinc-400 text-[11px]">MRP: ₹{formatExact(prod.mrp)}</span>
+                          <span className="font-bold text-emerald-700">₹{formatExact(prod.finalPriceWithTax)}</span>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); handlePickCatalogToQuote(prod, false); }}
+                            className="bg-zinc-900 hover:bg-zinc-800 text-white px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Plus className="w-3 h-3" /> Add
+                          </button>
+                          <button
+                            type="button"
+                            onMouseDown={(e) => { e.preventDefault(); handlePickCatalogToQuote(prod, true); }}
+                            className="bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 px-2.5 py-1 rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                          >
+                            <Edit3 className="w-3 h-3" /> Add &amp; Edit
+                          </button>
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
@@ -1392,15 +1072,6 @@ export default function QuoteSlip({
                   >
                     <Trash2 className="w-4 h-4" /> Clear All Items
                   </button>
-                  {onOpenBranchModal && (
-                    <button
-                      type="button"
-                      onClick={onOpenBranchModal}
-                      className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
-                    >
-                      {branchDetails?.bankAccountNumber ? 'Edit Bank Details' : '+ Add Bank Details'}
-                    </button>
-                  )}
                 </div>
 
                 {visibleFields.bankDetails && (branchDetails?.bankName || branchDetails?.bankAccountNumber || branchDetails?.bankIfsc || branchDetails?.bankUpiId) && (
@@ -1479,13 +1150,48 @@ export default function QuoteSlip({
                     type="text"
                     placeholder="Type Part Code, Old SKU, Name or Brand to search all parts..."
                     value={editCatalogQuery}
-                    onFocus={() => setShowTopCatalogSuggest(true)}
+                    onFocus={() => {
+                      setShowTopCatalogSuggest(true);
+                      setTopHighlightIdx(-1);
+                    }}
                     onChange={(e) => {
                       setEditCatalogQuery(e.target.value);
                       setShowTopCatalogSuggest(true);
+                      setTopHighlightIdx(-1);
                     }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') setShowTopCatalogSuggest(false);
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        if (!showTopCatalogSuggest) setShowTopCatalogSuggest(true);
+                        if (topCatalogSuggestions.length > 0) {
+                          setTopHighlightIdx(prev => (prev < topCatalogSuggestions.length - 1 ? prev + 1 : 0));
+                        }
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        if (!showTopCatalogSuggest) setShowTopCatalogSuggest(true);
+                        if (topCatalogSuggestions.length > 0) {
+                          setTopHighlightIdx(prev => (prev > 0 ? prev - 1 : topCatalogSuggestions.length - 1));
+                        }
+                        return;
+                      }
+                      if (e.key === 'Enter' && showTopCatalogSuggest) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (topHighlightIdx >= 0 && topCatalogSuggestions[topHighlightIdx]) {
+                          handleReplacePartFromCatalog(topCatalogSuggestions[topHighlightIdx]);
+                        }
+                        setShowTopCatalogSuggest(false);
+                        setTopHighlightIdx(-1);
+                        return;
+                      }
+                      if (e.key === 'Escape' && showTopCatalogSuggest) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setShowTopCatalogSuggest(false);
+                        setTopHighlightIdx(-1);
+                      }
                     }}
                     className="w-full bg-white border border-blue-300 rounded-lg pl-8 pr-14 py-1.5 font-semibold text-zinc-900 focus:outline-none focus:border-blue-600"
                   />
@@ -1522,7 +1228,7 @@ export default function QuoteSlip({
                     </div>
                     {topCatalogSuggestions.length === 0 ? (
                       <div className="p-2.5 text-zinc-500">No catalog part matched "{editCatalogQuery}".</div>
-                    ) : topCatalogSuggestions.map(p => (
+                    ) : topCatalogSuggestions.map((p, tIdx) => (
                       <button
                         key={p.partCode}
                         type="button"
@@ -1530,7 +1236,9 @@ export default function QuoteSlip({
                           e.preventDefault();
                           handleReplacePartFromCatalog(p);
                         }}
-                        className={`w-full text-left px-2.5 py-1.5 hover:bg-blue-50 flex items-center justify-between gap-2 cursor-pointer ${loadedCatalogCode === p.partCode ? 'bg-blue-50/70' : ''}`}
+                        className={`w-full text-left px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer ${
+                          topHighlightIdx === tIdx ? 'bg-blue-100' : loadedCatalogCode === p.partCode ? 'bg-blue-50/70' : 'hover:bg-blue-50'
+                        }`}
                       >
                         <div className="min-w-0">
                           <span className="font-mono font-bold text-zinc-900 mr-1.5">{p.partCode}</span>
@@ -1550,16 +1258,53 @@ export default function QuoteSlip({
                   <input
                     type="text"
                     value={editForm.partCode}
-                    onFocus={() => setShowInlinePartSuggest(true)}
-                    onChange={(e) => handleDirectPartCodeChange(e.target.value)}
+                    onFocus={() => {
+                      setShowInlinePartSuggest(true);
+                      setInlineHighlightIdx(-1);
+                    }}
+                    onChange={(e) => {
+                      handleDirectPartCodeChange(e.target.value);
+                      setInlineHighlightIdx(-1);
+                    }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') setShowInlinePartSuggest(false);
+                      if (e.key === 'ArrowDown') {
+                        e.preventDefault();
+                        if (!showInlinePartSuggest) setShowInlinePartSuggest(true);
+                        if (inlinePartCodeSuggestions.length > 0) {
+                          setInlineHighlightIdx(prev => (prev < inlinePartCodeSuggestions.length - 1 ? prev + 1 : 0));
+                        }
+                        return;
+                      }
+                      if (e.key === 'ArrowUp') {
+                        e.preventDefault();
+                        if (!showInlinePartSuggest) setShowInlinePartSuggest(true);
+                        if (inlinePartCodeSuggestions.length > 0) {
+                          setInlineHighlightIdx(prev => (prev > 0 ? prev - 1 : inlinePartCodeSuggestions.length - 1));
+                        }
+                        return;
+                      }
+                      if (e.key === 'Enter' && showInlinePartSuggest) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        if (inlineHighlightIdx >= 0 && inlinePartCodeSuggestions[inlineHighlightIdx]) {
+                          handleReplacePartFromCatalog(inlinePartCodeSuggestions[inlineHighlightIdx]);
+                        }
+                        setShowInlinePartSuggest(false);
+                        setInlineHighlightIdx(-1);
+                        return;
+                      }
+                      if (e.key === 'Escape' && showInlinePartSuggest) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setShowInlinePartSuggest(false);
+                        setInlineHighlightIdx(-1);
+                      }
                     }}
                     className="w-full bg-zinc-50 border border-zinc-300 focus:border-blue-500 focus:bg-white rounded-xl px-3 py-2 font-mono font-bold uppercase text-zinc-900"
                   />
                   {showInlinePartSuggest && inlinePartCodeSuggestions.length > 0 && (
                     <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-zinc-200 rounded-xl shadow-xl z-50 max-h-44 overflow-y-auto divide-y divide-zinc-100">
-                      {inlinePartCodeSuggestions.map(p => (
+                      {inlinePartCodeSuggestions.map((p, iIdx) => (
                         <button
                           key={p.partCode}
                           type="button"
@@ -1567,7 +1312,9 @@ export default function QuoteSlip({
                             e.preventDefault();
                             handleReplacePartFromCatalog(p);
                           }}
-                          className="w-full text-left px-2.5 py-1.5 hover:bg-blue-50 flex items-center justify-between gap-2 cursor-pointer"
+                          className={`w-full text-left px-2.5 py-1.5 flex items-center justify-between gap-2 cursor-pointer ${
+                            inlineHighlightIdx === iIdx ? 'bg-blue-100' : 'hover:bg-blue-50'
+                          }`}
                         >
                           <div className="min-w-0 truncate">
                             <span className="font-mono font-bold text-zinc-900 mr-1.5">{p.partCode}</span>

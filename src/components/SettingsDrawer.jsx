@@ -1,7 +1,8 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   X, Settings, Tag, Percent, Lock, Trash2, Plus, Check,
-  AlertTriangle, Database, Building2, Edit3, Landmark, Sliders, BatteryCharging, ShieldCheck
+  AlertTriangle, Database, Building2, Edit3, Landmark, Sliders, BatteryCharging, ShieldCheck,
+  ChevronDown, ChevronRight, Eye, Image as ImageIcon, Upload
 } from 'lucide-react';
 import {
   addBrandApi,
@@ -21,19 +22,287 @@ import {
   resolveBrandRule
 } from '../utils/pricing';
 import ConfirmModal from './ConfirmModal';
-import BackupCenter from './BackupCenter';
+import PriceHistory from './PriceHistory';
 import { backdropCloseProps } from '../utils/modalHelper';
+import {
+  DEFAULT_PRODUCT_CATEGORIES,
+  DEFAULT_STOCK_LOCATIONS,
+  resolveBrandCategory
+} from '../utils/categories';
+import {
+  DEFAULT_QUOTE_FIELDS,
+  QUOTE_FIELD_LABELS,
+  PRESET_BRAND_LOGOS,
+  PresetLogoSvg,
+  compressImageToDataUrl,
+  resolveQuoteCustomization
+} from '../utils/quoteBranding';
+
+function SettingListDropdown({
+  label,
+  items = [],
+  valueToAdd,
+  onChangeAddInput,
+  addPlaceholder = 'Add new option...',
+  addButtonLabel = 'Add',
+  inputType = 'text',
+  inputStep,
+  inputSuffix = '',
+  minItems = 0,
+  onAdd,
+  onDeleteSelected
+}) {
+  const normalized = items.map(it => (typeof it === 'object' && it !== null ? { value: String(it.value), label: String(it.label) } : { value: String(it), label: String(it) }));
+  const [selectedVal, setSelectedVal] = useState(normalized[0]?.value || '');
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(-1);
+  const dropdownRef = useRef(null);
+  const prevLenRef = useRef(normalized.length);
+
+  useEffect(() => {
+    if (!normalized.some(o => o.value === selectedVal)) {
+      setSelectedVal(normalized[0]?.value || '');
+    } else if (normalized.length > prevLenRef.current) {
+      // Auto-select newly added option so user immediately sees it
+      const newest = normalized[normalized.length - 1];
+      if (newest) setSelectedVal(newest.value);
+    }
+    prevLenRef.current = normalized.length;
+  }, [items]);
+
+  useEffect(() => {
+    if (!menuOpen) {
+      setHighlightIdx(-1);
+      return;
+    }
+    const handleOutside = (ev) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(ev.target)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKey = (ev) => {
+      if (ev.key === 'ArrowDown') {
+        ev.preventDefault();
+        if (normalized.length > 0) {
+          setHighlightIdx(prev => (prev < normalized.length - 1 ? prev + 1 : 0));
+        }
+      } else if (ev.key === 'ArrowUp') {
+        ev.preventDefault();
+        if (normalized.length > 0) {
+          setHighlightIdx(prev => (prev > 0 ? prev - 1 : normalized.length - 1));
+        }
+      } else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (highlightIdx >= 0 && normalized[highlightIdx]) {
+          setSelectedVal(normalized[highlightIdx].value);
+        }
+        setMenuOpen(false);
+      } else if (ev.key === 'Escape') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKey);
+    };
+  }, [menuOpen, normalized, highlightIdx]);
+
+  const triggerAdd = (e) => {
+    if (onAdd) onAdd(e);
+  };
+
+  const selectedOption = normalized.find(o => o.value === selectedVal) || normalized[0];
+  const canDelete = Boolean(onDeleteSelected) && normalized.length > minItems;
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between">
+        <span className="font-bold text-slate-800 text-xs">{label}</span>
+        <span className="text-[10px] font-mono font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+          {normalized.length} saved
+        </span>
+      </div>
+
+      {/* Custom Dropdown with Delete button on the side of each list item */}
+      <div className="relative" ref={dropdownRef}>
+        <button
+          type="button"
+          onClick={() => setMenuOpen(o => !o)}
+          aria-expanded={menuOpen}
+          className="w-full px-3 py-2 bg-slate-50 hover:bg-white border border-slate-300 rounded-xl font-bold text-slate-900 flex items-center justify-between gap-2 focus:outline-none focus:border-blue-600 cursor-pointer text-left transition"
+        >
+          <span className="truncate">
+            {selectedOption ? selectedOption.label : '-- Empty List --'}
+          </span>
+          <ChevronDown className={`w-4 h-4 text-slate-500 shrink-0 transition-transform ${menuOpen ? 'rotate-180 text-blue-600' : ''}`} />
+        </button>
+
+        {menuOpen && (
+          <div className="absolute left-0 right-0 mt-1.5 bg-white border border-slate-200 rounded-2xl shadow-xl z-30 max-h-56 overflow-y-auto py-1 divide-y divide-slate-100">
+            {normalized.length === 0 ? (
+              <div className="px-3 py-2.5 text-slate-400 italic text-center">Empty list</div>
+            ) : (
+              normalized.map((o, idx) => {
+                const isSelected = o.value === selectedVal;
+                const isHighlighted = highlightIdx === idx;
+                return (
+                  <div
+                    key={o.value}
+                    className={`flex items-center justify-between gap-2 px-3 py-1.5 transition ${
+                      isHighlighted ? 'bg-blue-100' : isSelected ? 'bg-blue-50/80' : 'hover:bg-slate-50'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedVal(o.value);
+                        setMenuOpen(false);
+                      }}
+                      className="flex-1 text-left flex items-center gap-2 font-semibold text-slate-800 truncate cursor-pointer py-0.5"
+                    >
+                      <Check className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-blue-600 opacity-100' : 'opacity-0'}`} />
+                      <span className="truncate">{o.label}</span>
+                    </button>
+                    {onDeleteSelected && (
+                      <button
+                        type="button"
+                        disabled={!canDelete}
+                        onClick={(ev) => {
+                          ev.stopPropagation();
+                          onDeleteSelected(o.value);
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 disabled:opacity-25 disabled:pointer-events-none cursor-pointer shrink-0 transition"
+                        title={`Remove "${o.label}"`}
+                        aria-label={`Remove ${o.label}`}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <input
+          type={inputType}
+          step={inputStep}
+          placeholder={addPlaceholder}
+          value={valueToAdd}
+          onChange={(e) => onChangeAddInput(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              triggerAdd(e);
+            }
+          }}
+          className="flex-1 px-3 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
+        />
+        {inputSuffix && <span className="font-bold text-slate-600">{inputSuffix}</span>}
+        <button
+          type="button"
+          onClick={(e) => triggerAdd(e)}
+          className="px-3.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1 shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          <span>{addButtonLabel}</span>
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function SettingAccordionCard({
+  icon: Icon,
+  iconClass = 'text-blue-600 bg-blue-50',
+  title,
+  subtitle,
+  badge = null,
+  badgeClass = 'bg-slate-100 text-slate-700 border-slate-200',
+  isOpen,
+  onToggle,
+  children
+}) {
+  return (
+    <div className="border border-slate-200/90 rounded-2xl bg-white overflow-hidden shadow-2xs">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="w-full px-4 py-3 flex items-center justify-between gap-3 bg-slate-50/70 hover:bg-slate-100/80 transition text-left cursor-pointer"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          {Icon && (
+            <div className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${iconClass}`}>
+              <Icon className="w-4 h-4" />
+            </div>
+          )}
+          <div className="min-w-0">
+            <div className="font-extrabold text-slate-900 text-xs flex items-center gap-2 flex-wrap">
+              <span>{title}</span>
+              {badge && (
+                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badgeClass}`}>
+                  {badge}
+                </span>
+              )}
+            </div>
+            {subtitle && (
+              <div className="text-[11px] text-slate-500 truncate mt-0.5">{subtitle}</div>
+            )}
+          </div>
+        </div>
+        <div className="text-slate-400 shrink-0">
+          {isOpen ? <ChevronDown className="w-4 h-4 text-slate-700" /> : <ChevronRight className="w-4 h-4" />}
+        </div>
+      </button>
+      {isOpen && (
+        <div className="p-4 border-t border-slate-100 space-y-3 bg-white">
+          {children}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function SettingsDrawer({
   isOpen,
   onClose,
   settings = {},
   products = {},
+  history = [],
   customBrands = [],
   onUpdated,
-  onOpenBranchModal
+  initialFocus = null
 }) {
-  const [activeSection, setActiveSection] = useState('general'); // 'general', 'brands', 'tax', 'cleanup'
+  const [activeSection, setActiveSection] = useState('general'); // 'general', 'brands', 'tax', 'dropdowns', 'quotation', 'backup', 'cleanup'
+  const [openCards, setOpenCards] = useState({
+    store: true,
+    bank: false,
+    exide: false,
+    quoteLayout: true,
+    categories: false,
+    brandsList: true,
+    formula: true,
+    taxPresets: false,
+    dropdowns: true,
+    cleanupData: true,
+    securityPin: false
+  });
+  const toggleCard = (key) => setOpenCards(prev => ({ ...prev, [key]: !prev[key] }));
+
+  // Quotation Print Fields & Brand Logos State (moved cleanly into Settings)
+  const [quoteVisibleFields, setQuoteVisibleFields] = useState(DEFAULT_QUOTE_FIELDS);
+  const [quotePresetLogos, setQuotePresetLogos] = useState([]);
+  const [quoteCustomLogos, setQuoteCustomLogos] = useState([]);
+  const [quoteLogoPosition, setQuoteLogoPosition] = useState('TOP');
+  const quoteLogoFileInputRef = useRef(null);
 
   // General Store, Exide Dealership & Bank Details State
   const [storeForm, setStoreForm] = useState({
@@ -64,9 +333,15 @@ export default function SettingsDrawer({
   const [newVehicleTypeInput, setNewVehicleTypeInput] = useState('');
   const [vehicleModels, setVehicleModels] = useState([]);
   const [newVehicleModelInput, setNewVehicleModelInput] = useState('');
+  const [productCategories, setProductCategories] = useState([]);
+  const [newCategoryInput, setNewCategoryInput] = useState('');
+  const [brandCategories, setBrandCategories] = useState({});
+  const [stockLocations, setStockLocations] = useState([]);
+  const [newLocationInput, setNewLocationInput] = useState('');
 
   // Brand Add / Rename / Delete State
   const [newBrandInput, setNewBrandInput] = useState('');
+  const [newBrandCategory, setNewBrandCategory] = useState('Spare Parts');
   const [addingBrand, setAddingBrand] = useState(false);
   const [brandError, setBrandError] = useState('');
   const [renamingBrand, setRenamingBrand] = useState(null); // { oldName, nextName }
@@ -106,6 +381,20 @@ export default function SettingsDrawer({
   const [pinMsg, setPinMsg] = useState({ type: '', text: '' });
 
   useEffect(() => {
+    if (!isOpen || !initialFocus) return;
+    if (initialFocus.section === 'quoteLayout') {
+      setActiveSection('quotation');
+    } else if (initialFocus.section === 'dropdowns') {
+      setActiveSection('dropdowns');
+    } else if (initialFocus.tab) {
+      setActiveSection(initialFocus.tab);
+    }
+    if (initialFocus.section) {
+      setOpenCards(prev => ({ ...prev, [initialFocus.section]: true }));
+    }
+  }, [isOpen, initialFocus]);
+
+  useEffect(() => {
     if (isOpen && settings) {
       setStoreForm({
         storeName: settings.storeName || 'Shrisaimotor',
@@ -123,6 +412,11 @@ export default function SettingsDrawer({
         bankUpiId: settings.bankUpiId || ''
       });
       setStoreSaveMsg('');
+      const qc = resolveQuoteCustomization(settings);
+      setQuoteVisibleFields(qc.visibleFields);
+      setQuotePresetLogos(qc.activePresetLogos);
+      setQuoteCustomLogos(qc.customLogos);
+      setQuoteLogoPosition(qc.logoPosition);
       setGlobalCalcMode(normalizePricingMode(settings.calculationMode || 'TIP_MARKUP'));
       setGlobalProfitPct(settings.defaultProfitPercent ?? 15);
       setBatteryFitments(
@@ -139,6 +433,17 @@ export default function SettingsDrawer({
         Array.isArray(settings.vehicleModels) && settings.vehicleModels.length > 0
           ? settings.vehicleModels
           : ['Mahindra 575 DI', 'Mahindra Arjun 555 DI', 'Swaraj 744 FE', 'Swaraj 855 FE', 'John Deere 5310', 'Sonalika DI 750 III', 'Eicher 380', 'Farmtrac 60', 'New Holland 3630', 'Mahindra Bolero Pickup', 'Tata Ace Gold', 'Maruti Swift / Dzire']
+      );
+      setProductCategories(
+        Array.isArray(settings.productCategories) && settings.productCategories.length > 0
+          ? settings.productCategories
+          : DEFAULT_PRODUCT_CATEGORIES
+      );
+      setBrandCategories(settings.brandCategories && typeof settings.brandCategories === 'object' ? settings.brandCategories : {});
+      setStockLocations(
+        Array.isArray(settings.stockLocations) && settings.stockLocations.length > 0
+          ? settings.stockLocations
+          : DEFAULT_STOCK_LOCATIONS
       );
       setTaxSlabs(
         Array.isArray(settings.taxSlabs) && settings.taxSlabs.length > 0
@@ -189,6 +494,9 @@ export default function SettingsDrawer({
       batteryFitments,
       vehicleTypes,
       vehicleModels,
+      productCategories,
+      brandCategories,
+      stockLocations,
       calculationMode: globalCalcMode,
       defaultProfitPercent: Number(globalProfitPct) || 0,
       ...patch
@@ -259,7 +567,7 @@ export default function SettingsDrawer({
   };
 
   const handleAddFitment = async (e) => {
-    e.preventDefault();
+    if (e?.preventDefault) e.preventDefault();
     await handleAddListValue('batteryFitments', batteryFitments, setBatteryFitments, newFitmentInput, setNewFitmentInput);
   };
 
@@ -294,7 +602,7 @@ export default function SettingsDrawer({
     if (!clean) return;
     setAddingBrand(true);
     try {
-      await addBrandApi(clean);
+      await addBrandApi(clean, newBrandCategory);
       setNewBrandInput('');
       if (onUpdated) onUpdated();
     } catch (err) {
@@ -302,6 +610,12 @@ export default function SettingsDrawer({
     } finally {
       setAddingBrand(false);
     }
+  };
+
+  const handleAssignBrandCategory = async (brandName, categoryName) => {
+    const nextMap = { ...brandCategories, [brandName]: categoryName };
+    setBrandCategories(nextMap);
+    await persistSettings({ brandCategories: nextMap });
   };
 
   const handleConfirmDeleteBrand = async () => {
@@ -338,7 +652,7 @@ export default function SettingsDrawer({
   };
 
   const handleAddTaxSlab = async (e) => {
-    e.preventDefault();
+    if (e?.preventDefault) e.preventDefault();
     const num = parseFloat(String(newTaxSlabInput).replace('%', '').trim());
     if (isNaN(num) || num < 0 || num > 100) return;
     const formatted = `${num}%`;
@@ -357,7 +671,7 @@ export default function SettingsDrawer({
   };
 
   const handleAddProfitPreset = async (e) => {
-    e.preventDefault();
+    if (e?.preventDefault) e.preventDefault();
     const pct = Number(newBracketPct);
     if (isNaN(pct) || pct < 0) return;
     const next = [
@@ -372,6 +686,49 @@ export default function SettingsDrawer({
     const next = profitBrackets.filter(b => b.id !== id);
     setProfitBrackets(next);
     await persistSettings({ profitBrackets: next });
+  };
+
+  const saveQuoteLayout = async (patch) => {
+    const nextFields = patch.quoteVisibleFields ?? quoteVisibleFields;
+    const nextPresets = patch.quotePresetLogos ?? quotePresetLogos;
+    const nextCustom = patch.quoteCustomLogos ?? quoteCustomLogos;
+    const nextPos = patch.quoteLogoPosition ?? quoteLogoPosition;
+    try {
+      localStorage.setItem('ssm_quote_visible_fields_v1', JSON.stringify(nextFields));
+      localStorage.setItem('ssm_quote_preset_logos_v1', JSON.stringify(nextPresets));
+      localStorage.setItem('ssm_quote_custom_logos_v1', JSON.stringify(nextCustom));
+      localStorage.setItem('ssm_quote_logo_pos_v1', nextPos);
+    } catch (_) {}
+    await persistSettings({
+      quoteVisibleFields: nextFields,
+      quotePresetLogos: nextPresets,
+      quoteCustomLogos: nextCustom,
+      quoteLogoPosition: nextPos
+    });
+  };
+
+  const handleUploadQuoteLogoFiles = async (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (files.length === 0) return;
+    try {
+      const added = [];
+      for (const f of files) {
+        const dataUrl = await compressImageToDataUrl(f, 140);
+        const cleanName = f.name.replace(/\.[^.]+$/, '').replace(/[_-]+/g, ' ').trim();
+        added.push({
+          id: `logo_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          label: cleanName.slice(0, 24),
+          dataUrl,
+          enabled: true
+        });
+      }
+      const next = [...quoteCustomLogos, ...added];
+      setQuoteCustomLogos(next);
+      await saveQuoteLayout({ quoteCustomLogos: next });
+    } catch (err) {
+      alert('Could not load logo image: ' + err.message);
+    }
   };
 
   const handleRoundingChange = async (nextRounding) => {
@@ -460,7 +817,7 @@ export default function SettingsDrawer({
 
   return (
     <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs animate-pop">
-      <div className={`bg-white w-full ${activeSection === 'backup' ? 'max-w-4xl' : 'max-w-2xl'} h-full shadow-2xl border-l border-slate-200 flex flex-col transition-all`}>
+      <div className="bg-white w-full max-w-5xl h-full shadow-2xl border-l border-slate-200 flex flex-col transition-all">
         
         {/* Drawer Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
@@ -468,7 +825,7 @@ export default function SettingsDrawer({
             <Settings className="w-5 h-5 text-blue-400" />
             <div>
               <h2 className="text-sm font-black">All Store Settings</h2>
-              <p className="text-[11px] text-slate-400">Store, Exide Dealership, Bank, Global Rule, Brands, Tax Slabs, Backup &amp; PIN</p>
+              <p className="text-[11px] text-slate-400">Store &amp; Bank, Brands, Pricing &amp; Tax, Vehicles &amp; Fitments, Print &amp; Quotations, Backup &amp; PIN</p>
             </div>
           </div>
           <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer">
@@ -477,11 +834,13 @@ export default function SettingsDrawer({
         </div>
 
         {/* Sub-Tabs */}
-        <div className="px-6 pt-3 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-2 text-xs font-bold shrink-0">
+        <div className="px-6 pt-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap gap-1.5 text-xs font-bold shrink-0">
           {[
             { id: 'general', label: 'Store & Bank', icon: Building2 },
             { id: 'brands', label: 'Brands', icon: Tag },
-            { id: 'tax', label: 'Pricing, Tax & Fitments', icon: Percent },
+            { id: 'tax', label: 'Pricing & Tax', icon: Percent },
+            { id: 'dropdowns', label: 'Vehicles & Fitments', icon: BatteryCharging },
+            { id: 'quotation', label: 'Print & Quotations', icon: Eye },
             { id: 'backup', label: 'Backup & Vault', icon: ShieldCheck },
             { id: 'cleanup', label: 'Cleanup & PIN', icon: Database }
           ].map(t => {
@@ -506,9 +865,9 @@ export default function SettingsDrawer({
         {/* Body */}
         <div className="p-6 overflow-y-auto flex-1 space-y-6 text-xs">
 
-          {/* TAB 0: STORE, EXIDE DEALERSHIP & BANK DETAILS */}
+          {/* TAB 0: STORE, BANK & EXIDE DEALERSHIP */}
           {activeSection === 'general' && (
-            <form onSubmit={handleSaveStoreAndBank} className="space-y-5">
+            <form onSubmit={handleSaveStoreAndBank} className="space-y-3.5">
               {storeSaveMsg && (
                 <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-xl text-emerald-900 font-bold flex items-center gap-2">
                   <Check className="w-4 h-4 text-emerald-600" />
@@ -516,12 +875,15 @@ export default function SettingsDrawer({
                 </div>
               )}
 
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="font-extrabold text-slate-900 flex items-center gap-1.5 text-xs">
-                  <Building2 className="w-4 h-4 text-blue-600" />
-                  <span>Store &amp; Branch Details (Headers for Bills, Quotes &amp; Chalans)</span>
-                </div>
-
+              <SettingAccordionCard
+                icon={Building2}
+                iconClass="text-blue-700 bg-blue-50"
+                title="Store & Branch Identity"
+                subtitle="Shop name, branch, phone, GSTIN & address printed on all documents"
+                badge={storeForm.storeName || 'Set'}
+                isOpen={openCards.store}
+                onToggle={() => toggleCard('store')}
+              >
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="font-bold text-slate-700 block mb-1">Store / Company Name</label>
@@ -529,7 +891,7 @@ export default function SettingsDrawer({
                       type="text"
                       value={storeForm.storeName}
                       onChange={(e) => setStoreForm(f => ({ ...f, storeName: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-semibold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
                       required
                     />
                   </div>
@@ -539,7 +901,7 @@ export default function SettingsDrawer({
                       type="text"
                       value={storeForm.branchName}
                       onChange={(e) => setStoreForm(f => ({ ...f, branchName: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-semibold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
                       required
                     />
                   </div>
@@ -550,7 +912,7 @@ export default function SettingsDrawer({
                       value={storeForm.branchPhone}
                       onChange={(e) => setStoreForm(f => ({ ...f, branchPhone: e.target.value }))}
                       placeholder="+91 ..."
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono focus:bg-white focus:outline-none focus:border-blue-600"
                     />
                   </div>
                   <div>
@@ -560,7 +922,7 @@ export default function SettingsDrawer({
                       value={storeForm.branchGstin}
                       onChange={(e) => setStoreForm(f => ({ ...f, branchGstin: e.target.value }))}
                       placeholder="24AAAAA0000A1Z5"
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono uppercase"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono uppercase focus:bg-white focus:outline-none focus:border-blue-600"
                     />
                   </div>
                 </div>
@@ -572,11 +934,97 @@ export default function SettingsDrawer({
                     value={storeForm.branchAddress}
                     onChange={(e) => setStoreForm(f => ({ ...f, branchAddress: e.target.value }))}
                     placeholder="Full shop address"
-                    className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl"
+                    className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-blue-600"
                   />
                 </div>
+              </SettingAccordionCard>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-200/80">
+              <SettingAccordionCard
+                icon={Landmark}
+                iconClass="text-emerald-700 bg-emerald-50"
+                title="Bank & UPI Payment Details"
+                subtitle="Prints at the bottom of Estimates, Tax Bills & Quotations"
+                badge={(storeForm.bankAccountNumber || storeForm.bankUpiId || storeForm.bankName) ? 'Configured' : 'Not Set'}
+                badgeClass={(storeForm.bankAccountNumber || storeForm.bankUpiId || storeForm.bankName)
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-amber-50 text-amber-800 border-amber-200'}
+                isOpen={openCards.bank}
+                onToggle={() => toggleCard('bank')}
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Bank Name</label>
+                    <input
+                      type="text"
+                      value={storeForm.bankName}
+                      onChange={(e) => setStoreForm(f => ({ ...f, bankName: e.target.value }))}
+                      placeholder="State Bank of India"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Account Holder Name</label>
+                    <input
+                      type="text"
+                      value={storeForm.bankAccountName}
+                      onChange={(e) => setStoreForm(f => ({ ...f, bankAccountName: e.target.value }))}
+                      placeholder="e.g. Shrisaimotor"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Account Number</label>
+                    <input
+                      type="text"
+                      value={storeForm.bankAccountNumber}
+                      onChange={(e) => setStoreForm(f => ({ ...f, bankAccountNumber: e.target.value }))}
+                      placeholder="e.g. 30123456789"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">IFSC Code</label>
+                    <input
+                      type="text"
+                      value={storeForm.bankIfsc}
+                      onChange={(e) => setStoreForm(f => ({ ...f, bankIfsc: e.target.value }))}
+                      placeholder="e.g. SBIN0001234"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono uppercase focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">Bank Branch</label>
+                    <input
+                      type="text"
+                      value={storeForm.bankBranch}
+                      onChange={(e) => setStoreForm(f => ({ ...f, bankBranch: e.target.value }))}
+                      placeholder="Main Market Branch"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-slate-700 block mb-1">UPI ID (Optional)</label>
+                    <input
+                      type="text"
+                      value={storeForm.bankUpiId}
+                      onChange={(e) => setStoreForm(f => ({ ...f, bankUpiId: e.target.value }))}
+                      placeholder="shrisaimotor@sbi"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                  </div>
+                </div>
+              </SettingAccordionCard>
+
+              <SettingAccordionCard
+                icon={ShieldCheck}
+                iconClass="text-red-700 bg-red-50"
+                title="Exide Dealership (Claim Sheet)"
+                subtitle="Dealer Code & Name auto-filled on Exide SOP Claim Dispatch Sheets"
+                badge={storeForm.dealerCode || '16301'}
+                isOpen={openCards.exide}
+                onToggle={() => toggleCard('exide')}
+              >
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="font-bold text-red-900 block mb-1">Exide Dealer Code (Claim Sheet)</label>
                     <input
@@ -584,7 +1032,7 @@ export default function SettingsDrawer({
                       value={storeForm.dealerCode}
                       onChange={(e) => setStoreForm(f => ({ ...f, dealerCode: e.target.value }))}
                       placeholder="16301"
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono font-bold"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold focus:bg-white focus:outline-none focus:border-blue-600"
                     />
                   </div>
                   <div>
@@ -594,118 +1042,242 @@ export default function SettingsDrawer({
                       value={storeForm.exideDealerName}
                       onChange={(e) => setStoreForm(f => ({ ...f, exideDealerName: e.target.value }))}
                       placeholder="SHREE SAI MOTORS"
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold uppercase"
+                      className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-bold uppercase focus:bg-white focus:outline-none focus:border-blue-600"
                     />
                   </div>
                 </div>
-              </div>
+              </SettingAccordionCard>
 
-              <div className="bg-blue-50/40 border border-blue-200 rounded-2xl p-4 space-y-3">
-                <div className="font-extrabold text-blue-950 flex items-center gap-1.5 text-xs">
-                  <Landmark className="w-4 h-4 text-blue-600" />
-                  <span>Bank &amp; UPI Payment Details (Prints on Bills &amp; Quotations)</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Bank Name</label>
-                    <input
-                      type="text"
-                      value={storeForm.bankName}
-                      onChange={(e) => setStoreForm(f => ({ ...f, bankName: e.target.value }))}
-                      placeholder="State Bank of India"
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Account Holder Name</label>
-                    <input
-                      type="text"
-                      value={storeForm.bankAccountName}
-                      onChange={(e) => setStoreForm(f => ({ ...f, bankAccountName: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Account Number</label>
-                    <input
-                      type="text"
-                      value={storeForm.bankAccountNumber}
-                      onChange={(e) => setStoreForm(f => ({ ...f, bankAccountNumber: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono font-bold"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">IFSC Code</label>
-                    <input
-                      type="text"
-                      value={storeForm.bankIfsc}
-                      onChange={(e) => setStoreForm(f => ({ ...f, bankIfsc: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono uppercase"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">Bank Branch</label>
-                    <input
-                      type="text"
-                      value={storeForm.bankBranch}
-                      onChange={(e) => setStoreForm(f => ({ ...f, bankBranch: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-slate-700 block mb-1">UPI ID</label>
-                    <input
-                      type="text"
-                      value={storeForm.bankUpiId}
-                      onChange={(e) => setStoreForm(f => ({ ...f, bankUpiId: e.target.value }))}
-                      className="w-full px-3 py-2 bg-white border border-slate-300 rounded-xl font-mono"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              <div className="flex justify-end">
+              <div className="flex justify-end pt-1">
                 <button
                   type="submit"
                   disabled={savingStore}
-                  className="px-5 py-2.5 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1.5"
+                  className="px-5 py-2.5 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1.5 shadow-xs"
                 >
                   <Check className="w-4 h-4" />
-                  <span>{savingStore ? 'Saving...' : 'Save Store, Dealership & Bank Settings'}</span>
+                  <span>{savingStore ? 'Saving...' : 'Save Store & Bank Settings'}</span>
                 </button>
               </div>
             </form>
           )}
-          
-          {/* TAB 1: BRANDS ADD / DELETE */}
-          {activeSection === 'brands' && (
+
+          {/* TAB: PRINT & QUOTATIONS */}
+          {activeSection === 'quotation' && (
             <div className="space-y-4">
-              <form onSubmit={handleAddBrand} className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-2.5">
-                <label className="font-bold text-slate-800 block">+ Add New Brand</label>
-                <div className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="e.g. Bajaj, Hero, TVS, Mahindra"
-                    value={newBrandInput}
-                    onChange={(e) => setNewBrandInput(e.target.value)}
-                    className="flex-1 px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
-                    required
-                  />
+              <SettingAccordionCard
+                icon={Eye}
+                iconClass="text-amber-700 bg-amber-50"
+                title="Quotation Fields & Brand Logos"
+                subtitle="Choose visible columns, bank/footer blocks & brand logos printed on Quotations"
+                badge={`${quotePresetLogos.length + quoteCustomLogos.filter(c => c.enabled).length} logos`}
+                isOpen={openCards.quoteLayout}
+                onToggle={() => toggleCard('quoteLayout')}
+              >
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="font-bold text-slate-800">Show / Hide Fields on Quote &amp; Print</span>
                   <button
-                    type="submit"
-                    disabled={addingBrand}
-                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1"
+                    type="button"
+                    onClick={() => {
+                      setQuoteVisibleFields(DEFAULT_QUOTE_FIELDS);
+                      saveQuoteLayout({ quoteVisibleFields: DEFAULT_QUOTE_FIELDS });
+                    }}
+                    className="text-[11px] font-bold text-blue-700 hover:underline cursor-pointer"
                   >
-                    <Plus className="w-3.5 h-3.5" /> Add
+                    Reset All Visible
                   </button>
                 </div>
-                {brandError && <p className="text-red-600 font-semibold">{brandError}</p>}
-              </form>
-
-              <div className="space-y-2">
-                <div className="font-bold text-slate-600 uppercase tracking-wider text-[11px]">
-                  Active Brands ({activeBrandStats.length})
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
+                  {QUOTE_FIELD_LABELS.map(f => {
+                    const active = Boolean(quoteVisibleFields[f.key]);
+                    return (
+                      <label key={f.key} className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-white cursor-pointer font-semibold text-slate-800">
+                        <input
+                          type="checkbox"
+                          checked={active}
+                          onChange={() => {
+                            const next = { ...quoteVisibleFields, [f.key]: !active };
+                            setQuoteVisibleFields(next);
+                            saveQuoteLayout({ quoteVisibleFields: next });
+                          }}
+                        />
+                        <span>{f.label}</span>
+                      </label>
+                    );
+                  })}
                 </div>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-slate-800 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-amber-600" />
+                    <span>Dealership Brand &amp; Product Logos</span>
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={quoteLogoPosition}
+                      onChange={(e) => {
+                        const pos = e.target.value;
+                        setQuoteLogoPosition(pos);
+                        saveQuoteLayout({ quoteLogoPosition: pos });
+                      }}
+                      className="bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-bold text-slate-800"
+                    >
+                      <option value="TOP">Under Header</option>
+                      <option value="BOTTOM">Above Footer</option>
+                      <option value="HIDDEN">Hidden</option>
+                    </select>
+                    <input
+                      ref={quoteLogoFileInputRef}
+                      type="file"
+                      accept="image/*"
+                      multiple
+                      onChange={handleUploadQuoteLogoFiles}
+                      className="hidden"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => quoteLogoFileInputRef.current?.click()}
+                      className="px-2.5 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-[11px] flex items-center gap-1 cursor-pointer"
+                    >
+                      <Upload className="w-3 h-3" /> Upload Logo
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap gap-1.5">
+                  {PRESET_BRAND_LOGOS.map(p => {
+                    const selected = quotePresetLogos.includes(p.id);
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          const next = selected ? quotePresetLogos.filter(x => x !== p.id) : [...quotePresetLogos, p.id];
+                          setQuotePresetLogos(next);
+                          saveQuoteLayout({ quotePresetLogos: next });
+                        }}
+                        className={`px-2 py-1 rounded-xl border font-bold text-[11px] flex items-center gap-1.5 cursor-pointer transition ${
+                          selected
+                            ? 'bg-emerald-50 border-emerald-500 text-emerald-950'
+                            : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        <PresetLogoSvg iconType={p.iconType} accent={p.accent} />
+                        <span>{p.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {quoteCustomLogos.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {quoteCustomLogos.map(cl => (
+                      <div
+                        key={cl.id}
+                        className={`flex items-center gap-2 px-2 py-1 rounded-xl border ${
+                          cl.enabled ? 'bg-blue-50/60 border-blue-300' : 'bg-slate-50 border-slate-200 opacity-60'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={cl.enabled}
+                          onChange={() => {
+                            const next = quoteCustomLogos.map(l => l.id === cl.id ? { ...l, enabled: !l.enabled } : l);
+                            setQuoteCustomLogos(next);
+                            saveQuoteLayout({ quoteCustomLogos: next });
+                          }}
+                          className="cursor-pointer"
+                        />
+                        <img src={cl.dataUrl} alt={cl.label} className="h-6 w-auto max-w-[60px] object-contain bg-white rounded p-0.5 border border-slate-200" />
+                        <span className="text-[11px] font-semibold text-slate-800 max-w-[90px] truncate">{cl.label}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next = quoteCustomLogos.filter(l => l.id !== cl.id);
+                            setQuoteCustomLogos(next);
+                            saveQuoteLayout({ quoteCustomLogos: next });
+                          }}
+                          className="text-slate-400 hover:text-red-600 cursor-pointer"
+                          title="Delete logo"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </SettingAccordionCard>
+            </div>
+          )}
+          
+          {/* TAB 1: BRANDS & CATEGORIES ADD / DELETE / MAP */}
+          {activeSection === 'brands' && (
+            <div className="space-y-3.5">
+              <SettingAccordionCard
+                icon={Tag}
+                iconClass="text-indigo-700 bg-indigo-50"
+                title="Product Categories"
+                subtitle="Group brands cleanly (e.g. Battery → Exide, Amaron; Tyre → BKT, MRF)"
+                badge={`${productCategories.length} categories`}
+                isOpen={openCards.categories}
+                onToggle={() => toggleCard('categories')}
+              >
+                <SettingListDropdown
+                  label="Select or Add Product Category"
+                  items={productCategories}
+                  valueToAdd={newCategoryInput}
+                  onChangeAddInput={setNewCategoryInput}
+                  addPlaceholder="Add category (e.g. Tyres & Tubes, Filters)"
+                  addButtonLabel="Add Category"
+                  minItems={1}
+                  onAdd={() => handleAddListValue('productCategories', productCategories, setProductCategories, newCategoryInput, setNewCategoryInput)}
+                  onDeleteSelected={(cat) => handleRemoveListValue('productCategories', productCategories, setProductCategories, cat)}
+                />
+              </SettingAccordionCard>
+
+              <SettingAccordionCard
+                icon={Sliders}
+                iconClass="text-blue-700 bg-blue-50"
+                title="Add Brand & Manage Brand Rules"
+                subtitle="Create brands, assign categories & configure custom profit rules"
+                badge={`${activeBrandStats.length} active`}
+                isOpen={openCards.brandsList}
+                onToggle={() => toggleCard('brandsList')}
+              >
+                <form onSubmit={handleAddBrand} className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2">
+                  <label className="font-bold text-slate-800 block">+ Add New Brand &amp; Assign Category</label>
+                  <div className="flex flex-wrap gap-2">
+                    <input
+                      type="text"
+                      placeholder="e.g. Exide, Amaron, BKT, MRF, Bajaj"
+                      value={newBrandInput}
+                      onChange={(e) => setNewBrandInput(e.target.value)}
+                      className="flex-1 min-w-[160px] px-3 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:outline-none focus:border-blue-600"
+                      required
+                    />
+                    <select
+                      value={newBrandCategory}
+                      onChange={(e) => setNewBrandCategory(e.target.value)}
+                      className="px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-800"
+                    >
+                      {productCategories.map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={addingBrand}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add
+                    </button>
+                  </div>
+                  {brandError && <p className="text-red-600 font-semibold">{brandError}</p>}
+                </form>
+
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-2xl overflow-hidden">
                   {activeBrandStats.length === 0 && (
                     <div className="p-4 text-center text-slate-400">
@@ -734,7 +1306,18 @@ export default function SettingsDrawer({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                            <select
+                              value={resolveBrandCategory(b.name, { brandCategories })}
+                              onChange={(e) => handleAssignBrandCategory(b.name, e.target.value)}
+                              className="px-2 py-1.5 bg-indigo-50 border border-indigo-200 text-indigo-900 rounded-lg font-bold text-[11px] cursor-pointer"
+                              title="Assign Category for this Brand"
+                            >
+                              {productCategories.map(c => (
+                                <option key={c} value={c}>{c}</option>
+                              ))}
+                            </select>
+
                             <button
                               type="button"
                               onClick={() => setRenamingBrand(
@@ -837,262 +1420,208 @@ export default function SettingsDrawer({
                     );
                   })}
                 </div>
-              </div>
+              </SettingAccordionCard>
             </div>
           )}
 
-          {/* TAB 2: GLOBAL PRICING FORMULA, TAX SLABS, PRESETS, ROUNDING & FITMENTS */}
+          {/* TAB 2: PRICING, TAX SLABS, PRESETS & DROPDOWN LISTS */}
           {activeSection === 'tax' && (
-            <div className="space-y-6">
-              {/* Store Global Formula */}
-              <form onSubmit={handleSaveGlobalFormula} className="bg-blue-50/50 border border-blue-200 rounded-2xl p-4 space-y-3">
-                <div className="font-bold text-blue-950 text-sm flex items-center gap-1.5">
-                  <Sliders className="w-4 h-4 text-blue-600" />
-                  <span>Default Store Global Pricing Formula</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={globalCalcMode}
-                    onChange={(e) => setGlobalCalcMode(e.target.value)}
-                    className="flex-1 px-3 py-2 bg-white border border-slate-300 rounded-xl font-bold text-slate-900"
-                  >
-                    {PRICING_MODES.map(m => (
-                      <option key={m.id} value={m.id}>{m.label}</option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={globalProfitPct}
-                    onChange={(e) => setGlobalProfitPct(e.target.value)}
-                    className="w-20 px-2 py-2 bg-white border border-slate-300 rounded-xl font-mono font-bold text-center"
-                  />
-                  <span className="font-bold text-slate-700">%</span>
-                  <button
-                    type="submit"
-                    disabled={savingGlobalRule}
-                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl cursor-pointer"
-                  >
-                    {savingGlobalRule ? 'Applying...' : 'Save Rule'}
-                  </button>
-                </div>
-              </form>
-
-              {/* GST Tax Slabs */}
-              <div className="space-y-3">
-                <div className="font-bold text-slate-900 text-sm">GST Tax Slabs</div>
-                <div className="flex flex-wrap gap-2">
-                  {taxSlabs.map(slab => (
-                    <span key={slab} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 font-mono font-bold">
-                      <span>{slab}</span>
-                      {taxSlabs.length > 1 && (
-                        <button type="button" onClick={() => handleRemoveTaxSlab(slab)} className="text-emerald-600 hover:text-red-600 cursor-pointer">
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                </div>
-
-                <form onSubmit={handleAddTaxSlab} className="flex gap-2">
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    max="100"
-                    placeholder="Add GST % (e.g. 14)"
-                    value={newTaxSlabInput}
-                    onChange={(e) => setNewTaxSlabInput(e.target.value)}
-                    className="w-40 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-slate-900"
-                  />
-                  <button type="submit" className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1">
-                    <Plus className="w-3.5 h-3.5" /> Add Tax Slab
-                  </button>
-                </form>
-              </div>
-
-              {/* Quick Profit % Presets */}
-              <div className="space-y-3 pt-4 border-t border-slate-100">
-                <div>
-                  <div className="font-bold text-slate-900 text-sm">Quick Profit % Buttons</div>
-                  <p className="text-[11px] text-slate-500">Shown when adding products into your Store Regular List</p>
-                </div>
-
-                <div className="flex flex-wrap gap-2">
-                  {profitBrackets.map(br => (
-                    <span key={br.id} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 font-mono font-bold">
-                      <span>{br.profitPercent}%</span>
-                      <button type="button" onClick={() => handleDeleteProfitPreset(br.id)} className="text-blue-600 hover:text-red-600 cursor-pointer">
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-
-                <form onSubmit={handleAddProfitPreset} className="flex items-center gap-2">
-                  <input
-                    type="number"
-                    step="0.5"
-                    value={newBracketPct}
-                    onChange={(e) => setNewBracketPct(e.target.value)}
-                    placeholder="%"
-                    className="w-24 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-center"
-                  />
-                  <span className="font-bold text-slate-600">%</span>
-                  <button type="submit" className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1">
-                    <Plus className="w-3.5 h-3.5" /> Add % Button
-                  </button>
-                </form>
-              </div>
-
-              {/* Price Rounding */}
-              <div className="space-y-2.5 pt-4 border-t border-slate-100">
-                <div className="font-bold text-slate-900 text-sm">Selling Price Rounding</div>
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { id: 'none', label: 'Exact (No Rounding)' },
-                    { id: 'round_1', label: 'Nearest ₹1' },
-                    { id: 'round_5', label: 'Nearest ₹5' },
-                    { id: 'round_10', label: 'Nearest ₹10' }
-                  ].map(r => (
-                    <button
-                      key={r.id}
-                      type="button"
-                      onClick={() => handleRoundingChange(r.id)}
-                      className={`p-2.5 rounded-xl border text-left font-bold cursor-pointer ${
-                        rounding === r.id ? 'border-blue-600 bg-blue-50 text-blue-900' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
-                      }`}
+            <div className="space-y-3.5">
+              <SettingAccordionCard
+                icon={Sliders}
+                iconClass="text-blue-700 bg-blue-50"
+                title="Default Formula & Price Rounding"
+                subtitle="Global store profit formula & selling price rounding"
+                badge={`${globalProfitPct}% • ${rounding === 'none' ? 'Exact' : rounding.replace('_', ' ₹')}`}
+                isOpen={openCards.formula}
+                onToggle={() => toggleCard('formula')}
+              >
+                <form onSubmit={handleSaveGlobalFormula} className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <select
+                      value={globalCalcMode}
+                      onChange={(e) => setGlobalCalcMode(e.target.value)}
+                      className="flex-1 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-slate-900"
                     >
-                      {r.label}
+                      {PRICING_MODES.map(m => (
+                        <option key={m.id} value={m.id}>{m.label}</option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      step="0.5"
+                      value={globalProfitPct}
+                      onChange={(e) => setGlobalProfitPct(e.target.value)}
+                      className="w-20 px-2 py-2 bg-slate-50 border border-slate-300 rounded-xl font-mono font-bold text-center"
+                    />
+                    <span className="font-bold text-slate-700">%</span>
+                    <button
+                      type="submit"
+                      disabled={savingGlobalRule}
+                      className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl cursor-pointer"
+                    >
+                      {savingGlobalRule ? 'Applying...' : 'Save Rule'}
                     </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Battery Fitments List */}
-              <div className="space-y-3 pt-4 border-t border-slate-100">
-                <div className="font-bold text-slate-900 text-sm flex items-center gap-1.5">
-                  <BatteryCharging className="w-4 h-4 text-emerald-600" />
-                  <span>Battery Fitment Categories</span>
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {batteryFitments.map(fit => (
-                    <span key={fit} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 font-bold">
-                      <span>{fit}</span>
-                      <button type="button" onClick={() => handleRemoveFitment(fit)} className="text-slate-400 hover:text-red-600 cursor-pointer">
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-                <form onSubmit={handleAddFitment} className="flex gap-2">
-                  <input
-                    type="text"
-                    placeholder="Add fitment (e.g. Combine Harvester)"
-                    value={newFitmentInput}
-                    onChange={(e) => setNewFitmentInput(e.target.value)}
-                    className="flex-1 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-semibold text-slate-900"
-                  />
-                  <button type="submit" className="px-4 py-2 bg-zinc-900 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1">
-                    <Plus className="w-3.5 h-3.5" /> Add Fitment
-                  </button>
+                  </div>
                 </form>
-              </div>
 
-              {/* Vehicle Types List (Billing & Workshop) */}
-              <div className="space-y-3 pt-4 border-t border-slate-100">
-                <div className="font-bold text-slate-900 text-sm">Vehicle Types (Billing Dropdown)</div>
-                <div className="flex flex-wrap gap-2">
-                  {vehicleTypes.map(vt => (
-                    <span key={vt} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 font-bold">
-                      <span>{vt}</span>
-                      <button type="button" onClick={() => handleRemoveListValue('vehicleTypes', vehicleTypes, setVehicleTypes, vt)} className="text-slate-400 hover:text-red-600 cursor-pointer">
-                        <X className="w-3.5 h-3.5" />
+                <div className="space-y-2 pt-3 border-t border-slate-100">
+                  <div className="font-bold text-slate-800 text-xs">Selling Price Rounding</div>
+                  <div className="grid grid-cols-2 gap-2">
+                    {[
+                      { id: 'none', label: 'Exact (No Rounding)' },
+                      { id: 'round_1', label: 'Nearest ₹1' },
+                      { id: 'round_5', label: 'Nearest ₹5' },
+                      { id: 'round_10', label: 'Nearest ₹10' }
+                    ].map(r => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => handleRoundingChange(r.id)}
+                        className={`p-2 rounded-xl border text-left font-bold cursor-pointer ${
+                          rounding === r.id ? 'border-blue-600 bg-blue-50 text-blue-900' : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+                        }`}
+                      >
+                        {r.label}
                       </button>
-                    </span>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleAddListValue('vehicleTypes', vehicleTypes, setVehicleTypes, newVehicleTypeInput, setNewVehicleTypeInput);
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="text"
-                    placeholder="Add vehicle type (e.g. Combine Harvester)"
-                    value={newVehicleTypeInput}
-                    onChange={(e) => setNewVehicleTypeInput(e.target.value)}
-                    className="flex-1 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-semibold text-slate-900"
-                  />
-                  <button type="submit" className="px-4 py-2 bg-zinc-900 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1">
-                    <Plus className="w-3.5 h-3.5" /> Add Type
-                  </button>
-                </form>
-              </div>
+              </SettingAccordionCard>
 
-              {/* Vehicle Models / Makes List (Billing & Workshop) */}
-              <div className="space-y-3 pt-4 border-t border-slate-100">
-                <div className="font-bold text-slate-900 text-sm">Vehicle Models / Makes (Dropdown List)</div>
-                <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto">
-                  {vehicleModels.map(vm => (
-                    <span key={vm} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-xl bg-slate-100 border border-slate-200 text-slate-800 font-bold">
-                      <span>{vm}</span>
-                      <button type="button" onClick={() => handleRemoveListValue('vehicleModels', vehicleModels, setVehicleModels, vm)} className="text-slate-400 hover:text-red-600 cursor-pointer">
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    handleAddListValue('vehicleModels', vehicleModels, setVehicleModels, newVehicleModelInput, setNewVehicleModelInput);
-                  }}
-                  className="flex gap-2"
-                >
-                  <input
-                    type="text"
-                    placeholder="Add vehicle model (e.g. Mahindra Novo 605)"
-                    value={newVehicleModelInput}
-                    onChange={(e) => setNewVehicleModelInput(e.target.value)}
-                    className="flex-1 px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-semibold text-slate-900"
+              <SettingAccordionCard
+                icon={Percent}
+                iconClass="text-emerald-700 bg-emerald-50"
+                title="GST Tax Slabs & Profit % Buttons"
+                subtitle="Manage GST slabs and quick profit % presets via simple dropdowns"
+                badge={`${taxSlabs.length} slabs`}
+                isOpen={openCards.taxPresets}
+                onToggle={() => toggleCard('taxPresets')}
+              >
+                <SettingListDropdown
+                  label="GST Tax Slabs"
+                  items={taxSlabs}
+                  valueToAdd={newTaxSlabInput}
+                  onChangeAddInput={setNewTaxSlabInput}
+                  addPlaceholder="Add GST % (e.g. 14)"
+                  addButtonLabel="Add Tax Slab"
+                  inputType="number"
+                  inputStep="0.5"
+                  inputSuffix="%"
+                  minItems={1}
+                  onAdd={handleAddTaxSlab}
+                  onDeleteSelected={handleRemoveTaxSlab}
+                />
+
+                <div className="pt-3 border-t border-slate-100">
+                  <SettingListDropdown
+                    label="Quick Profit % Presets"
+                    items={profitBrackets.map(br => ({ value: br.id, label: `${br.profitPercent}%` }))}
+                    valueToAdd={newBracketPct}
+                    onChangeAddInput={setNewBracketPct}
+                    addPlaceholder="Add %"
+                    addButtonLabel="Add % Preset"
+                    inputType="number"
+                    inputStep="0.5"
+                    inputSuffix="%"
+                    minItems={0}
+                    onAdd={handleAddProfitPreset}
+                    onDeleteSelected={handleDeleteProfitPreset}
                   />
-                  <button type="submit" className="px-4 py-2 bg-zinc-900 text-white font-bold rounded-xl cursor-pointer flex items-center gap-1">
-                    <Plus className="w-3.5 h-3.5" /> Add Model
-                  </button>
-                </form>
-              </div>
+                </div>
+              </SettingAccordionCard>
             </div>
           )}
 
-          {/* TAB 3: MASTER CLEANUP, BRANCH & SECURITY PINS */}
-          {activeSection === 'cleanup' && (
-            <div className="space-y-6">
-              {/* Store & Branch */}
-              <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-center justify-between">
-                <div>
-                  <div className="font-bold text-slate-900">Store & Branch Header Details</div>
-                  <div className="text-[11px] text-slate-500">Edit shop name, phone, address, and GSTIN for invoices</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => { onClose(); onOpenBranchModal && onOpenBranchModal(); }}
-                  className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-100 rounded-xl font-bold text-slate-800 cursor-pointer flex items-center gap-1.5"
-                >
-                  <Building2 className="w-3.5 h-3.5" /> Edit
-                </button>
-              </div>
+          {/* TAB: VEHICLES, FITMENTS & RACK LOCATIONS */}
+          {activeSection === 'dropdowns' && (
+            <div className="space-y-4">
+              <SettingAccordionCard
+                icon={BatteryCharging}
+                iconClass="text-amber-700 bg-amber-50"
+                title="Vehicles, Fitments & Rack Locations"
+                subtitle="Manage dropdown options used in Billing, Battery Chalan, Quotes & Stock Inventory"
+                badge={`${stockLocations.length} loc · ${vehicleTypes.length} types`}
+                isOpen={openCards.dropdowns}
+                onToggle={() => toggleCard('dropdowns')}
+              >
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50">
+                    <SettingListDropdown
+                      label="Battery Fitment Categories"
+                      items={batteryFitments}
+                      valueToAdd={newFitmentInput}
+                      onChangeAddInput={setNewFitmentInput}
+                      addPlaceholder="Add fitment (e.g. Combine Harvester)"
+                      addButtonLabel="Add Fitment"
+                      minItems={1}
+                      onAdd={handleAddFitment}
+                      onDeleteSelected={handleRemoveFitment}
+                    />
+                  </div>
 
-              {/* Master Catalog Cleanup */}
-              <div className="bg-red-50/50 border border-red-200 rounded-2xl p-4 space-y-3">
-                <div>
-                  <div className="font-bold text-red-900">Delete From Master List (Choose Brands or Full Wipe)</div>
-                  <p className="text-[11px] text-red-800 mt-0.5">
-                    Currently <strong>{allProductsArr.length.toLocaleString('en-IN')} total products</strong> across <strong>{brandStats.filter(b => b.total > 0).length} brands</strong> in Master List.
-                  </p>
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50">
+                    <SettingListDropdown
+                      label="Vehicle Types (Billing & Chalan)"
+                      items={vehicleTypes}
+                      valueToAdd={newVehicleTypeInput}
+                      onChangeAddInput={setNewVehicleTypeInput}
+                      addPlaceholder="Add vehicle type"
+                      addButtonLabel="Add Type"
+                      minItems={1}
+                      onAdd={() => handleAddListValue('vehicleTypes', vehicleTypes, setVehicleTypes, newVehicleTypeInput, setNewVehicleTypeInput)}
+                      onDeleteSelected={(vt) => handleRemoveListValue('vehicleTypes', vehicleTypes, setVehicleTypes, vt)}
+                    />
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50">
+                    <SettingListDropdown
+                      label="Vehicle Models / Makes"
+                      items={vehicleModels}
+                      valueToAdd={newVehicleModelInput}
+                      onChangeAddInput={setNewVehicleModelInput}
+                      addPlaceholder="Add vehicle model (e.g. Mahindra Novo 605)"
+                      addButtonLabel="Add Model"
+                      minItems={1}
+                      onAdd={() => handleAddListValue('vehicleModels', vehicleModels, setVehicleModels, newVehicleModelInput, setNewVehicleModelInput)}
+                      onDeleteSelected={(vm) => handleRemoveListValue('vehicleModels', vehicleModels, setVehicleModels, vm)}
+                    />
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50/50">
+                    <SettingListDropdown
+                      label="Spare Parts Rack / Stock Locations"
+                      items={stockLocations}
+                      valueToAdd={newLocationInput}
+                      onChangeAddInput={setNewLocationInput}
+                      addPlaceholder="Add rack/location (e.g. Rack C-2, Upper Shelf)"
+                      addButtonLabel="Add Location"
+                      minItems={1}
+                      onAdd={() => handleAddListValue('stockLocations', stockLocations, setStockLocations, newLocationInput, setNewLocationInput)}
+                      onDeleteSelected={(loc) => handleRemoveListValue('stockLocations', stockLocations, setStockLocations, loc)}
+                    />
+                  </div>
                 </div>
+              </SettingAccordionCard>
+            </div>
+          )}
+
+          {/* TAB 3: MASTER CLEANUP & SECURITY PINS */}
+          {activeSection === 'cleanup' && (
+            <div className="space-y-3.5">
+              <SettingAccordionCard
+                icon={Trash2}
+                iconClass="text-red-700 bg-red-50"
+                title="Delete From Master Catalog"
+                subtitle="Pick specific brands to delete, or clean unused master parts"
+                badge={`${allProductsArr.length.toLocaleString('en-IN')} items`}
+                badgeClass="bg-red-50 text-red-700 border-red-200"
+                isOpen={openCards.cleanupData}
+                onToggle={() => toggleCard('cleanupData')}
+              >
+                <p className="text-[11px] text-slate-600">
+                  Currently <strong>{allProductsArr.length.toLocaleString('en-IN')} total products</strong> across <strong>{brandStats.filter(b => b.total > 0).length} brands</strong> in Master List.
+                </p>
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
@@ -1112,51 +1641,62 @@ export default function SettingsDrawer({
                     </button>
                   )}
                 </div>
-              </div>
+              </SettingAccordionCard>
 
-              {/* Security PINs */}
-              <form onSubmit={handleSavePins} className="border border-slate-200 rounded-2xl p-4 space-y-3">
-                <div className="font-bold text-slate-900 flex items-center gap-1.5">
-                  <Lock className="w-3.5 h-3.5" /> Security PINs
-                </div>
-                {pinMsg.text && (
-                  <div className={`p-2.5 rounded-xl font-semibold ${pinMsg.type === 'error' ? 'bg-red-50 text-red-800' : 'bg-emerald-50 text-emerald-800'}`}>
-                    {pinMsg.text}
+              <SettingAccordionCard
+                icon={Lock}
+                iconClass="text-slate-700 bg-slate-100"
+                title="Security PINs (Owner & Worker)"
+                subtitle="Update Owner login PIN or optional Counter Worker PIN"
+                isOpen={openCards.securityPin}
+                onToggle={() => toggleCard('securityPin')}
+              >
+                <form onSubmit={handleSavePins} className="space-y-3">
+                  {pinMsg.text && (
+                    <div className={`p-2.5 rounded-xl font-semibold ${pinMsg.type === 'error' ? 'bg-red-50 text-red-800' : 'bg-emerald-50 text-emerald-800'}`}>
+                      {pinMsg.text}
+                    </div>
+                  )}
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="password"
+                      placeholder="Curr PIN (1234)"
+                      value={currentOwnerPin}
+                      onChange={(e) => setCurrentOwnerPin(e.target.value)}
+                      className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold"
+                    />
+                    <input
+                      type="password"
+                      placeholder="New Owner PIN"
+                      value={newOwnerPin}
+                      onChange={(e) => setNewOwnerPin(e.target.value)}
+                      className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold"
+                    />
+                    <input
+                      type="password"
+                      placeholder="Worker PIN"
+                      value={workerPin}
+                      onChange={(e) => setWorkerPin(e.target.value)}
+                      className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold"
+                    />
                   </div>
-                )}
-                <div className="grid grid-cols-3 gap-2">
-                  <input
-                    type="password"
-                    placeholder="Curr PIN (1234)"
-                    value={currentOwnerPin}
-                    onChange={(e) => setCurrentOwnerPin(e.target.value)}
-                    className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold"
-                  />
-                  <input
-                    type="password"
-                    placeholder="New Owner PIN"
-                    value={newOwnerPin}
-                    onChange={(e) => setNewOwnerPin(e.target.value)}
-                    className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold"
-                  />
-                  <input
-                    type="password"
-                    placeholder="Worker PIN"
-                    value={workerPin}
-                    onChange={(e) => setWorkerPin(e.target.value)}
-                    className="px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl font-mono font-bold"
-                  />
-                </div>
-                <button type="submit" className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl cursor-pointer">
-                  Save Security PINs
-                </button>
-              </form>
+                  <button type="submit" className="px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white font-bold rounded-xl cursor-pointer">
+                    Save Security PINs
+                  </button>
+                </form>
+              </SettingAccordionCard>
             </div>
           )}
 
-          {/* TAB 4: ENCRYPTED BACKUP VAULT, ONEDRIVE SYNC & ARCHIVES */}
+          {/* TAB: BACKUP, UPLOADED LISTS HISTORY & ENCRYPTED VAULT */}
           {activeSection === 'backup' && (
-            <BackupCenter onDataRestored={onUpdated} />
+            <PriceHistory
+              history={history}
+              products={products}
+              onRestoreSuccess={onUpdated}
+              defaultTab="vault"
+              embedded
+            />
           )}
 
         </div>

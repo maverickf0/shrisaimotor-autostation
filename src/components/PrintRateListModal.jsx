@@ -85,8 +85,8 @@ export default function PrintRateListModal({
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-4 animate-pop">
-      <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-5xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-4 animate-pop print-modal-root">
+      <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-5xl overflow-hidden flex flex-col max-h-[92vh] print-modal-card">
         
         {/* Modal Top Bar (Hidden on print) */}
         <div className="no-print bg-gradient-to-r from-slate-950 via-slate-900 to-blue-950 px-8 py-5 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800">
@@ -175,7 +175,7 @@ export default function PrintRateListModal({
         </div>
 
         {/* Printable Document Preview Area */}
-        <div className="p-8 overflow-y-auto bg-slate-100 flex-1">
+        <div className="p-8 overflow-y-auto bg-slate-100 flex-1 print-modal-body">
           
           {items.length === 0 ? (
             <div className="text-center py-20 bg-white rounded-3xl border border-slate-200">

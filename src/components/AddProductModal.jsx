@@ -1,7 +1,10 @@
-import React, { useState } from 'react';
-import { X, Check, Plus, Sparkles } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Check, Plus, Sparkles, MapPin } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
+import LocationField from './LocationField';
 import { backdropCloseProps } from '../utils/modalHelper';
+import { updateGlobalSettings } from '../api';
+import { getProductCategoriesList, getStockLocationsList, resolveBrandCategory } from '../utils/categories';
 import {
   DEFAULT_TAX_SLABS,
   PRICING_MODES,
@@ -15,7 +18,10 @@ export default function AddProductModal({
   onClose,
   onProductAdded,
   existingBrands = [],
-  settings = {}
+  settings = {},
+  initialValues = null,
+  customTitle = '',
+  customSubtitle = ''
 }) {
   const brandOptions = existingBrands.length > 0
     ? existingBrands
@@ -35,8 +41,15 @@ export default function AddProductModal({
   const [ndp, setNdp] = useState('');
   const [mrp, setMrp] = useState('');
   const [warranty, setWarranty] = useState('');
+  const [location, setLocation] = useState('');
+  const [categoryOverride, setCategoryOverride] = useState('');
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
+  const [localSavedLocations, setLocalSavedLocations] = useState([]);
   const [customFields, setCustomFields] = useState({});
   const [ndpIncludesGst, setNdpIncludesGst] = useState(false);
+
+  const categoryList = getProductCategoriesList(settings);
+  const stockLocationOptions = Array.from(new Set([...getStockLocationsList(settings), ...localSavedLocations]));
 
   // Formula selection inside Add Product
   const [formulaMode, setFormulaMode] = useState('GLOBAL'); // 'GLOBAL', 'NDP_INCL_GST', 'TIP_MARKUP', 'MRP_MARKUP', 'FIXED_PRICE', 'FIXED_PROFIT'
@@ -46,6 +59,50 @@ export default function AddProductModal({
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [showConfirm, setShowConfirm] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setPartCode(initialValues?.partCode ? String(initialValues.partCode).trim().toUpperCase() : '');
+    setOldSku(initialValues?.oldSku || '');
+    setDescription(initialValues?.description || '');
+    const initBrand = initialValues?.brand;
+    setBrand(
+      initBrand && brandOptions.some(b => b.toLowerCase() === String(initBrand).toLowerCase())
+        ? brandOptions.find(b => b.toLowerCase() === String(initBrand).toLowerCase())
+        : (brandOptions.includes('Bajaj') ? 'Bajaj' : brandOptions[0])
+    );
+    setCustomBrand('');
+    setHsn(initialValues?.hsn || '84329090');
+    const initGst = initialValues?.gst;
+    setGst(
+      initGst && taxSlabs.includes(initGst)
+        ? initGst
+        : (taxSlabs.includes('18%') ? '18%' : taxSlabs[0])
+    );
+    setNdp(initialValues?.ndp !== undefined && initialValues?.ndp !== null && initialValues?.ndp !== '' ? String(initialValues.ndp) : '');
+    setMrp(initialValues?.mrp !== undefined && initialValues?.mrp !== null && initialValues?.mrp !== '' ? String(initialValues.mrp) : '');
+    setWarranty(initialValues?.warranty || '');
+    setLocation(initialValues?.location || '');
+    setCategoryOverride(initialValues?.category || '');
+    setCustomCategoryInput('');
+    setCustomFields({});
+    setNdpIncludesGst(Boolean(initialValues?.ndpIncludesGst));
+    setFormulaMode('GLOBAL');
+    setFormulaValue(settings?.defaultProfitPercent ?? 15);
+    setIsRegularlySold(Boolean(initialValues?.isRegularlySold));
+    setError('');
+    setShowConfirm(false);
+  }, [isOpen, initialValues]);
+
+  const handleSaveCustomLocation = async (newLoc) => {
+    const clean = String(newLoc || '').trim();
+    if (!clean) return;
+    setLocalSavedLocations(prev => Array.from(new Set([...prev, clean])));
+    const existing = Array.isArray(settings?.stockLocations) ? settings.stockLocations : [];
+    if (!existing.some(l => l.toLowerCase() === clean.toLowerCase())) {
+      await updateGlobalSettings({ ...settings, stockLocations: [...existing, clean] });
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -97,6 +154,8 @@ export default function AddProductModal({
         previousPartCodes: oldSkusArr,
         description: description.trim() || 'Automotive Spare Part',
         brand: resolvedBrand,
+        category: categoryOverride === '__CUSTOM__' ? customCategoryInput.trim() : categoryOverride,
+        location: location.trim(),
         hsn: hsn.trim() || '84329090',
         gst: gst.endsWith('%') ? gst : `${gst}%`,
         ndp: Number(ndp),
@@ -113,6 +172,9 @@ export default function AddProductModal({
       setDescription('');
       setNdp('');
       setMrp('');
+      setLocation('');
+      setCategoryOverride('');
+      setCustomCategoryInput('');
     } catch (err) {
       setError(err.message || 'Failed to add product');
     } finally {
@@ -121,7 +183,7 @@ export default function AddProductModal({
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 animate-pop">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 animate-pop print:hidden">
       <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh]">
         
         {/* Header */}
@@ -131,8 +193,8 @@ export default function AddProductModal({
               <Plus className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white">Add New Product with Live Formula</h2>
-              <p className="text-[11px] text-zinc-400">Supports Brand, Old SKU, Tax Slab & Selling Price Calculation</p>
+              <h2 className="text-sm font-bold text-white">{customTitle || 'Add New Product with Live Formula'}</h2>
+              <p className="text-[11px] text-zinc-400">{customSubtitle || 'Supports Brand, Old SKU, Tax Slab & Selling Price Calculation'}</p>
             </div>
           </div>
           <button onClick={onClose} className="text-zinc-400 hover:text-white p-1 rounded-lg hover:bg-zinc-800 transition cursor-pointer">
@@ -261,6 +323,47 @@ export default function AddProductModal({
                 placeholder="84329090"
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
               />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 flex items-center gap-1">
+                <MapPin className="w-3 h-3 text-rose-500" />
+                <span>Rack / Stock Location (Pick or Type)</span>
+              </label>
+              <LocationField
+                value={location}
+                onChange={setLocation}
+                options={stockLocationOptions}
+                onAddCustomLocation={handleSaveCustomLocation}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-bold text-slate-700 block">
+                Category (Auto: {resolveBrandCategory(resolvedBrand, settings)})
+              </label>
+              <select
+                value={categoryOverride}
+                onChange={(e) => setCategoryOverride(e.target.value)}
+                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
+              >
+                <option value="">Auto ({resolveBrandCategory(resolvedBrand, settings)})</option>
+                {categoryList.map(c => (
+                  <option key={c} value={c}>{c}</option>
+                ))}
+                <option value="__CUSTOM__">+ Custom Category...</option>
+              </select>
+              {categoryOverride === '__CUSTOM__' && (
+                <input
+                  type="text"
+                  value={customCategoryInput}
+                  onChange={(e) => setCustomCategoryInput(e.target.value)}
+                  placeholder="Type new category name"
+                  className="mt-1.5 w-full bg-white border border-blue-400 rounded-xl px-3 py-1.5 font-semibold"
+                />
+              )}
             </div>
           </div>
 

@@ -3,7 +3,7 @@ import {
   Search, Copy, Check, Edit3, Plus, FileSpreadsheet, 
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   X, Star, Printer, Sliders, Trash2, Columns, ShieldCheck,
-  GitFork, GitCompare, ArrowRight, CornerDownRight, Tag, Layers
+  ArrowRight, CornerDownRight, Tag, Layers, MapPin, FolderKanban
 } from 'lucide-react';
 import BrandFilterBar from './BrandFilterBar';
 import AddProductModal from './AddProductModal';
@@ -22,6 +22,12 @@ import {
 } from '../api';
 import { DEFAULT_TAX_SLABS, formatExactCurrency } from '../utils/pricing';
 import { resolveVisibleColumns, parseWarrantyDisplay } from '../utils/columns';
+import {
+  getProductCategoriesList,
+  resolveProductCategory,
+  resolveBrandCategory,
+  getStockLocationsList
+} from '../utils/categories';
 
 export default function PriceCatalog({ 
   products, 
@@ -33,16 +39,15 @@ export default function PriceCatalog({
   onBulkEdit,
   onToggleRegularlySold,
   onBulkSetRegularlySold,
-  onOpenRegularlySoldModal,
   onOpenPrintModal,
-  onOpenSupersessionModal,
-  onOpenComparisonModal,
   searchInputRef,
   onRefreshData
 }) {
   // Main view mode defaults to 'REGULAR' (Store Regular Items)
   const [viewMode, setViewMode] = useState('REGULAR'); // 'REGULAR' or 'ALL'
+  const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedBrand, setSelectedBrand] = useState('ALL');
+  const [locationFilter, setLocationFilter] = useState('ALL'); // 'ALL' | '__UNASSIGNED__' | location string
   const [profitFilter, setProfitFilter] = useState('ALL'); // Separate filter for profit % inside brand in Regular List
   const [search, setSearch] = useState('');
   const [gstFilter, setGstFilter] = useState('ALL');
@@ -88,18 +93,41 @@ export default function PriceCatalog({
     return allItems.filter(it => it.isRegularlySold).length;
   }, [allItems]);
 
-  const brandsList = useMemo(() => {
+  const categoryBuckets = useMemo(() => {
     const pool = viewMode === 'REGULAR' ? allItems.filter(it => it.isRegularlySold) : allItems;
-    const map = {};
+    const configured = getProductCategoriesList(settings);
+    const counts = {};
+    configured.forEach(c => { counts[c] = 0; });
     pool.forEach(it => {
+      const cat = resolveProductCategory(it, settings);
+      counts[cat] = (counts[cat] || 0) + 1;
+    });
+    return Object.entries(counts)
+      .filter(([name, count]) => count > 0 || configured.includes(name))
+      .map(([name, count]) => ({ name, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
+  }, [allItems, viewMode, settings]);
+
+  const categoryFilteredPool = useMemo(() => {
+    const pool = viewMode === 'REGULAR' ? allItems.filter(it => it.isRegularlySold) : allItems;
+    if (selectedCategory === 'ALL') return pool;
+    return pool.filter(it => resolveProductCategory(it, settings) === selectedCategory);
+  }, [allItems, viewMode, selectedCategory, settings]);
+
+  const brandsList = useMemo(() => {
+    const map = {};
+    categoryFilteredPool.forEach(it => {
       const b = (it.brand || 'MG India').trim();
       map[b] = (map[b] || 0) + 1;
     });
+    // Also include saved customBrands matching selectedCategory even if count is 0? Wait: BrandFilterBar filters count > 0; keep mapped brands with items + customBrands when matching
     return Object.entries(map)
-      .map(([name, count]) => ({ name, count }))
+      .map(([name, count]) => ({ name, count, category: resolveBrandCategory(name, settings) }))
       .filter(b => b.count > 0)
       .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name));
-  }, [allItems, viewMode]);
+  }, [categoryFilteredPool, settings]);
+
+  const locationOptions = useMemo(() => getStockLocationsList(settings, products), [settings, products]);
 
   const allUniqueBrands = useMemo(() => {
     const set = new Set(customBrands || []);
@@ -155,6 +183,9 @@ export default function PriceCatalog({
 
   const slabCounts = useMemo(() => {
     let pool = viewMode === 'REGULAR' ? allItems.filter(it => it.isRegularlySold) : allItems;
+    if (selectedCategory !== 'ALL') {
+      pool = pool.filter(it => resolveProductCategory(it, settings) === selectedCategory);
+    }
     if (selectedBrand !== 'ALL') {
       pool = pool.filter(it => (it.brand || 'MG India') === selectedBrand);
     }
@@ -164,30 +195,46 @@ export default function PriceCatalog({
       countsMap[g] = (countsMap[g] || 0) + 1;
     });
     return countsMap;
-  }, [allItems, viewMode, selectedBrand]);
+  }, [allItems, viewMode, selectedCategory, selectedBrand, settings]);
 
-  // Filter items for current view (including Old SKU search)
+  // Filter items for current view (including Old SKU, Category & Location search)
   const filteredItems = useMemo(() => {
     let pool = viewMode === 'REGULAR'
       ? allItems.filter(it => Boolean(it.isRegularlySold))
       : allItems;
 
+    if (selectedCategory !== 'ALL') {
+      pool = pool.filter(it => resolveProductCategory(it, settings) === selectedCategory);
+    }
+
     if (selectedBrand !== 'ALL') {
       pool = pool.filter(it => (it.brand || 'MG India') === selectedBrand);
     }
 
+    if (locationFilter === '__UNASSIGNED__') {
+      pool = pool.filter(it => !String(it.location || '').trim());
+    } else if (locationFilter !== 'ALL') {
+      pool = pool.filter(it => String(it.location || '').trim().toLowerCase() === locationFilter.toLowerCase());
+    }
+
     const q = search.trim().toLowerCase();
     if (q) {
+      const tokens = q.split(/\s+/).filter(Boolean);
       pool = pool.filter(item => {
-        const matchCode = item.partCode && item.partCode.toLowerCase().includes(q);
-        const matchDesc = item.description && item.description.toLowerCase().includes(q);
-        const matchHsn = item.hsn && item.hsn.toLowerCase().includes(q);
-        const matchBrand = item.brand && item.brand.toLowerCase().includes(q);
-        const matchPrev = item.previousPartCodes && item.previousPartCodes.some(c => c.toLowerCase().includes(q));
-        const matchSuper = item.supersededBy && item.supersededBy.toLowerCase().includes(q);
-        const matchWarranty = item.warranty && item.warranty.toLowerCase().includes(q);
-        const matchCustom = item.customFields && Object.values(item.customFields).some(v => String(v).toLowerCase().includes(q));
-        return matchCode || matchDesc || matchHsn || matchBrand || matchPrev || matchSuper || matchWarranty || matchCustom;
+        const cat = resolveProductCategory(item, settings);
+        const hay = [
+          item.partCode,
+          item.description,
+          item.hsn,
+          item.brand,
+          cat,
+          item.location,
+          ...(item.previousPartCodes || []),
+          item.supersededBy,
+          item.warranty,
+          ...(item.customFields ? Object.values(item.customFields) : [])
+        ].filter(Boolean).join(' ').toLowerCase();
+        return tokens.every(t => hay.includes(t));
       });
     }
 
@@ -213,13 +260,15 @@ export default function PriceCatalog({
           return (b.profitAmount || 0) - (a.profitAmount || 0);
         case 'ndp_asc':
           return (a.ndp || 0) - (b.ndp || 0);
+        case 'location_asc':
+          return String(a.location || 'zzz').localeCompare(String(b.location || 'zzz'));
         default:
           return a.partCode.localeCompare(b.partCode);
       }
     });
-  }, [allItems, viewMode, selectedBrand, profitFilter, search, gstFilter, sortBy]);
+  }, [allItems, viewMode, selectedCategory, selectedBrand, locationFilter, profitFilter, search, gstFilter, sortBy, settings]);
 
-  // Unimported matches in Master Catalog when searching in Store Regular view (also checks Old SKU)
+  // Unimported matches in Master Catalog when searching in Store Regular view (also checks Old SKU & Location)
   const unimportedMatches = useMemo(() => {
     if (viewMode !== 'REGULAR' || !search.trim()) return [];
     const q = search.trim().toLowerCase();
@@ -228,6 +277,8 @@ export default function PriceCatalog({
       .filter(item =>
         (item.partCode && item.partCode.toLowerCase().includes(q)) ||
         (item.description && item.description.toLowerCase().includes(q)) ||
+        (item.location && item.location.toLowerCase().includes(q)) ||
+        (item.brand && item.brand.toLowerCase().includes(q)) ||
         (item.previousPartCodes && item.previousPartCodes.some(c => c.toLowerCase().includes(q)))
       )
       .slice(0, 4);
@@ -412,27 +463,6 @@ export default function PriceCatalog({
           </div>
 
           <div className="flex items-center gap-2 text-xs flex-wrap">
-            {isOwner && (
-              <>
-                <button
-                  onClick={onOpenComparisonModal}
-                  className="px-2.5 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg font-semibold flex items-center gap-1.5 transition cursor-pointer"
-                  title="Compare active price list against previous uploaded lists"
-                >
-                  <GitCompare className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Compare Lists</span>
-                </button>
-                <button
-                  onClick={onOpenSupersessionModal}
-                  className="px-2.5 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 rounded-lg font-semibold flex items-center gap-1.5 transition cursor-pointer"
-                  title="Merge old part numbers into updated SKUs"
-                >
-                  <GitFork className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>SKU Revisions</span>
-                </button>
-              </>
-            )}
-
             {viewMode === 'REGULAR' && (
               <button
                 onClick={() => { setViewMode('ALL'); setCurrentPage(1); }}
@@ -446,12 +476,59 @@ export default function PriceCatalog({
 
         </div>
 
-        {/* Row 2: Mouse-friendly Brand Filter Bar */}
+        {/* Row 2a: Category Hierarchy Filter Bar (Batteries -> Exide/Amaron, Tyres -> BKT/MRF, etc.) */}
+        <div className="flex items-center gap-1.5 flex-wrap pt-0.5 text-xs">
+          <div className="flex items-center gap-1 text-slate-500 font-bold pr-1">
+            <FolderKanban className="w-3.5 h-3.5 text-indigo-600" />
+            <span>Category:</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => { setSelectedCategory('ALL'); setSelectedBrand('ALL'); setProfitFilter('ALL'); setCurrentPage(1); }}
+            className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer flex items-center gap-1.5 ${
+              selectedCategory === 'ALL'
+                ? 'bg-indigo-700 text-white shadow-xs'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200'
+            }`}
+          >
+            <span>All Categories</span>
+            <span className={`font-mono text-[10px] px-1 rounded ${selectedCategory === 'ALL' ? 'bg-indigo-800 text-indigo-100' : 'bg-white text-slate-600'}`}>
+              {(viewMode === 'REGULAR' ? regularCount : allItems.length).toLocaleString('en-IN')}
+            </span>
+          </button>
+          {categoryBuckets.filter(c => c.count > 0 || selectedCategory === c.name).map(c => (
+            <button
+              key={c.name}
+              type="button"
+              onClick={() => {
+                const nextCat = selectedCategory === c.name ? 'ALL' : c.name;
+                setSelectedCategory(nextCat);
+                setSelectedBrand('ALL');
+                setProfitFilter('ALL');
+                setCurrentPage(1);
+              }}
+              className={`px-2.5 py-1 rounded-lg font-semibold transition cursor-pointer flex items-center gap-1.5 border ${
+                selectedCategory === c.name
+                  ? 'bg-indigo-700 text-white border-indigo-800 shadow-xs'
+                  : 'bg-indigo-50/70 hover:bg-indigo-100 text-indigo-950 border-indigo-200'
+              }`}
+            >
+              <span>{c.name}</span>
+              <span className={`font-mono text-[10px] px-1 rounded ${selectedCategory === c.name ? 'bg-indigo-800 text-indigo-100' : 'bg-white/80 text-indigo-800 font-bold'}`}>
+                {c.count.toLocaleString('en-IN')}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        {/* Row 2b: Mouse-friendly Brand Filter Bar (Scoped to Selected Category) */}
         <BrandFilterBar
           brands={brandsList}
           selectedBrand={selectedBrand}
           onSelectBrand={(brand) => { setSelectedBrand(brand); setProfitFilter('ALL'); setCurrentPage(1); }}
-          totalPartsCount={viewMode === 'REGULAR' ? regularCount : allItems.length}
+          totalPartsCount={categoryFilteredPool.length}
+          settings={settings}
+          selectedCategory={selectedCategory}
           onAddNewBrand={(newBrand) => {
             if (onRefreshData) onRefreshData();
             setSelectedBrand(newBrand);
@@ -508,8 +585,8 @@ export default function PriceCatalog({
               type="text"
               placeholder={
                 viewMode === 'REGULAR'
-                  ? `Search ${selectedBrand !== 'ALL' ? selectedBrand : 'Store'} Regular Items by Part #, Old SKU, Description, HSN...`
-                  : `Search Master Catalog (${allItems.length.toLocaleString('en-IN')} parts) by New/Old SKU, Name, Brand...`
+                  ? `Search ${selectedBrand !== 'ALL' ? selectedBrand : (selectedCategory !== 'ALL' ? selectedCategory : 'Store')} Regular Items by Part #, Old SKU, Description, Location, HSN...`
+                  : `Search Master Catalog (${allItems.length.toLocaleString('en-IN')} parts) by New/Old SKU, Name, Brand, Location...`
               }
               value={search}
               onChange={(e) => { setSearch(e.target.value); setCurrentPage(1); }}
@@ -552,16 +629,6 @@ export default function PriceCatalog({
               <Printer className="w-3.5 h-3.5 text-slate-500" />
               <span>Print Rates</span>
             </button>
-
-            {isOwner && viewMode === 'REGULAR' && (
-              <button
-                onClick={onOpenRegularlySoldModal}
-                className="px-3.5 py-2 bg-slate-900 hover:bg-slate-800 text-white font-semibold rounded-xl text-xs flex items-center gap-1.5 transition cursor-pointer shadow-xs"
-              >
-                <Sliders className="w-3.5 h-3.5" />
-                <span>Set Regular Prices</span>
-              </button>
-            )}
 
             {isOwner && (
               <button
@@ -615,7 +682,23 @@ export default function PriceCatalog({
               ))}
           </div>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex items-center gap-2 ml-auto flex-wrap">
+            <div className="flex items-center gap-1.5">
+              <MapPin className="w-3.5 h-3.5 text-rose-500" />
+              <select
+                value={locationFilter}
+                onChange={(e) => { setLocationFilter(e.target.value); setCurrentPage(1); }}
+                className="bg-white hover:bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1 text-xs font-semibold text-slate-800 focus:outline-none focus:border-blue-600 transition cursor-pointer"
+                title="Filter spare parts by stock rack / location"
+              >
+                <option value="ALL">All Locations</option>
+                {locationOptions.map(loc => (
+                  <option key={loc} value={loc}>{loc}</option>
+                ))}
+                <option value="__UNASSIGNED__">No Location Set</option>
+              </select>
+            </div>
+
             <span className="text-slate-400 font-semibold uppercase tracking-wider text-[11px]">Sort:</span>
             <select
               value={sortBy}
@@ -624,6 +707,7 @@ export default function PriceCatalog({
             >
               <option value="partCode_asc">Part Code (A-Z)</option>
               <option value="description_asc">Description (A-Z)</option>
+              <option value="location_asc">Location (A-Z)</option>
               <option value="final_desc">Customer Price (High to Low)</option>
               <option value="final_asc">Customer Price (Low to High)</option>
               {isOwner && <option value="profit_desc">Net Profit (Highest ₹)</option>}
@@ -974,6 +1058,12 @@ export default function PriceCatalog({
                                     </span>
                                   )}
 
+                                  {item.location && !activeColumns.some(c => c.id === 'location') && (
+                                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-rose-50 text-rose-800 border border-rose-200 inline-flex items-center gap-0.5">
+                                      <MapPin className="w-2.5 h-2.5" /> {item.location}
+                                    </span>
+                                  )}
+
                                   {viewMode === 'ALL' && isRegular && (
                                     <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-900 border border-amber-200 flex items-center gap-0.5">
                                       <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-500" /> Regular
@@ -1026,6 +1116,28 @@ export default function PriceCatalog({
                                 <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200">
                                   {item.brand || 'MG India'}
                                 </span>
+                              </td>
+                            );
+
+                          case 'category':
+                            return (
+                              <td key={col.id} className="py-2.5 px-3 whitespace-nowrap">
+                                <span className="text-[11px] font-semibold px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-800 border border-indigo-200">
+                                  {resolveProductCategory(item, settings)}
+                                </span>
+                              </td>
+                            );
+
+                          case 'location':
+                            return (
+                              <td key={col.id} className="py-2.5 px-3 whitespace-nowrap">
+                                {item.location ? (
+                                  <span className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-rose-50 text-rose-800 border border-rose-200 inline-flex items-center gap-1">
+                                    <MapPin className="w-3 h-3" /> {item.location}
+                                  </span>
+                                ) : (
+                                  <span className="text-slate-300">—</span>
+                                )}
                               </td>
                             );
 

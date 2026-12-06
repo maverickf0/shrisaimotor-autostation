@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   BatteryCharging, Plus, Search, ShieldCheck, User, Phone, X, Tag, RefreshCw,
   FileCheck2, ShieldAlert, Printer, Edit3, FileSpreadsheet, ArrowUp, ArrowDown,
-  Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, Archive
+  Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, ChevronRight, Archive, FileText, Package
 } from 'lucide-react';
 import {
   fetchBatterySalesApi,
@@ -11,13 +11,61 @@ import {
   deleteBatterySaleApi,
   claimBatteryWarrantyApi,
   exportBatteryExcelApi,
+  addProductManualApi,
   updateGlobalSettings,
   searchArchivesApi
 } from '../api';
 import ConfirmModal from './ConfirmModal';
+import AddProductModal from './AddProductModal';
 import ExideClaimSheet from './ExideClaimSheet';
-import { previewOrPrint } from '../utils/printHelper';
+import CustomSelectField from './CustomSelectField';
+import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps } from '../utils/modalHelper';
+import { formatTypedDate } from '../utils/dateHelper';
+
+const DEFAULT_VEHICLE_TYPES = [
+  'Tractor',
+  'Car / SUV',
+  'Truck / Commercial',
+  'Harvester',
+  'Rotavator / Implement',
+  '2-Wheeler',
+  '3-Wheeler / Auto',
+  'Inverter / Home UPS'
+];
+
+const DEFAULT_VEHICLE_MODELS = [
+  'Mahindra 575 DI',
+  'Mahindra Arjun 555 DI',
+  'Swaraj 744 FE',
+  'Swaraj 855 FE',
+  'John Deere 5310',
+  'Sonalika DI 750 III',
+  'Eicher 380',
+  'Farmtrac 60',
+  'New Holland 3630',
+  'Mahindra Bolero Pickup',
+  'Tata Ace Gold',
+  'Maruti Swift / Dzire'
+];
+
+const IGNORED_REPL_SERIALS = new Set(['N/A', 'NA', 'NONE', 'PENDING', 'NOT GIVEN', 'NOT GIVEN (PENDING)', 'NO REPL']);
+
+const isValidReplacementSerial = (sn) => {
+  const clean = String(sn || '').trim().toUpperCase();
+  return Boolean(clean && !IGNORED_REPL_SERIALS.has(clean));
+};
+
+const isReplPanelOpen = (toggleMap, idx, u) => {
+  if (toggleMap && toggleMap[idx] !== undefined) return Boolean(toggleMap[idx]);
+  return Boolean(
+    u?.replacementBatteryModel ||
+    u?.replacementBatteryAh ||
+    u?.replacementBatterySerial ||
+    u?.replacementBatterySaleDate ||
+    Number(u?.replacementBatteryAmount) > 0
+  );
+};
 
 const CHALAN_FIELDS = [
   { key: 'billNumber', label: 'Bill Number', sortable: true },
@@ -27,6 +75,9 @@ const CHALAN_FIELDS = [
   { key: 'customerAddress', label: 'Address', sortable: false },
   { key: 'customerPhone', label: 'Mobile Number', sortable: false },
   { key: 'batteryFitment', label: 'Battery Fitment', sortable: true },
+  { key: 'vehicleType', label: 'Vehicle Type', sortable: true },
+  { key: 'vehicleModel', label: 'Vehicle Model', sortable: true },
+  { key: 'vehicleNumber', label: 'Vehicle Reg #', sortable: true },
   { key: 'batteryModel', label: 'Battery Model', sortable: true },
   { key: 'serialNumber', label: 'Battery Serial No.', sortable: true },
   { key: 'warranty', label: 'Warranty', sortable: false },
@@ -323,9 +374,11 @@ function BatteryModelAutocomplete({
   placeholder = 'Type to search battery model (e.g. XP880, MLDIN50)...',
   saveToCustomList,
   onToggleSaveCustom,
+  onRegisterProduct,
   compact = false
 }) {
   const [isOpen, setIsOpen] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(-1);
   const wrapRef = useRef(null);
 
   useEffect(() => {
@@ -360,13 +413,44 @@ function BatteryModelAutocomplete({
         <input
           type="text"
           value={value || ''}
-          onFocus={() => setIsOpen(true)}
+          onFocus={() => {
+            setIsOpen(true);
+            setHighlightIdx(-1);
+          }}
           onChange={(e) => {
             onChangeValue(e.target.value);
             setIsOpen(true);
+            setHighlightIdx(-1);
           }}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') setIsOpen(false);
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              if (!isOpen) setIsOpen(true);
+              if (filtered.length > 0) setHighlightIdx(prev => (prev < filtered.length - 1 ? prev + 1 : 0));
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (!isOpen) setIsOpen(true);
+              if (filtered.length > 0) setHighlightIdx(prev => (prev > 0 ? prev - 1 : filtered.length - 1));
+              return;
+            }
+            if (e.key === 'Enter' && isOpen) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (highlightIdx >= 0 && filtered[highlightIdx]) {
+                onPickOption(filtered[highlightIdx]);
+              }
+              setIsOpen(false);
+              setHighlightIdx(-1);
+              return;
+            }
+            if (e.key === 'Escape' && isOpen) {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsOpen(false);
+              setHighlightIdx(-1);
+            }
           }}
           placeholder={placeholder}
           autoComplete="off"
@@ -407,13 +491,30 @@ function BatteryModelAutocomplete({
             <span>{trimmed ? `${filtered.length} matching battery model${filtered.length === 1 ? '' : 's'}` : `${options.length} Battery Models Only`}</span>
             <button type="button" onClick={() => setIsOpen(false)} className="text-zinc-400 hover:text-zinc-700">Close</button>
           </div>
+          {onRegisterProduct && trimmed.length >= 2 && !hasExactMatch && (
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setIsOpen(false);
+                onRegisterProduct(trimmed);
+              }}
+              className="w-full text-left px-3 py-2 bg-blue-50 hover:bg-blue-100 border-b border-blue-200 text-blue-800 text-[11px] font-bold flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Register &quot;{trimmed.toUpperCase()}&quot; in Product Catalog</span>
+              </span>
+              <span className="text-[10px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold shrink-0">Open Modal</span>
+            </button>
+          )}
           {filtered.length === 0 ? (
             <div className="p-3 text-xs text-zinc-500">
-              No saved or list battery matched <strong className="text-zinc-800">"{trimmed}"</strong>. Keep typing to use it as a custom battery model.
+              No saved or list battery matched <strong className="text-zinc-800">&quot;{trimmed}&quot;</strong>. {onRegisterProduct ? 'Click above to register as a new product or keep typing.' : 'Keep typing to use it as a custom battery model.'}
             </div>
           ) : (
             <ul className="divide-y divide-zinc-100">
-              {filtered.map((opt) => (
+              {filtered.map((opt, idx) => (
                 <li key={opt.id}>
                   <button
                     type="button"
@@ -421,8 +522,11 @@ function BatteryModelAutocomplete({
                       e.preventDefault();
                       onPickOption(opt);
                       setIsOpen(false);
+                      setHighlightIdx(-1);
                     }}
-                    className="w-full text-left px-3 py-2 hover:bg-amber-50 transition-colors flex items-center justify-between gap-2"
+                    className={`w-full text-left px-3 py-2 transition-colors flex items-center justify-between gap-2 ${
+                      highlightIdx === idx ? 'bg-amber-100' : 'hover:bg-amber-50'
+                    }`}
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
@@ -455,6 +559,19 @@ function BatteryModelAutocomplete({
         </div>
       )}
 
+      {onRegisterProduct && trimmed.length >= 2 && !hasExactMatch && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onRegisterProduct(trimmed)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold cursor-pointer"
+          >
+            <Plus className="w-3 h-3" />
+            <span>&quot;{trimmed.toUpperCase()}&quot; not in catalog — Register as New Battery Product</span>
+          </button>
+        </div>
+      )}
+
       {onToggleSaveCustom && trimmed && !hasExactMatch && (
         <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-600 cursor-pointer mt-1.5">
           <input
@@ -464,6 +581,554 @@ function BatteryModelAutocomplete({
           />
           <span>Save "{trimmed}" to Custom Battery Model List for reuse</span>
         </label>
+      )}
+    </div>
+  );
+}
+
+const OTHER_CHALAN_KW_RE = /\b(inverter|iups|home\s*ups|ups|terminal|trolley|distilled|water|acid|clamp|lug|cable|wire|harness)\b/i;
+
+const emptyOtherItemDraft = (preset = {}) => ({
+  itemId: null,
+  partCode: preset.partCode || '',
+  name: preset.name || '',
+  category: preset.category || '',
+  qty: Number(preset.qty) || 1,
+  rate: preset.rate !== undefined ? preset.rate : '',
+  amount: preset.amount !== undefined ? preset.amount : '',
+  serialNumber: preset.serialNumber || '',
+  warranty: preset.warranty || '',
+  notes: preset.notes || ''
+});
+
+function OtherItemAutocomplete({
+  value,
+  onChangeValue,
+  onPickOption,
+  options = [],
+  placeholder = 'Search Inverter / Terminal / Part or type manually...',
+  onRegisterProduct
+}) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [highlightIdx, setHighlightIdx] = useState(-1);
+  const wrapRef = useRef(null);
+
+  useEffect(() => {
+    const handleOutside = (e) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, []);
+
+  const filtered = useMemo(() => {
+    const q = String(value || '').trim().toLowerCase();
+    if (!q) return options.slice(0, 80);
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return options
+      .filter((opt) => {
+        const hay = `${opt.name} ${opt.partCode || ''} ${opt.description || ''} ${opt.brand || ''} ${opt.category || ''} ${opt.warranty || ''}`.toLowerCase();
+        return tokens.every((t) => hay.includes(t));
+      })
+      .slice(0, 80);
+  }, [options, value]);
+
+  const trimmed = String(value || '').trim();
+  const hasExactMatch = trimmed && options.some(
+    (o) => o.name.toLowerCase() === trimmed.toLowerCase() || (o.partCode && o.partCode.toLowerCase() === trimmed.toLowerCase())
+  );
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <div className="relative flex items-center">
+        <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 pointer-events-none" />
+        <input
+          type="text"
+          value={value || ''}
+          onFocus={() => {
+            setIsOpen(true);
+            setHighlightIdx(-1);
+          }}
+          onChange={(e) => {
+            onChangeValue(e.target.value);
+            setIsOpen(true);
+            setHighlightIdx(-1);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              if (!isOpen) setIsOpen(true);
+              if (filtered.length > 0) setHighlightIdx(prev => (prev < filtered.length - 1 ? prev + 1 : 0));
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              if (!isOpen) setIsOpen(true);
+              if (filtered.length > 0) setHighlightIdx(prev => (prev > 0 ? prev - 1 : filtered.length - 1));
+              return;
+            }
+            if (e.key === 'Enter' && isOpen) {
+              e.preventDefault();
+              e.stopPropagation();
+              if (highlightIdx >= 0 && filtered[highlightIdx]) {
+                onPickOption(filtered[highlightIdx]);
+              }
+              setIsOpen(false);
+              setHighlightIdx(-1);
+              return;
+            }
+            if (e.key === 'Escape' && isOpen) {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsOpen(false);
+              setHighlightIdx(-1);
+            }
+          }}
+          placeholder={placeholder}
+          autoComplete="off"
+          className="w-full border border-zinc-300 focus:border-blue-600 rounded-xl pl-8 pr-12 py-1.5 font-semibold text-zinc-900 bg-white focus:outline-none"
+        />
+        <div className="absolute right-2 flex items-center gap-0.5">
+          {value && (
+            <button
+              type="button"
+              onClick={() => {
+                onChangeValue('');
+                setIsOpen(true);
+              }}
+              title="Clear item"
+              className="p-1 text-zinc-400 hover:text-zinc-700 rounded cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setIsOpen((o) => !o)}
+            title="Show inverters & accessories list"
+            className="p-1 text-zinc-500 hover:text-zinc-800 rounded cursor-pointer"
+          >
+            <ChevronDown className={`w-4 h-4 transition-transform ${isOpen ? 'rotate-180' : ''}`} />
+          </button>
+        </div>
+      </div>
+
+      {isOpen && (
+        <div className="absolute left-0 right-0 mt-1 bg-white border border-zinc-200 rounded-xl shadow-xl z-50 max-h-60 overflow-y-auto">
+          <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-zinc-500 sticky top-0">
+            <span>{trimmed ? `${filtered.length} matching item${filtered.length === 1 ? '' : 's'}` : `Catalog & Inverters (${options.length})`}</span>
+            <button type="button" onClick={() => setIsOpen(false)} className="text-zinc-400 hover:text-zinc-700 cursor-pointer">Close</button>
+          </div>
+          {onRegisterProduct && trimmed.length >= 2 && !hasExactMatch && (
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setIsOpen(false);
+                onRegisterProduct(trimmed);
+              }}
+              className="w-full text-left px-3 py-2 bg-blue-50 hover:bg-blue-100 border-b border-blue-200 text-blue-800 text-[11px] font-bold flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5">
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>Register &quot;{trimmed.toUpperCase()}&quot; in Product Catalog</span>
+              </span>
+              <span className="text-[10px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold shrink-0">Open Modal</span>
+            </button>
+          )}
+          {filtered.length === 0 ? (
+            <div className="p-3 text-xs text-zinc-500">
+              No catalog item matched <strong className="text-zinc-800">&quot;{trimmed}&quot;</strong>. Keep typing to include manually on this Chalan.
+            </div>
+          ) : (
+            <ul className="divide-y divide-zinc-100">
+              {filtered.map((opt, idx) => (
+                <li key={opt.id}>
+                  <button
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      onPickOption(opt);
+                      setIsOpen(false);
+                      setHighlightIdx(-1);
+                    }}
+                    className={`w-full text-left px-3 py-2 transition-colors flex items-center justify-between gap-2 cursor-pointer ${
+                      highlightIdx === idx ? 'bg-blue-100' : 'hover:bg-blue-50/70'
+                    }`}
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-zinc-900 text-xs">{opt.name}</span>
+                        {opt.partCode && opt.partCode !== opt.name && (
+                          <span className="font-mono text-[10px] text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">{opt.partCode}</span>
+                        )}
+                        {opt.category && (
+                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase ${opt.isPriority ? 'bg-indigo-100 text-indigo-800' : 'bg-zinc-100 text-zinc-700'}`}>
+                            {opt.category}
+                          </span>
+                        )}
+                        {opt.warranty && (
+                          <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                            {opt.warranty}
+                          </span>
+                        )}
+                      </div>
+                      {(opt.brand || opt.description) && (
+                        <div className="text-[11px] text-zinc-500 truncate mt-0.5">
+                          {opt.brand}{opt.brand && opt.description && opt.description !== opt.name ? ' · ' : ''}{opt.description !== opt.name ? opt.description : ''}
+                        </div>
+                      )}
+                    </div>
+                    {Number(opt.rate) > 0 && (
+                      <span className="text-xs font-mono font-bold text-emerald-700 shrink-0">
+                        ₹{formatRs(opt.rate)}
+                      </span>
+                    )}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {onRegisterProduct && trimmed.length >= 2 && !hasExactMatch && (
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => onRegisterProduct(trimmed)}
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold cursor-pointer"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Save &quot;{trimmed.toUpperCase()}&quot; to Catalog</span>
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ChalanOtherItemsSection({
+  items = [],
+  options = [],
+  onAddItem,
+  onUpdateItem,
+  onPickOption,
+  onRemoveItem,
+  onRegisterItemProduct
+}) {
+  return (
+    <div className="space-y-2.5 border-t border-zinc-100 pt-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
+            <Package className="w-4 h-4" />
+          </div>
+          <div>
+            <div className="font-extrabold text-zinc-900 text-xs flex items-center gap-1.5">
+              <span>Other Items — Inverters, Terminals &amp; Accessories</span>
+              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+                {items.length} {items.length === 1 ? 'item' : 'items'}
+              </span>
+            </div>
+            <div className="text-[10px] text-zinc-500">
+              Pick from Catalog (e.g. Inverters) or type manually (Terminals, Water, Trolley)
+            </div>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onAddItem({ category: 'Inverter', name: '' })}
+            className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-lg text-[11px] font-bold cursor-pointer"
+          >
+            + Inverter
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddItem({ name: 'Battery Terminals (Pair)', category: 'Terminal', qty: 1, rate: '' })}
+            className="px-2.5 py-1 bg-white hover:bg-zinc-100 text-zinc-700 border border-zinc-300 rounded-lg text-[11px] font-bold cursor-pointer"
+          >
+            + Terminals
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddItem({ name: 'Distilled Water (5L)', category: 'Accessory', qty: 1, rate: '' })}
+            className="px-2.5 py-1 bg-white hover:bg-zinc-100 text-zinc-700 border border-zinc-300 rounded-lg text-[11px] font-bold cursor-pointer"
+          >
+            + Water
+          </button>
+          <button
+            type="button"
+            onClick={() => onAddItem({})}
+            className="px-2.5 py-1 bg-zinc-900 hover:bg-zinc-800 text-white rounded-lg text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3 h-3" /> Add Item
+          </button>
+        </div>
+      </div>
+
+      {items.length > 0 && (
+        <div className="space-y-2.5">
+          {items.map((item, oIdx) => {
+            const qty = Math.max(1, Number(item.qty) || 1);
+            const rate = Number(item.rate) || 0;
+            const rowAmt = Number(item.amount !== '' && item.amount !== undefined ? item.amount : qty * rate) || 0;
+            return (
+              <div key={item.itemId || oIdx} className="border border-indigo-200/80 bg-indigo-50/25 rounded-2xl p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono font-extrabold text-[11px] text-indigo-800 bg-indigo-50 px-2 py-0.5 rounded-lg border border-indigo-200">
+                    Other Item #{oIdx + 1}{item.category ? ` • ${item.category}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveItem(oIdx)}
+                    className="text-[11px] font-bold text-red-600 hover:underline flex items-center gap-0.5 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" /> Remove
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start">
+                  <div className="sm:col-span-5 space-y-1">
+                    <label className="font-bold text-zinc-700 block text-[11px]">Item Name / Model (List or Manual) *</label>
+                    <OtherItemAutocomplete
+                      value={item.name}
+                      onChangeValue={(val) => onUpdateItem(oIdx, { name: val, partCode: '' })}
+                      onPickOption={(opt) => onPickOption(oIdx, opt)}
+                      options={options}
+                      onRegisterProduct={() => onRegisterItemProduct(oIdx)}
+                    />
+                  </div>
+                  <div className="sm:col-span-2 space-y-1">
+                    <label className="font-bold text-zinc-700 block text-[11px]">Qty</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={item.qty}
+                      onChange={(e) => {
+                        const nextQty = Math.max(1, Number(e.target.value) || 1);
+                        onUpdateItem(oIdx, {
+                          qty: e.target.value,
+                          amount: Number((nextQty * (Number(item.rate) || 0)).toFixed(2))
+                        });
+                      }}
+                      className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 text-center font-mono font-bold text-zinc-900"
+                    />
+                  </div>
+                  <div className="sm:col-span-3 space-y-1">
+                    <label className="font-bold text-emerald-900 block text-[11px]">Unit Price / Paid (₹)</label>
+                    <input
+                      type="number"
+                      step="any"
+                      placeholder="0"
+                      value={item.rate}
+                      onChange={(e) => {
+                        const nextRate = Number(e.target.value) || 0;
+                        onUpdateItem(oIdx, {
+                          rate: e.target.value,
+                          amount: Number((qty * nextRate).toFixed(2))
+                        });
+                      }}
+                      className="w-full bg-emerald-50/70 border border-emerald-300 rounded-xl px-2.5 py-1.5 font-mono font-bold text-emerald-950"
+                    />
+                  </div>
+                  <div className="sm:col-span-2 space-y-1">
+                    <label className="font-bold text-zinc-500 block text-[11px]">Subtotal (₹)</label>
+                    <div className="w-full bg-zinc-100 border border-zinc-200 rounded-xl px-2.5 py-1.5 font-mono font-black text-zinc-900 text-right">
+                      ₹{formatRs(rowAmt)}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="font-semibold text-zinc-600 block text-[10px]">Serial # (Optional — for Inverters)</label>
+                    <input
+                      type="text"
+                      placeholder="Optional Serial #"
+                      value={item.serialNumber || ''}
+                      onChange={(e) => onUpdateItem(oIdx, { serialNumber: e.target.value })}
+                      className="w-full bg-white border border-zinc-200 rounded-xl px-2.5 py-1 font-mono font-semibold uppercase text-zinc-900"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-zinc-600 block text-[10px]">Warranty (Optional)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. 24M"
+                      value={item.warranty || ''}
+                      onChange={(e) => onUpdateItem(oIdx, { warranty: e.target.value })}
+                      className="w-full bg-white border border-zinc-200 rounded-xl px-2.5 py-1 font-mono text-zinc-900"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-semibold text-zinc-600 block text-[10px]">Category / Note (Optional)</label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Inverter, Brass Terminal..."
+                      value={item.category || ''}
+                      onChange={(e) => onUpdateItem(oIdx, { category: e.target.value })}
+                      className="w-full bg-white border border-zinc-200 rounded-xl px-2.5 py-1 text-zinc-900"
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InlineSlabChartEditor({
+  matchedChart,
+  freeMonths,
+  prorataMonths,
+  totalMonths,
+  runningMonth,
+  stage,
+  onUpdateSlabField,
+  onAddSlab,
+  onRemoveSlab,
+  onCreateCustomChart,
+  onResetDefaults,
+  onOpenFullCalculator
+}) {
+  return (
+    <div
+      data-testid="inline-slab-chart-editor"
+      className="bg-blue-50/60 border border-blue-200 rounded-xl p-3 space-y-2.5 text-[11px]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-200/70 pb-2">
+        <div>
+          <div className="font-extrabold text-blue-950 flex items-center gap-1.5">
+            <span>{matchedChart ? matchedChart.label : `No Slab Chart Matched (${freeMonths}F + ${prorataMonths}P)`}</span>
+          </div>
+          <div className="text-[10px] font-mono text-blue-800 mt-0.5 flex flex-wrap gap-2">
+            <span>Free: Mo 1–{freeMonths}</span>
+            <span>•</span>
+            <span>{prorataMonths > 0 ? `Pro-Rata Range: Mo ${freeMonths + 1}–${totalMonths}` : 'No Pro-Rata Window'}</span>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {matchedChart && (
+            <button
+              type="button"
+              onClick={() => onAddSlab(matchedChart.id)}
+              className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-[10px] cursor-pointer"
+            >
+              + Add Slab
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onResetDefaults}
+            className="px-2 py-1 bg-white hover:bg-zinc-100 text-zinc-700 border border-zinc-200 font-semibold rounded-lg text-[10px] cursor-pointer"
+          >
+            Reset Defaults
+          </button>
+          {onOpenFullCalculator && (
+            <button
+              type="button"
+              onClick={onOpenFullCalculator}
+              className="px-2 py-1 bg-white hover:bg-zinc-100 text-blue-700 border border-blue-200 font-semibold rounded-lg text-[10px] cursor-pointer"
+            >
+              Open Full Calc
+            </button>
+          )}
+        </div>
+      </div>
+
+      {matchedChart ? (
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-12 gap-1.5 px-2 text-[9px] font-bold uppercase text-blue-900">
+            <span className="col-span-3">From Mo.</span>
+            <span className="col-span-3">To Mo.</span>
+            <span className="col-span-4">Discount %</span>
+            <span className="col-span-2 text-right">Action</span>
+          </div>
+          {(matchedChart.slabs || []).map((sl, idx) => {
+            const isActiveTier = stage === 'PRORATA' &&
+              runningMonth >= Number(sl.fromMonth) &&
+              runningMonth <= Number(sl.toMonth);
+            return (
+              <div
+                key={idx}
+                className={`grid grid-cols-12 gap-1.5 items-center p-1.5 rounded-lg border font-mono ${
+                  isActiveTier
+                    ? 'bg-amber-100 border-amber-400 text-amber-950'
+                    : 'bg-white border-blue-100 text-zinc-800'
+                }`}
+              >
+                <div className="col-span-3">
+                  <input
+                    type="number"
+                    min="1"
+                    value={sl.fromMonth}
+                    onChange={(e) => onUpdateSlabField(matchedChart.id, idx, 'fromMonth', e.target.value)}
+                    aria-label={`Slab ${idx + 1} From Month`}
+                    className="w-full bg-zinc-50 border border-zinc-300 rounded px-1.5 py-1 font-bold text-xs"
+                  />
+                </div>
+                <div className="col-span-3">
+                  <input
+                    type="number"
+                    min="1"
+                    value={sl.toMonth}
+                    onChange={(e) => onUpdateSlabField(matchedChart.id, idx, 'toMonth', e.target.value)}
+                    aria-label={`Slab ${idx + 1} To Month`}
+                    className="w-full bg-zinc-50 border border-zinc-300 rounded px-1.5 py-1 font-bold text-xs"
+                  />
+                </div>
+                <div className="col-span-4 flex items-center gap-1">
+                  <input
+                    type="number"
+                    min="0"
+                    max="100"
+                    value={sl.discountPct}
+                    onChange={(e) => onUpdateSlabField(matchedChart.id, idx, 'discountPct', e.target.value)}
+                    aria-label={`Slab ${idx + 1} Discount %`}
+                    className="w-full bg-zinc-50 border border-blue-300 rounded px-1.5 py-1 font-bold text-emerald-800 text-xs"
+                  />
+                  <span className="text-[10px] font-bold text-zinc-500">%</span>
+                </div>
+                <div className="col-span-2 flex items-center justify-end gap-1">
+                  {isActiveTier && (
+                    <span className="text-[9px] font-extrabold bg-amber-500 text-white px-1 rounded">NOW</span>
+                  )}
+                  <button
+                    type="button"
+                    disabled={(matchedChart.slabs || []).length <= 1}
+                    onClick={() => onRemoveSlab(matchedChart.id, idx)}
+                    title="Remove slab row"
+                    className="px-1.5 py-0.5 text-red-600 hover:bg-red-50 rounded disabled:opacity-30 font-bold cursor-pointer"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className="bg-white border border-blue-200 rounded-xl p-3 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-zinc-700 text-[11px]">
+            Create an editable Pro-Rata slab table for <strong>{freeMonths}F + {prorataMonths}P</strong> right here:
+          </span>
+          <button
+            type="button"
+            disabled={prorataMonths <= 0}
+            onClick={() => onCreateCustomChart({ freeMonths, prorataMonths })}
+            className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 disabled:opacity-40 text-white font-bold rounded-lg text-[11px] cursor-pointer"
+          >
+            + Create Slab Chart ({freeMonths}F + {prorataMonths}P)
+          </button>
+        </div>
       )}
     </div>
   );
@@ -524,7 +1189,10 @@ export default function BatteryTracker({
 
   // Modals
   const [showNewModal, setShowNewModal] = useState(false);
+  const [expandedReplUnits, setExpandedReplUnits] = useState({}); // { [idx]: boolean } for collapsible trade-in/repl fields
+  const [expandedEditReplUnits, setExpandedEditReplUnits] = useState({}); // { [idx]: boolean } in Edit Chalan modal
   const [detailModalSale, setDetailModalSale] = useState(null);
+  const [inlineProrata, setInlineProrata] = useState(null); // { unitIdx, saleDate, claimDate, mrp, freeMonths, prorataMonths, convention, calcMethod }
   const [isEditingDetail, setIsEditingDetail] = useState(false);
   const [editDraft, setEditDraft] = useState(null);
   const [printChalanSale, setPrintChalanSale] = useState(null);
@@ -533,9 +1201,14 @@ export default function BatteryTracker({
   const [claimNotes, setClaimNotes] = useState('');
   const [claimDecisionStatus, setClaimDecisionStatus] = useState('PENDING'); // 'PENDING' | 'APPROVED' | 'REJECTED'
   const [claimTicketNo, setClaimTicketNo] = useState('');
+  const [claimReplModel, setClaimReplModel] = useState('');
   const [claimReplSerial, setClaimReplSerial] = useState('');
   const [claimReplSaleDate, setClaimReplSaleDate] = useState('');
+  const [claimReplPrice, setClaimReplPrice] = useState('');
   const [claimRecordStatus, setClaimRecordStatus] = useState('CLAIMED'); // 'CLAIMED' | 'ACTIVE'
+  const chalanNumberInputRef = useRef(null);
+  const [newBatteryPrompt, setNewBatteryPrompt] = useState(null); // { mode: 'create' | 'edit', pendingPayload, units: [...] }
+  const [registerBatteryProductModal, setRegisterBatteryProductModal] = useState(null); // { targetMode, unitIdx, fromSavePrompt, initialValues }
   const [addingSiblingSerial, setAddingSiblingSerial] = useState('');
   const [showAddSiblingBox, setShowAddSiblingBox] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
@@ -565,8 +1238,11 @@ export default function BatteryTracker({
     capacityAh: '',
     serialNumber: '',
     warranty: '45G + 20P',
+    freeMonths: null,
+    proRataMonths: null,
     paidAmount: '',
     mrp: '',
+    replacementBatteryModel: '',
     replacementBatteryAh: '',
     replacementBatterySerial: '',
     replacementBatterySaleDate: '',
@@ -587,9 +1263,34 @@ export default function BatteryTracker({
     customerPhone: '',
     batteryFitment: (settings?.batteryFitments && settings.batteryFitments[0]) || 'Tractor',
     customFitmentInput: '',
-    batteries: [emptyBatteryUnitDraft()]
+    vehicleType: '',
+    vehicleModel: '',
+    vehicleNumber: '',
+    batteries: [emptyBatteryUnitDraft()],
+    otherItems: []
   });
   const [formState, setFormState] = useState(emptyForm);
+
+  const vehicleTypeOptions = Array.isArray(settings?.vehicleTypes) && settings.vehicleTypes.length > 0
+    ? settings.vehicleTypes
+    : DEFAULT_VEHICLE_TYPES;
+  const vehicleModelOptions = Array.isArray(settings?.vehicleModels) && settings.vehicleModels.length > 0
+    ? settings.vehicleModels
+    : DEFAULT_VEHICLE_MODELS;
+
+  const handleSaveCustomVehicleOption = async (settingKey, fallbackList, newValue) => {
+    const clean = String(newValue || '').trim();
+    if (!clean) return;
+    const base = Array.isArray(settings?.[settingKey]) && settings[settingKey].length > 0
+      ? settings[settingKey]
+      : fallbackList;
+    if (base.some(v => String(v || '').trim().toLowerCase() === clean.toLowerCase())) return;
+    await updateGlobalSettings({
+      ...settings,
+      [settingKey]: [...base, clean]
+    });
+    if (onRefreshData) await onRefreshData();
+  };
 
   // Pro-Rata Calculator State
   const [calcModel, setCalcModel] = useState('');
@@ -605,6 +1306,18 @@ export default function BatteryTracker({
   useEffect(() => {
     loadSales();
   }, []);
+
+  useEffect(() => {
+    if (showNewModal) {
+      const t = setTimeout(() => {
+        if (chalanNumberInputRef.current) {
+          chalanNumberInputRef.current.focus();
+          if (typeof chalanNumberInputRef.current.select === 'function') chalanNumberInputRef.current.select();
+        }
+      }, 60);
+      return () => clearTimeout(t);
+    }
+  }, [showNewModal]);
 
   useEffect(() => {
     if (Array.isArray(settings?.batteryChalanColumns) && settings.batteryChalanColumns.length > 0) {
@@ -672,6 +1385,72 @@ export default function BatteryTracker({
     return [...customOpts, ...fromCatalog];
   }, [settings?.batteryModels, allProducts]);
 
+  // Catalog + Priority Inverters / Terminals / Accessories for Chalan "Other Items" picker
+  const otherItemCatalogOptions = useMemo(() => {
+    const prods = Object.values(allProducts || {});
+    const mapped = prods
+      .filter(p => p && p.partCode)
+      .map(p => {
+        const hay = `${p.partCode || ''} ${p.description || ''} ${p.category || ''}`;
+        const isPriority = OTHER_CHALAN_KW_RE.test(hay) && !isBatteryCatalogProduct(p);
+        const isInverter = /\b(inverter|iups|home\s*ups|ups)\b/i.test(hay);
+        return {
+          id: `OTH:${p.partCode}`,
+          partCode: String(p.partCode || '').trim(),
+          name: String(p.description || p.partCode || '').trim(),
+          description: p.description || '',
+          brand: p.brand || '',
+          category: p.category || (isInverter ? 'Inverter' : (isPriority ? 'Accessory' : '')),
+          rate: Number(p.finalPriceWithTax || p.mrp || 0),
+          warranty: p.warranty || '',
+          isPriority: isPriority || isInverter
+        };
+      });
+    mapped.sort((a, b) => {
+      if (a.isPriority !== b.isPriority) return a.isPriority ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+    return mapped;
+  }, [allProducts]);
+
+  const handleOtherItemChange = (isEdit, oIdx, patch) => {
+    const setter = isEdit ? setEditDraft : setFormState;
+    setter(prev => ({
+      ...prev,
+      otherItems: (prev.otherItems || []).map((it, idx) => (idx === oIdx ? { ...it, ...patch } : it))
+    }));
+  };
+
+  const handleAddOtherItem = (isEdit, preset = {}) => {
+    const setter = isEdit ? setEditDraft : setFormState;
+    setter(prev => ({
+      ...prev,
+      otherItems: [...(prev.otherItems || []), emptyOtherItemDraft(preset)]
+    }));
+  };
+
+  const handleRemoveOtherItem = (isEdit, oIdx) => {
+    const setter = isEdit ? setEditDraft : setFormState;
+    setter(prev => ({
+      ...prev,
+      otherItems: (prev.otherItems || []).filter((_, idx) => idx !== oIdx)
+    }));
+  };
+
+  const handlePickOtherItemOption = (isEdit, oIdx, opt) => {
+    const current = isEdit ? editDraft?.otherItems?.[oIdx] : formState?.otherItems?.[oIdx];
+    const qty = Math.max(1, Number(current?.qty) || 1);
+    const rate = Number(opt?.rate) || 0;
+    handleOtherItemChange(isEdit, oIdx, {
+      partCode: opt.partCode || '',
+      name: opt.name || opt.partCode || '',
+      category: opt.category || current?.category || '',
+      rate: rate > 0 ? rate : (current?.rate || ''),
+      amount: rate > 0 ? Number((qty * rate).toFixed(2)) : (current?.amount || ''),
+      warranty: opt.warranty || current?.warranty || ''
+    });
+  };
+
   const fitmentOptions = useMemo(() => {
     const base = Array.isArray(settings?.batteryFitments) && settings.batteryFitments.length > 0
       ? settings.batteryFitments
@@ -699,6 +1478,8 @@ export default function BatteryTracker({
           batteryModel: found.name,
           brand: found.brand || u.brand,
           warranty: found.warranty || u.warranty,
+          freeMonths: null,
+          proRataMonths: null,
           capacityAh: found.capacityAh || u.capacityAh,
           mrp: found.mrp || u.mrp,
           paidAmount: found.paidAmount || u.paidAmount || ''
@@ -722,6 +1503,86 @@ export default function BatteryTracker({
     }));
   };
 
+  const allUniqueBrands = useMemo(() => {
+    const prodBrands = Object.values(allProducts || {}).map(p => p?.brand).filter(Boolean);
+    return Array.from(new Set([
+      'Exide', 'Amaron', 'SF Sonic', 'Luminous', 'Microtek', 'MG India', 'Bajaj', 'Bosch', 'Mahindra',
+      ...(settings?.customBrands || []),
+      ...prodBrands
+    ])).sort();
+  }, [allProducts, settings]);
+
+  const isKnownBatteryProduct = (rawModel) => {
+    const clean = String(rawModel || '').trim().toLowerCase();
+    if (!clean || clean === 'custom battery') return true;
+    if (modelCatalogOptions.some(m => String(m.name || '').trim().toLowerCase() === clean)) return true;
+    const upper = clean.toUpperCase();
+    if (allProducts?.[upper]) return true;
+    return Object.values(allProducts || {}).some(p =>
+      (p?.previousPartCodes || []).some(old => String(old || '').trim().toUpperCase() === upper)
+    );
+  };
+
+  const openBatteryProductRegistration = (unitObj, targetMode, unitIdx, fromSavePrompt = false) => {
+    const modelCode = String(unitObj?.batteryModel || '').trim().toUpperCase();
+    const taxList = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0 ? settings.taxSlabs : [];
+    const defaultBatGst = taxList.includes('28%') ? '28%' : (taxList.includes('18%') ? '18%' : (taxList[0] || '28%'));
+    const mrpVal = Number(unitObj?.mrp || unitObj?.paidAmount || 0);
+    setRegisterBatteryProductModal({
+      targetScope: 'battery',
+      targetMode,
+      unitIdx,
+      fromSavePrompt,
+      initialValues: {
+        partCode: modelCode,
+        description: modelCode ? `${modelCode} Battery` : '',
+        brand: unitObj?.brand || 'Exide',
+        category: 'Battery',
+        hsn: '8507',
+        gst: defaultBatGst,
+        warranty: unitObj?.warranty || '',
+        mrp: mrpVal > 0 ? mrpVal : ''
+      }
+    });
+  };
+
+  const openOtherItemProductRegistration = (itemObj, targetMode, oIdx) => {
+    const rawName = String(itemObj?.name || '').trim();
+    const looksInverter = /\b(inverter|iups|ups)\b/i.test(`${rawName} ${itemObj?.category || ''}`);
+    const taxList = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0 ? settings.taxSlabs : [];
+    const defaultGst = taxList.includes('18%') ? '18%' : (taxList[0] || '18%');
+    const mrpVal = Number(itemObj?.rate || 0);
+    setRegisterBatteryProductModal({
+      targetScope: 'other',
+      targetMode,
+      unitIdx: oIdx,
+      fromSavePrompt: false,
+      initialValues: {
+        partCode: rawName.toUpperCase().replace(/\s+/g, '-').slice(0, 24),
+        description: rawName,
+        brand: looksInverter ? 'Exide' : 'MG India',
+        category: itemObj?.category || (looksInverter ? 'Inverter' : ''),
+        hsn: looksInverter ? '8504' : '84329090',
+        gst: defaultGst,
+        warranty: itemObj?.warranty || '',
+        mrp: mrpVal > 0 ? mrpVal : ''
+      }
+    });
+  };
+
+  const executeRecordBatterySale = async (salePayload) => {
+    try {
+      const res = await recordBatterySaleApi(salePayload);
+      if (res && res.success) {
+        setShowNewModal(false);
+        await loadSales();
+        if (onRefreshData) onRefreshData();
+      }
+    } catch (err) {
+      alert('Error registering battery chalan: ' + err.message);
+    }
+  };
+
   const handleRegisterBattery = async (e) => {
     e.preventDefault();
     const rawUnits = Array.isArray(formState.batteries) ? formState.batteries : [];
@@ -742,6 +1603,7 @@ export default function BatteryTracker({
           proRataMonths: parsedW.prorataMonths,
           paidAmount: Number(u.paidAmount) || 0,
           mrp: Number(u.mrp) || Number(u.paidAmount) || 0,
+          replacementBatteryModel: String(u.replacementBatteryModel || '').trim(),
           replacementBatteryAh: String(u.replacementBatteryAh || '').trim(),
           replacementBatterySerial: String(u.replacementBatterySerial || '').trim().toUpperCase(),
           replacementBatterySaleDate: String(u.replacementBatterySaleDate || '').trim(),
@@ -758,43 +1620,86 @@ export default function BatteryTracker({
       ? formState.customFitmentInput.trim()
       : formState.batteryFitment;
 
-    try {
-      const res = await recordBatterySaleApi({
-        billNumber: formState.billNumber.trim(),
-        chalanNumber: formState.chalanNumber.trim(),
-        saleDate: formState.saleDate.trim(),
-        customerName: formState.customerName.trim(),
-        customerAddress: formState.customerAddress.trim(),
-        customerPhone: formState.customerPhone.trim(),
-        batteryFitment: resolvedFitment,
-        batteries: cleanedUnits
+    const cleanedOtherItems = (formState.otherItems || [])
+      .filter(o => String(o?.name || o?.partCode || '').trim())
+      .map(o => {
+        const qty = Math.max(1, Number(o.qty) || 1);
+        const rate = Number(o.rate) || 0;
+        return {
+          ...o,
+          partCode: String(o.partCode || '').trim().toUpperCase(),
+          name: String(o.name || o.partCode || '').trim(),
+          category: String(o.category || '').trim(),
+          qty,
+          rate,
+          amount: Number((qty * rate).toFixed(2)),
+          serialNumber: String(o.serialNumber || '').trim().toUpperCase(),
+          warranty: String(o.warranty || '').trim()
+        };
       });
 
-      if (res && res.success) {
-        setShowNewModal(false);
-        await loadSales();
-        if (onRefreshData) onRefreshData();
+    const salePayload = {
+      billNumber: formState.billNumber.trim(),
+      chalanNumber: formState.chalanNumber.trim(),
+      saleDate: formState.saleDate.trim(),
+      customerName: formState.customerName.trim(),
+      customerAddress: formState.customerAddress.trim(),
+      customerPhone: formState.customerPhone.trim(),
+      batteryFitment: resolvedFitment,
+      vehicleType: String(formState.vehicleType || '').trim(),
+      vehicleModel: String(formState.vehicleModel || '').trim(),
+      vehicleNumber: String(formState.vehicleNumber || '').trim().toUpperCase(),
+      batteries: cleanedUnits,
+      otherItems: cleanedOtherItems
+    };
+
+    const unregisteredUnits = [];
+    rawUnits.forEach((u, uIdx) => {
+      const m = String(u.batteryModel || '').trim();
+      if (m.length >= 2 && !isKnownBatteryProduct(m)) {
+        unregisteredUnits.push({
+          uIdx,
+          batteryModel: m.toUpperCase(),
+          brand: u.brand || 'Exide',
+          warranty: u.warranty || '',
+          mrp: Number(u.mrp) || Number(u.paidAmount) || 0,
+          paidAmount: Number(u.paidAmount) || 0
+        });
       }
-    } catch (err) {
-      alert('Error registering battery chalan: ' + err.message);
+    });
+
+    if (unregisteredUnits.length > 0) {
+      setNewBatteryPrompt({ mode: 'create', pendingPayload: salePayload, units: unregisteredUnits });
+      return;
     }
+
+    await executeRecordBatterySale(salePayload);
   };
 
   const openFullDetailsModal = (sale) => {
-    const units = (Array.isArray(sale.batteries) && sale.batteries.length > 0 ? sale.batteries : [sale]).map(u => ({
-      ...emptyBatteryUnitDraft(),
-      ...u,
-      replacementBatterySaleDate: u.replacementBatterySaleDate || ''
-    }));
+    const units = (Array.isArray(sale.batteries) && sale.batteries.length > 0 ? sale.batteries : [sale]).map(u => {
+      const savedTotal = Number(u.warrantyMonths) || 0;
+      const savedPro = Number(u.proRataMonths) || 0;
+      return {
+        ...emptyBatteryUnitDraft(),
+        ...u,
+        freeMonths: savedTotal > 0 ? Math.max(0, savedTotal - savedPro) : null,
+        proRataMonths: savedTotal > 0 ? savedPro : null,
+        replacementBatterySaleDate: u.replacementBatterySaleDate || ''
+      };
+    });
     setDetailModalSale(sale);
     setEditDraft({
       ...sale,
       batteries: units,
+      otherItems: Array.isArray(sale.otherItems) ? sale.otherItems.map(o => emptyOtherItemDraft(o)) : [],
       customFitmentInput: '',
       customModelInput: ''
     });
     setAddingSiblingSerial('');
     setShowAddSiblingBox(false);
+    setExpandedEditReplUnits({});
+    setInlineProrata(null);
     setIsEditingDetail(false);
   };
 
@@ -839,6 +1744,20 @@ export default function BatteryTracker({
     }
   };
 
+  const executeUpdateBatterySale = async (saleId, updatePayload) => {
+    try {
+      const res = await updateBatterySaleApi(saleId, updatePayload);
+      if (res && res.success) {
+        setIsEditingDetail(false);
+        openFullDetailsModal(res.batterySale);
+        await loadSales();
+        if (onRefreshData) onRefreshData();
+      }
+    } catch (err) {
+      alert('Error updating chalan: ' + err.message);
+    }
+  };
+
   const handleSaveDetailEdits = async (e) => {
     e.preventDefault();
     if (!editDraft) return;
@@ -859,6 +1778,7 @@ export default function BatteryTracker({
         proRataMonths: parsedW.prorataMonths,
         paidAmount: Number(u.paidAmount) || 0,
         mrp: Number(u.mrp) || 0,
+        replacementBatteryModel: String(u.replacementBatteryModel || '').trim(),
         replacementBatteryAh: String(u.replacementBatteryAh || '').trim(),
         replacementBatterySerial: String(u.replacementBatterySerial || '').trim().toUpperCase(),
         replacementBatterySaleDate: String(u.replacementBatterySaleDate || '').trim(),
@@ -875,25 +1795,156 @@ export default function BatteryTracker({
       return;
     }
 
-    try {
-      const res = await updateBatterySaleApi(editDraft.saleId, {
-        billNumber: editDraft.billNumber,
-        chalanNumber: editDraft.chalanNumber,
-        saleDate: editDraft.saleDate,
-        customerName: editDraft.customerName,
-        customerAddress: editDraft.customerAddress,
-        customerPhone: editDraft.customerPhone,
-        batteryFitment: resolvedFitment,
-        batteries: updatedUnits
+    const cleanedOtherItems = (editDraft.otherItems || [])
+      .filter(o => String(o?.name || o?.partCode || '').trim())
+      .map(o => {
+        const qty = Math.max(1, Number(o.qty) || 1);
+        const rate = Number(o.rate) || 0;
+        return {
+          ...o,
+          partCode: String(o.partCode || '').trim().toUpperCase(),
+          name: String(o.name || o.partCode || '').trim(),
+          category: String(o.category || '').trim(),
+          qty,
+          rate,
+          amount: Number((qty * rate).toFixed(2)),
+          serialNumber: String(o.serialNumber || '').trim().toUpperCase(),
+          warranty: String(o.warranty || '').trim()
+        };
       });
-      if (res && res.success) {
-        setIsEditingDetail(false);
-        openFullDetailsModal(res.batterySale);
-        await loadSales();
-        if (onRefreshData) onRefreshData();
+
+    const updatePayload = {
+      billNumber: editDraft.billNumber,
+      chalanNumber: editDraft.chalanNumber,
+      saleDate: editDraft.saleDate,
+      customerName: editDraft.customerName,
+      customerAddress: editDraft.customerAddress,
+      customerPhone: editDraft.customerPhone,
+      batteryFitment: resolvedFitment,
+      vehicleType: String(editDraft.vehicleType || '').trim(),
+      vehicleModel: String(editDraft.vehicleModel || '').trim(),
+      vehicleNumber: String(editDraft.vehicleNumber || '').trim().toUpperCase(),
+      batteries: updatedUnits,
+      otherItems: cleanedOtherItems
+    };
+
+    const unregisteredUnits = [];
+    (editDraft.batteries || []).forEach((u, uIdx) => {
+      const m = String(u.batteryModel || '').trim();
+      if (m.length >= 2 && !isKnownBatteryProduct(m)) {
+        unregisteredUnits.push({
+          uIdx,
+          batteryModel: m.toUpperCase(),
+          brand: u.brand || 'Exide',
+          warranty: u.warranty || '',
+          mrp: Number(u.mrp) || Number(u.paidAmount) || 0,
+          paidAmount: Number(u.paidAmount) || 0
+        });
       }
-    } catch (err) {
-      alert('Error updating chalan: ' + err.message);
+    });
+
+    if (unregisteredUnits.length > 0) {
+      setNewBatteryPrompt({ mode: 'edit', saleId: editDraft.saleId, pendingPayload: updatePayload, units: unregisteredUnits });
+      return;
+    }
+
+    await executeUpdateBatterySale(editDraft.saleId, updatePayload);
+  };
+
+  const handleSkipNewBatteriesAndSave = async () => {
+    if (!newBatteryPrompt) return;
+    const { mode, saleId, pendingPayload } = newBatteryPrompt;
+    setNewBatteryPrompt(null);
+    if (mode === 'edit') {
+      await executeUpdateBatterySale(saleId, pendingPayload);
+    } else {
+      await executeRecordBatterySale(pendingPayload);
+    }
+  };
+
+  const handleBatteryProductAdded = async (productData) => {
+    const res = await addProductManualApi(productData);
+    const savedProd = res?.item || {
+      ...productData,
+      finalPriceWithTax: Number(productData.mrp) || 0
+    };
+    const unitIdx = registerBatteryProductModal?.unitIdx;
+    const targetScope = registerBatteryProductModal?.targetScope || 'battery';
+    const targetMode = registerBatteryProductModal?.targetMode || 'create';
+    const fromSavePrompt = Boolean(registerBatteryProductModal?.fromSavePrompt);
+    const savedPrice = Number(savedProd.finalPriceWithTax || savedProd.mrp || 0);
+    const savedMrp = Number(savedProd.mrp || savedPrice || 0);
+
+    if (targetScope === 'other') {
+      if (unitIdx !== undefined && unitIdx !== null) {
+        const list = targetMode === 'edit' ? editDraft?.otherItems : formState?.otherItems;
+        const curQty = Math.max(1, Number(list?.[unitIdx]?.qty) || 1);
+        const unitRate = savedPrice > 0 ? savedPrice : (Number(list?.[unitIdx]?.rate) || 0);
+        handleOtherItemChange(targetMode === 'edit', unitIdx, {
+          partCode: savedProd.partCode,
+          name: savedProd.description || savedProd.partCode,
+          category: savedProd.category || list?.[unitIdx]?.category || '',
+          rate: unitRate > 0 ? unitRate : '',
+          amount: Number((curQty * unitRate).toFixed(2)),
+          warranty: savedProd.warranty || list?.[unitIdx]?.warranty || ''
+        });
+      }
+      if (onRefreshData) await onRefreshData();
+      return;
+    }
+
+    const parsedW = parseWarrantyString(savedProd.warranty || '');
+    const unitPatch = {
+      batteryModel: savedProd.partCode,
+      brand: savedProd.brand || 'Exide',
+      warranty: savedProd.warranty || undefined,
+      saveModelToCustomList: false,
+      ...(savedMrp > 0 ? { mrp: savedMrp } : {}),
+      ...(savedPrice > 0 ? { paidAmount: savedPrice } : {})
+    };
+    if (!unitPatch.warranty) delete unitPatch.warranty;
+
+    if (unitIdx !== undefined && unitIdx !== null) {
+      if (targetMode === 'create') {
+        updateFormBatteryUnit(unitIdx, unitPatch);
+      } else if (targetMode === 'edit') {
+        updateEditDraftBatteryUnit(unitIdx, { ...unitPatch, model: savedProd.partCode });
+      }
+    }
+
+    if (onRefreshData) await onRefreshData();
+
+    if (fromSavePrompt && newBatteryPrompt) {
+      const remaining = newBatteryPrompt.units.filter(x => x.uIdx !== unitIdx);
+      const nextPayload = {
+        ...newBatteryPrompt.pendingPayload,
+        batteries: (newBatteryPrompt.pendingPayload.batteries || []).map((bu, idx) => {
+          if (idx !== unitIdx) return bu;
+          return {
+            ...bu,
+            batteryModel: savedProd.partCode,
+            model: savedProd.partCode,
+            brand: savedProd.brand || bu.brand,
+            warranty: savedProd.warranty || bu.warranty,
+            warrantyMonths: savedProd.warranty ? parsedW.totalMonths : bu.warrantyMonths,
+            proRataMonths: savedProd.warranty ? parsedW.prorataMonths : bu.proRataMonths,
+            mrp: savedMrp > 0 ? savedMrp : bu.mrp,
+            paidAmount: savedPrice > 0 ? savedPrice : bu.paidAmount,
+            saveModelToCustomList: false
+          };
+        })
+      };
+
+      if (remaining.length > 0) {
+        setNewBatteryPrompt({ ...newBatteryPrompt, pendingPayload: nextPayload, units: remaining });
+      } else {
+        setNewBatteryPrompt(null);
+        if (newBatteryPrompt.mode === 'edit') {
+          await executeUpdateBatterySale(newBatteryPrompt.saleId, nextPayload);
+        } else {
+          await executeRecordBatterySale(nextPayload);
+        }
+      }
     }
   };
 
@@ -909,7 +1960,7 @@ export default function BatteryTracker({
     }
   };
 
-  const openClaimStatusModal = (sale, unit = null) => {
+  const openClaimStatusModal = (sale, unit = null, prefillNotes = '') => {
     const targetUnit = unit || (Array.isArray(sale.batteries) && sale.batteries[0]) || sale;
     setClaimTarget({ ...sale, targetUnit });
     const isClaimed = targetUnit.status === 'CLAIMED';
@@ -920,9 +1971,11 @@ export default function BatteryTracker({
         : 'PENDING'
     );
     setClaimTicketNo(targetUnit.exideTicketNo || '');
+    setClaimReplModel(targetUnit.replacementBatteryModel || '');
     setClaimReplSerial(targetUnit.replacementBatterySerial || '');
     setClaimReplSaleDate(targetUnit.replacementBatterySaleDate || '');
-    setClaimNotes(targetUnit.claimNotes || '');
+    setClaimReplPrice(targetUnit.replacementBatteryAmount > 0 ? String(targetUnit.replacementBatteryAmount) : '');
+    setClaimNotes(targetUnit.claimNotes || prefillNotes || '');
   };
 
   const handleQuickClaimSubmit = async (e) => {
@@ -932,7 +1985,16 @@ export default function BatteryTracker({
     const prevUnitStatus = claimTarget.targetUnit?.status || claimTarget.status;
     try {
       let res;
-      if (prevUnitStatus === 'ACTIVE' && claimRecordStatus === 'CLAIMED' && !claimTicketNo.trim() && claimDecisionStatus === 'PENDING' && !claimReplSerial.trim() && !claimReplSaleDate.trim()) {
+      if (
+        prevUnitStatus === 'ACTIVE' &&
+        claimRecordStatus === 'CLAIMED' &&
+        !claimTicketNo.trim() &&
+        claimDecisionStatus === 'PENDING' &&
+        !claimReplModel.trim() &&
+        !claimReplSerial.trim() &&
+        !claimReplSaleDate.trim() &&
+        !(Number(claimReplPrice) > 0)
+      ) {
         res = await claimBatteryWarrantyApi(claimTarget.saleId, claimNotes, unitId);
       } else {
         res = await updateBatterySaleApi(claimTarget.saleId, {
@@ -940,8 +2002,10 @@ export default function BatteryTracker({
           status: claimRecordStatus,
           claimStatus: claimRecordStatus === 'ACTIVE' ? 'NONE' : claimDecisionStatus,
           exideTicketNo: claimTicketNo.trim().toUpperCase(),
+          replacementBatteryModel: claimReplModel.trim(),
           replacementBatterySerial: claimReplSerial.trim().toUpperCase(),
           replacementBatterySaleDate: claimReplSaleDate.trim(),
+          replacementBatteryAmount: Number(claimReplPrice) || 0,
           claimNotes: claimNotes.trim()
         });
       }
@@ -949,8 +2013,10 @@ export default function BatteryTracker({
         setClaimTarget(null);
         setClaimNotes('');
         setClaimTicketNo('');
+        setClaimReplModel('');
         setClaimReplSerial('');
         setClaimReplSaleDate('');
+        setClaimReplPrice('');
         await loadSales();
         if (detailModalSale && detailModalSale.saleId === res.batterySale?.saleId) {
           openFullDetailsModal(res.batterySale);
@@ -964,9 +2030,12 @@ export default function BatteryTracker({
 
   const handlePrintChalan = (sale) => {
     setPrintChalanSale(sale);
-    setTimeout(() => {
-      previewOrPrint(`Battery_Chalan_${sale.chalanNumber || sale.billNumber || 'Print'}`);
-    }, 150);
+    previewOrPrint(`Battery_Chalan_${sale.chalanNumber || sale.billNumber || 'Print'}`);
+  };
+
+  const handleSaveChalanPdf = (sale) => {
+    setPrintChalanSale(sale);
+    exportAsPdf(`Battery_Chalan_${(sale.chalanNumber || sale.billNumber || 'Chalan').replace(/[^a-zA-Z0-9_-]/g, '_')}.pdf`);
   };
 
   const handleSelectCalculatorModel = (optOrName) => {
@@ -985,6 +2054,30 @@ export default function BatteryTracker({
     setCalcConvention(parsedW.convention);
     setCalcFreeMonths(String(parsedW.convention === 'TOTAL_INCLUDES_PRORATA' ? parsedW.totalMonths : parsedW.freeMonths));
     setCalcProrataMonths(String(parsedW.prorataMonths));
+  };
+
+  const toggleInlineProrataForUnit = (sale, unit, unitIdx) => {
+    if (inlineProrata && inlineProrata.unitIdx === unitIdx) {
+      setInlineProrata(null);
+      return;
+    }
+    const target = unit || (Array.isArray(sale.batteries) && sale.batteries[0]) || sale;
+    const pw = parseWarrantyString(target.warranty);
+    const catalogProd = allProducts?.[target.batteryModel];
+    const liveMrp = Number(catalogProd?.mrp || target.mrp || target.paidAmount || 0);
+    setInlineProrata({
+      unitIdx,
+      batteryModel: target.batteryModel || '',
+      warranty: target.warranty || '',
+      saleDate: sale.saleDate || getTodayDmy(),
+      claimDate: getTodayDmy(),
+      mrp: String(liveMrp),
+      freeMonths: String(pw.convention === 'TOTAL_INCLUDES_PRORATA' ? (target.warrantyMonths || pw.totalMonths) : pw.freeMonths),
+      prorataMonths: String(target.proRataMonths ?? pw.prorataMonths ?? 20),
+      convention: pw.convention,
+      calcMethod: 'EXIDE_CHART',
+      showSlabEditor: false
+    });
   };
 
   const handleOpenCalculatorForSale = (sale, unit = null) => {
@@ -1144,6 +2237,9 @@ export default function BatteryTracker({
         u.claimStatus,
         u.claimNotes
       ]);
+      const otherFields = (Array.isArray(s.otherItems) ? s.otherItems : []).flatMap(o => [
+        o.partCode, o.name, o.category, o.serialNumber, o.warranty
+      ]);
       const hay = [
         s.billNumber,
         s.chalanNumber,
@@ -1152,7 +2248,11 @@ export default function BatteryTracker({
         s.customerAddress,
         s.customerPhone,
         s.batteryFitment,
-        ...unitFields
+        s.vehicleType,
+        s.vehicleModel,
+        s.vehicleNumber,
+        ...unitFields,
+        ...otherFields
       ]
         .filter(v => v !== undefined && v !== null)
         .join(' ')
@@ -1282,6 +2382,72 @@ export default function BatteryTracker({
     }));
   };
 
+  const handleUpdateChartSlabField = (chartId, slabIdx, field, rawVal) => {
+    setExideCharts(prev => prev.map(ch => {
+      if (ch.id !== chartId) return ch;
+      const numVal = Number(rawVal) || 0;
+      const cleanVal = field === 'discountPct'
+        ? Math.min(100, Math.max(0, numVal))
+        : Math.max(1, numVal);
+      const slabs = (ch.slabs || []).map((sl, idx) =>
+        idx === slabIdx ? { ...sl, [field]: cleanVal } : sl
+      );
+      return { ...ch, slabs };
+    }));
+  };
+
+  const handleAddChartSlab = (chartId) => {
+    setExideCharts(prev => prev.map(ch => {
+      if (ch.id !== chartId) return ch;
+      const existing = ch.slabs || [];
+      const last = existing[existing.length - 1];
+      const nextFrom = last ? Number(last.toMonth) + 1 : (Number(ch.freeMonths) || 0) + 1;
+      const nextTo = nextFrom + 2;
+      const nextPct = last ? Math.max(5, Number(last.discountPct) - 5) : 25;
+      return {
+        ...ch,
+        slabs: [...existing, { fromMonth: nextFrom, toMonth: nextTo, discountPct: nextPct }]
+      };
+    }));
+  };
+
+  const handleRemoveChartSlab = (chartId, slabIdx) => {
+    setExideCharts(prev => prev.map(ch => {
+      if (ch.id !== chartId || (ch.slabs || []).length <= 1) return ch;
+      return {
+        ...ch,
+        slabs: ch.slabs.filter((_, idx) => idx !== slabIdx)
+      };
+    }));
+  };
+
+  const handleCreateCustomChart = ({ freeMonths, prorataMonths }) => {
+    const freeM = Math.max(0, Number(freeMonths) || 0);
+    const proM = Math.max(1, Number(prorataMonths) || 1);
+    const totalM = freeM + proM;
+    const step = Math.max(3, Math.ceil(proM / 4));
+    const slabs = [];
+    let cur = freeM + 1;
+    let pct = 45;
+    while (cur <= totalM) {
+      const to = Math.min(totalM, cur + step - 1);
+      slabs.push({ fromMonth: cur, toMonth: to, discountPct: pct });
+      cur = to + 1;
+      pct = Math.max(15, pct - 10);
+    }
+    const chartId = `CUSTOM_${freeM}F_${proM}P_${Date.now().toString().slice(-4)}`;
+    const newChart = {
+      id: chartId,
+      label: `Custom Slab (${freeM}F + ${proM}P = ${totalM}M)`,
+      prefixes: [],
+      freeMonths: freeM,
+      prorataMonths: proM,
+      totalMonths: totalM,
+      slabs
+    };
+    setExideCharts(prev => [newChart, ...prev]);
+  };
+
   const fieldDefMap = useMemo(() => new Map(CHALAN_FIELDS.map(f => [f.key, f])), []);
   const visibleColumnDefs = selectedFieldsOrder.map(k => fieldDefMap.get(k)).filter(Boolean);
 
@@ -1314,6 +2480,18 @@ export default function BatteryTracker({
         return item.batteryFitment
           ? <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-zinc-100 text-zinc-800">{item.batteryFitment}</span>
           : <span className="text-zinc-300">—</span>;
+      case 'vehicleType':
+        return item.vehicleType
+          ? <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-blue-50 text-blue-800">{item.vehicleType}</span>
+          : <span className="text-zinc-300">—</span>;
+      case 'vehicleModel':
+        return item.vehicleModel
+          ? <span className="text-[11px] font-semibold text-zinc-800">{item.vehicleModel}</span>
+          : <span className="text-zinc-300">—</span>;
+      case 'vehicleNumber':
+        return item.vehicleNumber
+          ? <span className="font-mono font-bold text-zinc-900">{item.vehicleNumber}</span>
+          : <span className="text-zinc-300">—</span>;
       case 'batteryModel':
         return (
           <div className="space-y-1">
@@ -1323,6 +2501,15 @@ export default function BatteryTracker({
                 {u.batteryModel || u.model || '—'}
               </div>
             ))}
+            {Array.isArray(item.otherItems) && item.otherItems.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-0.5">
+                {item.otherItems.map((o, oIdx) => (
+                  <span key={o.itemId || oIdx} className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                    +{o.qty > 1 ? `${o.qty}× ` : ''}{o.name}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
         );
       case 'serialNumber':
@@ -1391,32 +2578,42 @@ export default function BatteryTracker({
                 ₹{formatRs(u.paidAmount)}
               </div>
             ))}
+            {Array.isArray(item.otherItems) && item.otherItems.length > 0 && (
+              <div className="text-[10px] font-bold text-indigo-700">
+                +₹{formatRs(item.otherItemsTotal || item.otherItems.reduce((a, b) => a + (Number(b.amount) || 0), 0))} other (Tot: ₹{formatRs(item.grandTotal || ((Number(item.paidAmount) || 0) + (Number(item.otherItemsTotal) || 0)))})
+              </div>
+            )}
           </div>
         );
       case 'replacementBattery':
         return (
           <div className="space-y-1">
-            {units.map((u, idx) => (
-              <div key={u.unitId || idx} className="font-mono text-[11px]">
-                {(u.replacementBatteryAh || u.replacementBatterySerial || u.replacementBatterySaleDate || u.replacementBatteryAmount > 0) ? (
-                  <div className="space-y-0.5">
-                    <div>
-                      {isMulti && <span className="text-[10px] text-zinc-400 mr-1">#{idx + 1}</span>}
-                      <span className="font-bold text-zinc-800">{u.replacementBatteryAh || 'Old Scrap'}</span>
-                      {u.replacementBatteryAmount > 0 && (
-                        <span className="text-emerald-700 ml-1">(-₹{formatRs(u.replacementBatteryAmount)})</span>
+            {units.map((u, idx) => {
+              const validReplSn = isValidReplacementSerial(u.replacementBatterySerial);
+              const hasRepl = Boolean(u.replacementBatteryModel || u.replacementBatteryAh || validReplSn || u.replacementBatterySaleDate || u.replacementBatteryAmount > 0);
+              const replTitle = u.replacementBatteryModel || u.replacementBatteryAh || ((validReplSn || u.replacementBatterySaleDate) ? 'Replacement Battery' : 'Old Battery Adj.');
+              return (
+                <div key={u.unitId || idx} className="font-mono text-[11px]">
+                  {hasRepl ? (
+                    <div className="space-y-0.5">
+                      <div>
+                        {isMulti && <span className="text-[10px] text-zinc-400 mr-1">#{idx + 1}</span>}
+                        <span className="font-bold text-zinc-800">{replTitle}</span>
+                        {u.replacementBatteryAmount > 0 && (
+                          <span className="text-emerald-700 ml-1">(-₹{formatRs(u.replacementBatteryAmount)})</span>
+                        )}
+                      </div>
+                      {validReplSn && (
+                        <div className="text-[10px] text-zinc-500">S/N: {u.replacementBatterySerial}</div>
+                      )}
+                      {u.replacementBatterySaleDate && (
+                        <div className="text-[10px] text-blue-700 font-semibold">Repl Date: {u.replacementBatterySaleDate}</div>
                       )}
                     </div>
-                    {u.replacementBatterySerial && (
-                      <div className="text-[10px] text-zinc-500">S/N: {u.replacementBatterySerial}</div>
-                    )}
-                    {u.replacementBatterySaleDate && (
-                      <div className="text-[10px] text-blue-700 font-semibold">Repl Date: {u.replacementBatterySaleDate}</div>
-                    )}
-                  </div>
-                ) : <span className="text-zinc-300">—</span>}
-              </div>
-            ))}
+                  ) : <span className="text-zinc-300">—</span>}
+                </div>
+              );
+            })}
           </div>
         );
       case 'status':
@@ -1458,10 +2655,10 @@ export default function BatteryTracker({
   };
 
   return (
-    <div className="space-y-5 pb-16">
+    <div className="space-y-5 pb-16 print:pb-0">
 
       {/* Printable Battery Chalan View (Includes all battery units stored inside this single Chalan) */}
-      {printChalanSale && (() => {
+      {subView !== 'claims' && printChalanSale && (() => {
         const chalanUnits = (Array.isArray(printChalanSale.batteries) && printChalanSale.batteries.length > 0)
           ? printChalanSale.batteries
           : [printChalanSale];
@@ -1492,9 +2689,16 @@ export default function BatteryTracker({
                 <div className="font-mono">{printChalanSale.customerPhone || '—'}</div>
               </div>
               <div>
-                <div className="text-[10px] font-bold uppercase text-zinc-500 print:text-black">Address & Fitment</div>
+                <div className="text-[10px] font-bold uppercase text-zinc-500 print:text-black">Address, Fitment &amp; Vehicle</div>
                 <div>{printChalanSale.customerAddress || '—'}</div>
-                <div className="font-semibold mt-0.5">Fitment: {printChalanSale.batteryFitment || '—'}</div>
+                <div className="font-semibold mt-0.5">
+                  Fitment: {printChalanSale.batteryFitment || '—'}
+                  {(printChalanSale.vehicleType || printChalanSale.vehicleModel || printChalanSale.vehicleNumber) && (
+                    <span className="ml-2">
+                      • Vehicle: {[printChalanSale.vehicleType, printChalanSale.vehicleModel, printChalanSale.vehicleNumber].filter(Boolean).join(' • ')}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -1519,10 +2723,10 @@ export default function BatteryTracker({
                     <td className="border border-zinc-900 print:border-black p-2 text-center font-mono font-bold">{u.warranty}</td>
                     <td className="border border-zinc-900 print:border-black p-2">
                       <div>
-                        {u.replacementBatteryAh || 'None'}
-                        {u.replacementBatteryAmount > 0 ? ` (-₹${formatRs(u.replacementBatteryAmount)})` : ''}
+                        {u.replacementBatteryModel || u.replacementBatteryAh || ((isValidReplacementSerial(u.replacementBatterySerial) || u.replacementBatterySaleDate) ? 'Replacement Battery' : (u.replacementBatteryAmount > 0 ? 'Old Battery Adj.' : 'None'))}
+                        {u.replacementBatteryAmount > 0 ? ` (₹${formatRs(u.replacementBatteryAmount)})` : ''}
                       </div>
-                      {u.replacementBatterySerial && (
+                      {isValidReplacementSerial(u.replacementBatterySerial) && (
                         <div className="font-mono text-[10px]">S/N: {u.replacementBatterySerial}</div>
                       )}
                       {u.replacementBatterySaleDate && (
@@ -1537,6 +2741,47 @@ export default function BatteryTracker({
               </tbody>
             </table>
 
+            {Array.isArray(printChalanSale.otherItems) && printChalanSale.otherItems.length > 0 && (
+              <div className="space-y-2">
+                <div className="text-[11px] font-black uppercase tracking-wider text-zinc-800 print:text-black">
+                  Other Items Included (Inverters / Terminals / Accessories)
+                </div>
+                <table className="w-full border border-zinc-900 print:border-black border-collapse">
+                  <thead className="bg-zinc-100 print:bg-white">
+                    <tr>
+                      <th className="border border-zinc-900 print:border-black p-2 text-left">Item / Model</th>
+                      <th className="border border-zinc-900 print:border-black p-2 text-left">Serial #</th>
+                      <th className="border border-zinc-900 print:border-black p-2 text-center">Warranty</th>
+                      <th className="border border-zinc-900 print:border-black p-2 text-center">Qty × Rate</th>
+                      <th className="border border-zinc-900 print:border-black p-2 text-right">Amount (₹)</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {printChalanSale.otherItems.map((o, oIdx) => (
+                      <tr key={o.itemId || oIdx}>
+                        <td className="border border-zinc-900 print:border-black p-2 font-bold">
+                          {o.name}
+                          {o.category && <span className="ml-1.5 text-[10px] font-normal">({o.category})</span>}
+                        </td>
+                        <td className="border border-zinc-900 print:border-black p-2 font-mono">{o.serialNumber || '—'}</td>
+                        <td className="border border-zinc-900 print:border-black p-2 text-center font-mono">{o.warranty || '—'}</td>
+                        <td className="border border-zinc-900 print:border-black p-2 text-center font-mono">{o.qty || 1} × ₹{formatRs(o.rate)}</td>
+                        <td className="border border-zinc-900 print:border-black p-2 text-right font-mono font-black text-sm">₹{formatRs(o.amount)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <div className="text-right font-mono font-black text-base pt-1">
+                  Chalan Grand Total: ₹{formatRs(
+                    printChalanSale.grandTotal || (
+                      chalanUnits.reduce((a, b) => a + (Number(b.paidAmount) || 0), 0) +
+                      printChalanSale.otherItems.reduce((a, b) => a + (Number(b.amount) || 0), 0)
+                    )
+                  )}
+                </div>
+              </div>
+            )}
+
             <div className="pt-8 flex justify-between text-[11px] font-bold">
               <div>Customer Signature</div>
               <div>Authorized Signatory ({branchDetails?.storeName || 'Shrisaimotor'})</div>
@@ -1545,11 +2790,11 @@ export default function BatteryTracker({
         );
       })()}
 
-      {/* Main Interactive Screen Wrapper (hidden during clean chalan print) */}
-      <div className="space-y-5 print:hidden">
+      {/* Main Interactive Screen Wrapper (hidden during clean chalan print, but allows ExideClaimSheet to print independently) */}
+      <div className={subView === 'claims' ? 'space-y-5' : 'space-y-5 print:hidden'}>
 
         {/* Top Module Header Bar */}
-        <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 shadow-xs flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
+        <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 shadow-xs flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 print:hidden">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white flex items-center justify-center shadow-xs">
               <BatteryCharging className="w-5 h-5 text-emerald-400" />
@@ -1618,7 +2863,7 @@ export default function BatteryTracker({
 
                 <button
                   type="button"
-                  onClick={() => { setFormState(emptyForm(sales)); setShowNewModal(true); }}
+                  onClick={() => { setFormState(emptyForm(sales)); setExpandedReplUnits({}); setShowNewModal(true); }}
                   className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
@@ -1715,7 +2960,7 @@ export default function BatteryTracker({
                       type="text"
                       placeholder="DD/MM/YYYY"
                       value={calcSaleDate}
-                      onChange={(e) => setCalcSaleDate(e.target.value)}
+                      onChange={(e) => setCalcSaleDate(prev => formatTypedDate(e.target.value, prev))}
                       className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold text-zinc-900"
                     />
                   </div>
@@ -1725,7 +2970,7 @@ export default function BatteryTracker({
                       type="text"
                       placeholder="DD/MM/YYYY"
                       value={calcClaimDate}
-                      onChange={(e) => setCalcClaimDate(e.target.value)}
+                      onChange={(e) => setCalcClaimDate(prev => formatTypedDate(e.target.value, prev))}
                       className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold text-zinc-900"
                     />
                   </div>
@@ -1873,6 +3118,7 @@ export default function BatteryTracker({
           <ExideClaimSheet
             sales={sales}
             settings={settings}
+            modelOptions={modelCatalogOptions}
             onSynced={loadSales}
           />
         )}
@@ -2043,6 +3289,8 @@ export default function BatteryTracker({
                     <option value="customerName_asc">Name (A-Z)</option>
                     <option value="batteryModel_asc">Battery Model (A-Z)</option>
                     <option value="batteryFitment_asc">Battery Fitment (A-Z)</option>
+                    <option value="vehicleType_asc">Vehicle Type (A-Z)</option>
+                    <option value="vehicleModel_asc">Vehicle Model (A-Z)</option>
                     <option value="paidAmount_desc">Paid Amount (High-Low)</option>
                     <option value="paidAmount_asc">Paid Amount (Low-High)</option>
                   </select>
@@ -2290,10 +3538,10 @@ export default function BatteryTracker({
 
       </div>
 
-      {/* NEW BATTERY CHALAN MODAL (Manual Date Entry, Fitment Custom, Model List + Auto Warranty) */}
+      {/* NEW BATTERY CHALAN MODAL (Manual Date Entry, Fitment Custom, Model List + Auto Warranty + Other Items) */}
       {showNewModal && (
         <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
-          <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200/90 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh]">
+          <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200/90 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
             <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-xl bg-zinc-900 text-white flex items-center justify-center">
@@ -2325,11 +3573,12 @@ export default function BatteryTracker({
                 <div className="space-y-1">
                   <label className="font-bold text-zinc-700 block whitespace-nowrap">Chalan Number</label>
                   <input
+                    ref={chalanNumberInputRef}
                     type="text"
                     value={formState.chalanNumber}
                     onChange={(e) => setFormState(s => ({ ...s, chalanNumber: e.target.value }))}
                     placeholder="CH-1"
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold text-zinc-900"
+                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold text-zinc-900 focus:bg-white focus:border-blue-600 focus:outline-none"
                   />
                 </div>
                 <div className="space-y-1">
@@ -2338,7 +3587,7 @@ export default function BatteryTracker({
                     type="text"
                     required
                     value={formState.saleDate}
-                    onChange={(e) => setFormState(s => ({ ...s, saleDate: e.target.value }))}
+                    onChange={(e) => setFormState(s => ({ ...s, saleDate: formatTypedDate(e.target.value, s.saleDate) }))}
                     placeholder="DD/MM/YYYY"
                     className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold text-zinc-900"
                   />
@@ -2379,9 +3628,9 @@ export default function BatteryTracker({
                 </div>
               </div>
 
-              {/* Row 3: Battery Fitment (Custom Add) */}
-              <div className="border-t border-zinc-100 pt-3">
-                <div className="space-y-1 max-w-sm">
+              {/* Row 3: Battery Fitment + Vehicle Type / Model / Reg # */}
+              <div className="border-t border-zinc-100 pt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="space-y-1">
                   <label className="font-bold text-zinc-700 block">Battery Fitment</label>
                   <select
                     value={formState.batteryFitment}
@@ -2401,6 +3650,45 @@ export default function BatteryTracker({
                       className="mt-1.5 w-full bg-white border border-blue-400 rounded-xl px-3 py-1.5 font-semibold"
                     />
                   )}
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-bold text-zinc-700 block">Vehicle Type</label>
+                  <CustomSelectField
+                    value={formState.vehicleType || ''}
+                    onChange={(val) => setFormState(s => ({ ...s, vehicleType: val }))}
+                    options={vehicleTypeOptions}
+                    placeholder="-- Select Type --"
+                    customOptionLabel="+ Add Custom Vehicle Type..."
+                    customInputPlaceholder="e.g. Combine, JCB, Harvester..."
+                    onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
+                    selectClassName="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-bold text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-bold text-zinc-700 block">Vehicle Model</label>
+                  <CustomSelectField
+                    value={formState.vehicleModel || ''}
+                    onChange={(val) => setFormState(s => ({ ...s, vehicleModel: val }))}
+                    options={vehicleModelOptions}
+                    placeholder="-- Select Model --"
+                    customOptionLabel="+ Add Custom Vehicle Model..."
+                    customInputPlaceholder="e.g. Mahindra Novo 605, Swaraj 963..."
+                    onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
+                    selectClassName="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-bold text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="font-bold text-zinc-700 block">Vehicle Reg #</label>
+                  <input
+                    type="text"
+                    placeholder="e.g. MP 12 AB 1234"
+                    value={formState.vehicleNumber || ''}
+                    onChange={(e) => setFormState(s => ({ ...s, vehicleNumber: e.target.value }))}
+                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold uppercase text-zinc-900"
+                  />
                 </div>
               </div>
 
@@ -2458,6 +3746,7 @@ export default function BatteryTracker({
                           options={modelCatalogOptions}
                           saveToCustomList={unit.saveModelToCustomList}
                           onToggleSaveCustom={(checked) => updateFormBatteryUnit(uIdx, { saveModelToCustomList: checked })}
+                          onRegisterProduct={() => openBatteryProductRegistration(unit, 'create', uIdx, false)}
                         />
                       </div>
 
@@ -2498,61 +3787,129 @@ export default function BatteryTracker({
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 bg-white border border-zinc-200 rounded-xl p-2.5">
-                      <div className="space-y-1">
-                        <label className="font-bold text-zinc-700 block text-[11px]">Repl. Old Battery AH</label>
-                        <input
-                          type="text"
-                          value={unit.replacementBatteryAh}
-                          onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatteryAh: e.target.value })}
-                          placeholder="e.g. 88Ah"
-                          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1 font-mono font-semibold text-zinc-900"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="font-bold text-zinc-700 block text-[11px]">Replacement Serial #</label>
-                        <input
-                          type="text"
-                          value={unit.replacementBatterySerial}
-                          onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatterySerial: e.target.value })}
-                          placeholder="e.g. OLD-4421"
-                          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1 font-mono font-bold uppercase text-zinc-900"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="font-bold text-zinc-700 block text-[11px]">Repl. Sale Date</label>
-                        <input
-                          type="text"
-                          value={unit.replacementBatterySaleDate}
-                          onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatterySaleDate: e.target.value })}
-                          placeholder="DD/MM/YYYY"
-                          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1 font-mono font-semibold text-zinc-900"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="font-bold text-zinc-700 block text-[11px]">Repl. Amount (₹)</label>
-                        <input
-                          type="number"
-                          step="any"
-                          value={unit.replacementBatteryAmount}
-                          onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatteryAmount: e.target.value })}
-                          placeholder="e.g. 1500"
-                          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1 font-mono font-bold text-zinc-900"
-                        />
-                      </div>
+                    <div className="border-t border-zinc-200/70 pt-2">
+                      {(() => {
+                        const replOpen = isReplPanelOpen(expandedReplUnits, uIdx, unit);
+                        return (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => setExpandedReplUnits(prev => ({ ...prev, [uIdx]: !replOpen }))}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-200"
+                            >
+                              <Plus className={`w-3.5 h-3.5 transition-transform ${replOpen ? 'rotate-45 text-zinc-700' : ''}`} />
+                              <span>{replOpen ? 'Hide Replacement Battery' : 'Add Replacement'}</span>
+                            </button>
+
+                            {replOpen && (
+                              <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-white border border-blue-200/80 rounded-xl p-3">
+                                <div className="space-y-1 sm:col-span-2 lg:col-span-2">
+                                  <label className="font-bold text-zinc-700 block text-[11px]">Replacement Battery Model</label>
+                                  <BatteryModelAutocomplete
+                                    compact
+                                    value={unit.replacementBatteryModel || ''}
+                                    onChangeValue={(val) => updateFormBatteryUnit(uIdx, { replacementBatteryModel: val })}
+                                    onPickOption={(opt) => {
+                                      const patch = {
+                                        replacementBatteryModel: opt.name,
+                                        ...(opt.capacityAh && !unit.replacementBatteryAh ? { replacementBatteryAh: opt.capacityAh } : {})
+                                      };
+                                      const catProd = allProducts?.[opt.name];
+                                      const p = Number(catProd?.finalPriceWithTax || catProd?.mrp || opt.mrp || opt.paidAmount || 0);
+                                      if (p > 0 && !unit.replacementBatteryAmount) patch.replacementBatteryAmount = String(p);
+                                      updateFormBatteryUnit(uIdx, patch);
+                                    }}
+                                    options={modelCatalogOptions}
+                                    placeholder="Search replacement model..."
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="font-bold text-zinc-700 block text-[11px]">Repl. AH / Spec</label>
+                                  <input
+                                    type="text"
+                                    value={unit.replacementBatteryAh}
+                                    onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatteryAh: e.target.value })}
+                                    placeholder="e.g. 88Ah"
+                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-zinc-900"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="font-bold text-zinc-700 block text-[11px]">Repl. Serial #</label>
+                                  <input
+                                    type="text"
+                                    value={unit.replacementBatterySerial}
+                                    onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatterySerial: e.target.value })}
+                                    placeholder="e.g. OLD-4421"
+                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-bold uppercase text-zinc-900"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="font-bold text-zinc-700 block text-[11px]">Repl. Sale Date</label>
+                                  <input
+                                    type="text"
+                                    value={unit.replacementBatterySaleDate}
+                                    onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatterySaleDate: formatTypedDate(e.target.value, unit.replacementBatterySaleDate) })}
+                                    placeholder="DD/MM/YYYY"
+                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-zinc-900"
+                                  />
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="font-bold text-zinc-700 block text-[11px]">Repl. Price / Amt (₹)</label>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={unit.replacementBatteryAmount}
+                                    onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatteryAmount: e.target.value })}
+                                    placeholder="e.g. 1500"
+                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-bold text-zinc-900"
+                                  />
+                                </div>
+                              </div>
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   </div>
                 ))}
               </div>
 
-              <div className="flex justify-end gap-2.5 pt-3 border-t border-zinc-100">
-                <button type="button" onClick={() => setShowNewModal(false)} className="px-4 py-2 border border-zinc-200 rounded-xl text-zinc-600 font-semibold cursor-pointer">
-                  Cancel
-                </button>
-                <button type="submit" className="px-5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl cursor-pointer">
-                  Save Battery Chalan
-                </button>
-              </div>
+              {/* Row 5: Other Items (Inverters, Terminals, Water, Trolley) */}
+              <ChalanOtherItemsSection
+                items={formState.otherItems || []}
+                options={otherItemCatalogOptions}
+                onAddItem={(preset) => handleAddOtherItem(false, preset)}
+                onUpdateItem={(oIdx, patch) => handleOtherItemChange(false, oIdx, patch)}
+                onPickOption={(oIdx, opt) => handlePickOtherItemOption(false, oIdx, opt)}
+                onRemoveItem={(oIdx) => handleRemoveOtherItem(false, oIdx)}
+                onRegisterItemProduct={(oIdx) => openOtherItemProductRegistration(formState.otherItems?.[oIdx], 'create', oIdx)}
+              />
+
+              {(() => {
+                const batSum = (formState.batteries || []).reduce((a, b) => a + (Number(b.paidAmount) || 0), 0);
+                const othSum = (formState.otherItems || []).reduce((a, b) => a + (Number(b.amount) || (Math.max(1, Number(b.qty) || 1) * (Number(b.rate) || 0))), 0);
+                return (
+                  <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-zinc-200">
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono">
+                      <span className="text-zinc-600">Batteries: <strong className="text-emerald-800">₹{formatRs(batSum)}</strong></span>
+                      {(formState.otherItems || []).length > 0 && (
+                        <span className="text-zinc-600">Other Items: <strong className="text-indigo-800">₹{formatRs(othSum)}</strong></span>
+                      )}
+                      <span className="px-2.5 py-1 rounded-lg bg-zinc-100 border border-zinc-200 font-black text-zinc-900">
+                        Total: ₹{formatRs(batSum + othSum)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2.5 ml-auto">
+                      <button type="button" onClick={() => setShowNewModal(false)} className="px-4 py-2 border border-zinc-200 rounded-xl text-zinc-600 font-semibold cursor-pointer">
+                        Cancel
+                      </button>
+                      <button type="submit" className="px-5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl cursor-pointer">
+                        Save Battery Chalan
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
             </form>
           </div>
         </div>
@@ -2561,7 +3918,7 @@ export default function BatteryTracker({
       {/* FULL CHALAN DETAILS + EDIT EVERYTHING MODAL */}
       {detailModalSale && editDraft && (
         <div {...backdropCloseProps(() => setDetailModalSale(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
-          <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200/90 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh]">
+          <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200/90 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
             <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
               <div>
                 <div className="flex items-center gap-2">
@@ -2592,6 +3949,9 @@ export default function BatteryTracker({
                     <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Mobile Number</span><strong className="font-mono">{detailModalSale.customerPhone || '—'}</strong></div>
                     <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Address</span><strong>{detailModalSale.customerAddress || '—'}</strong></div>
                     <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Battery Fitment</span><strong>{detailModalSale.batteryFitment || '—'}</strong></div>
+                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Vehicle Type</span><strong>{detailModalSale.vehicleType || '—'}</strong></div>
+                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Vehicle Model</span><strong>{detailModalSale.vehicleModel || '—'}</strong></div>
+                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Vehicle Reg #</span><strong className="font-mono">{detailModalSale.vehicleNumber || '—'}</strong></div>
                     <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Total Paid Amount</span><strong className="font-mono text-emerald-800">₹{formatRs(detailModalSale.paidAmount)}</strong></div>
                   </div>
 
@@ -2613,10 +3973,14 @@ export default function BatteryTracker({
                           <div className="flex items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() => handleOpenCalculatorForSale(detailModalSale, u)}
-                              className="px-2.5 py-1 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-800 font-bold rounded-lg text-[11px] flex items-center gap-1 cursor-pointer"
+                              onClick={() => toggleInlineProrataForUnit(detailModalSale, u, uIdx)}
+                              className={`px-2.5 py-1 border font-bold rounded-lg text-[11px] flex items-center gap-1 cursor-pointer transition ${
+                                inlineProrata?.unitIdx === uIdx
+                                  ? 'bg-blue-600 border-blue-600 text-white'
+                                  : 'bg-blue-50 hover:bg-blue-100 border-blue-200 text-blue-800'
+                              }`}
                             >
-                              <Calculator className="w-3 h-3" /> Pro-Rata Check
+                              <Calculator className="w-3 h-3" /> {inlineProrata?.unitIdx === uIdx ? 'Hide Pro-Rata' : 'Pro-Rata Check'}
                             </button>
                             <button
                               type="button"
@@ -2643,10 +4007,10 @@ export default function BatteryTracker({
                           <div>
                             <span className="text-zinc-400 font-bold uppercase text-[9px] block">Repl. Battery</span>
                             <strong className="font-mono block">
-                              {u.replacementBatteryAh || 'None'}
-                              {u.replacementBatteryAmount > 0 ? ` (-₹${formatRs(u.replacementBatteryAmount)})` : ''}
+                              {u.replacementBatteryModel || u.replacementBatteryAh || ((isValidReplacementSerial(u.replacementBatterySerial) || u.replacementBatterySaleDate) ? 'Replacement Battery' : (u.replacementBatteryAmount > 0 ? 'Old Battery Adj.' : 'None'))}
+                              {u.replacementBatteryAmount > 0 ? ` (₹${formatRs(u.replacementBatteryAmount)})` : ''}
                             </strong>
-                            {u.replacementBatterySerial && <span className="font-mono text-zinc-600 block">S/N: {u.replacementBatterySerial}</span>}
+                            {isValidReplacementSerial(u.replacementBatterySerial) && <span className="font-mono text-zinc-600 block">S/N: {u.replacementBatterySerial}</span>}
                             {u.replacementBatterySaleDate && <span className="font-mono text-blue-700 font-semibold block">Repl Sale: {u.replacementBatterySaleDate}</span>}
                           </div>
                         </div>
@@ -2655,9 +4019,189 @@ export default function BatteryTracker({
                             <strong>Claim Notes:</strong> {u.claimNotes}
                           </div>
                         )}
+
+                        {/* Inline Pro-Rata Calculator right inside Details Modal */}
+                        {inlineProrata && inlineProrata.unitIdx === uIdx && (() => {
+                          const claimDtParsed = parseDmyToDateObj(inlineProrata.claimDate);
+                          const ev = evaluateBatteryWarranty({
+                            saleDateStr: inlineProrata.saleDate,
+                            claimDateObj: claimDtParsed || new Date(),
+                            warrantyStr: inlineProrata.warranty,
+                            batteryModel: inlineProrata.batteryModel,
+                            prevailingMrp: Number(inlineProrata.mrp) || 0,
+                            charts: exideCharts,
+                            explicitFreeMonths: Number(inlineProrata.freeMonths) || 0,
+                            explicitProRataMonths: Number(inlineProrata.prorataMonths) || 0,
+                            explicitConvention: inlineProrata.convention,
+                            calcMethod: inlineProrata.calcMethod
+                          });
+                          const summaryNote = ev.stage === 'FREE_REPLACEMENT'
+                            ? `Free Replacement Claim (Mo ${ev.runningMonth} of ${ev.freeMonths}F • 100% Off)`
+                            : ev.stage === 'PRORATA'
+                            ? `Pro-Rata Claim (Mo ${ev.runningMonth} • ${ev.discountPct}% Off • Customer Payable ₹${formatRs(ev.customerPayable)} on MRP ₹${formatRs(inlineProrata.mrp)})`
+                            : `Out of Warranty Claim Check (Mo ${ev.runningMonth})`;
+
+                          return (
+                            <div className="mt-2 bg-white border-2 border-blue-200 rounded-2xl p-3.5 space-y-3 animate-pop">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-blue-100 pb-2">
+                                <span className="font-extrabold text-blue-900 text-xs flex items-center gap-1.5">
+                                  <Calculator className="w-3.5 h-3.5 text-blue-600" />
+                                  <span>Instant Pro-Rata Calculation ({u.batteryModel})</span>
+                                </span>
+                                <div className="flex items-center gap-2 text-[11px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => setInlineProrata(p => ({ ...p, showSlabEditor: !p?.showSlabEditor }))}
+                                    className={`font-bold cursor-pointer px-2 py-0.5 rounded-lg border transition ${
+                                      inlineProrata.showSlabEditor
+                                        ? 'bg-blue-600 border-blue-600 text-white'
+                                        : 'bg-blue-50 border-blue-200 text-blue-700 hover:bg-blue-100'
+                                    }`}
+                                  >
+                                    {inlineProrata.showSlabEditor ? 'Hide Slab' : 'Edit Slab Chart'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setInlineProrata(null)}
+                                    className="text-zinc-400 hover:text-zinc-700 font-bold cursor-pointer"
+                                  >
+                                    Close
+                                  </button>
+                                </div>
+                              </div>
+
+                              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px]">
+                                <div>
+                                  <label className="font-bold text-zinc-600 block mb-0.5">Claim Date</label>
+                                  <input
+                                    type="text"
+                                    placeholder="DD/MM/YYYY"
+                                    value={inlineProrata.claimDate}
+                                    onChange={(e) => setInlineProrata(p => ({ ...p, claimDate: formatTypedDate(e.target.value, p.claimDate) }))}
+                                    className="w-full bg-zinc-50 border border-zinc-300 rounded-lg px-2 py-1 font-mono font-bold text-zinc-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="font-bold text-zinc-600 block mb-0.5">Curr. MRP (₹)</label>
+                                  <input
+                                    type="number"
+                                    step="any"
+                                    value={inlineProrata.mrp}
+                                    onChange={(e) => setInlineProrata(p => ({ ...p, mrp: e.target.value }))}
+                                    className="w-full bg-zinc-50 border border-zinc-300 rounded-lg px-2 py-1 font-mono font-black text-zinc-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="font-bold text-zinc-600 block mb-0.5">Free Mo.</label>
+                                  <input
+                                    type="number"
+                                    value={inlineProrata.freeMonths}
+                                    onChange={(e) => setInlineProrata(p => ({ ...p, freeMonths: e.target.value }))}
+                                    className="w-full bg-zinc-50 border border-zinc-300 rounded-lg px-2 py-1 font-mono font-bold text-zinc-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="font-bold text-zinc-600 block mb-0.5">Pro-Rata Mo.</label>
+                                  <input
+                                    type="number"
+                                    value={inlineProrata.prorataMonths}
+                                    onChange={(e) => setInlineProrata(p => ({ ...p, prorataMonths: e.target.value }))}
+                                    className="w-full bg-zinc-50 border border-zinc-300 rounded-lg px-2 py-1 font-mono font-bold text-zinc-900"
+                                  />
+                                </div>
+                                <div>
+                                  <label className="font-bold text-zinc-600 block mb-0.5">Formula</label>
+                                  <select
+                                    value={inlineProrata.calcMethod}
+                                    onChange={(e) => setInlineProrata(p => ({ ...p, calcMethod: e.target.value }))}
+                                    className="w-full bg-zinc-50 border border-zinc-300 rounded-lg px-1.5 py-1 font-bold text-zinc-900"
+                                  >
+                                    <option value="EXIDE_CHART">Exide Chart (%)</option>
+                                    <option value="LINEAR">Straight-Line</option>
+                                  </select>
+                                </div>
+                              </div>
+
+                              <div className="bg-zinc-900 text-white rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+                                <div className="flex flex-wrap items-center gap-4 font-mono">
+                                  <div>
+                                    <span className="text-[9px] text-zinc-400 uppercase block">Usage / Stage</span>
+                                    <span className="font-bold text-xs">
+                                      Mo {ev.runningMonth} ({ev.daysUsed}d) •{' '}
+                                      <span className={ev.stage === 'FREE_REPLACEMENT' ? 'text-emerald-400' : ev.stage === 'PRORATA' ? 'text-amber-400' : 'text-red-400'}>
+                                        {ev.stage === 'FREE_REPLACEMENT' ? 'FREE REPL (100%)' : ev.stage === 'PRORATA' ? `PRO-RATA (${ev.discountPct}% OFF)` : 'EXPIRED (0%)'}
+                                      </span>
+                                    </span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[9px] text-zinc-400 uppercase block">Credit Disc.</span>
+                                    <span className="font-black text-amber-300 text-sm">-₹{formatRs(ev.discountAmount)}</span>
+                                  </div>
+                                  <div>
+                                    <span className="text-[9px] text-zinc-400 uppercase block">Customer Payable</span>
+                                    <span className="font-black text-emerald-400 text-base">₹{formatRs(ev.customerPayable)}</span>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={() => openClaimStatusModal(detailModalSale, u, summaryNote)}
+                                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-zinc-950 font-black rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shrink-0 shadow-xs"
+                                >
+                                  <ShieldCheck className="w-3.5 h-3.5" />
+                                  <span>{u.status === 'CLAIMED' ? 'Update Claim Status' : 'Claim Battery Now'}</span>
+                                </button>
+                              </div>
+
+                              {inlineProrata.showSlabEditor && (
+                                <InlineSlabChartEditor
+                                  matchedChart={ev.matchedChart}
+                                  freeMonths={ev.freeMonths}
+                                  prorataMonths={ev.prorataMonths}
+                                  totalMonths={ev.totalMonths}
+                                  runningMonth={ev.runningMonth}
+                                  stage={ev.stage}
+                                  onUpdateSlabField={handleUpdateChartSlabField}
+                                  onAddSlab={handleAddChartSlab}
+                                  onRemoveSlab={handleRemoveChartSlab}
+                                  onCreateCustomChart={(dims) => {
+                                    handleCreateCustomChart(dims);
+                                    setInlineProrata(p => ({ ...p, calcMethod: 'EXIDE_CHART' }));
+                                  }}
+                                  onResetDefaults={() => setExideCharts(DEFAULT_EXIDE_CHARTS)}
+                                  onOpenFullCalculator={() => handleOpenCalculatorForSale(detailModalSale, u)}
+                                />
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                     ))}
                   </div>
+
+                  {Array.isArray(detailModalSale.otherItems) && detailModalSale.otherItems.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="font-extrabold text-indigo-900 text-xs flex items-center gap-1.5">
+                        <Package className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>Other Items in Chalan ({detailModalSale.otherItems.length})</span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                        {detailModalSale.otherItems.map((o, oIdx) => (
+                          <div key={o.itemId || oIdx} className="bg-indigo-50/40 border border-indigo-200 rounded-xl p-3 flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="font-bold text-zinc-900 truncate">{o.name}</div>
+                              <div className="text-[11px] font-mono text-zinc-600">
+                                {o.category ? `${o.category} • ` : ''}{o.qty || 1} × ₹{formatRs(o.rate)}
+                              </div>
+                              {o.serialNumber && <div className="text-[10px] font-mono text-zinc-700">S/N: {o.serialNumber}</div>}
+                              {o.warranty && <div className="text-[10px] font-mono text-purple-800">Warranty: {o.warranty}</div>}
+                            </div>
+                            <span className="font-mono font-black text-emerald-800 shrink-0">₹{formatRs(o.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {/* Legacy Comma Serials Helper (splits into separate batteries inside this SAME chalan) */}
                   {(detailModalSale.batteries || [detailModalSale]).some(u => String(u.serialNumber || '').includes(',')) && (
@@ -2688,6 +4232,13 @@ export default function BatteryTracker({
                       )}
                       <button
                         type="button"
+                        onClick={() => handleSaveChalanPdf(detailModalSale)}
+                        className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <FileText className="w-3.5 h-3.5" /> Save PDF
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => handlePrintChalan(detailModalSale)}
                         className="px-3.5 py-2 bg-white hover:bg-zinc-50 border border-zinc-300 text-zinc-800 font-bold rounded-xl flex items-center gap-1.5 cursor-pointer"
                       >
@@ -2711,7 +4262,7 @@ export default function BatteryTracker({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <div><label className="font-bold text-zinc-700 block mb-1">Bill Number</label><input type="text" value={editDraft.billNumber} onChange={(e) => setEditDraft(d => ({ ...d, billNumber: e.target.value }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold" /></div>
                     <div><label className="font-bold text-zinc-700 block mb-1">Chalan Number</label><input type="text" value={editDraft.chalanNumber} onChange={(e) => setEditDraft(d => ({ ...d, chalanNumber: e.target.value }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold" /></div>
-                    <div><label className="font-bold text-zinc-700 block mb-1">Sale Date (DD/MM/YYYY)</label><input type="text" value={editDraft.saleDate} onChange={(e) => setEditDraft(d => ({ ...d, saleDate: e.target.value }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold" /></div>
+                    <div><label className="font-bold text-zinc-700 block mb-1">Sale Date (DD/MM/YYYY)</label><input type="text" value={editDraft.saleDate} onChange={(e) => setEditDraft(d => ({ ...d, saleDate: formatTypedDate(e.target.value, d.saleDate) }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold" /></div>
                     <div><label className="font-bold text-zinc-700 block mb-1">Name</label><input type="text" value={editDraft.customerName} onChange={(e) => setEditDraft(d => ({ ...d, customerName: e.target.value }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-semibold" /></div>
                     <div><label className="font-bold text-zinc-700 block mb-1">Mobile Number</label><input type="text" value={editDraft.customerPhone} onChange={(e) => setEditDraft(d => ({ ...d, customerPhone: e.target.value }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono" /></div>
                     <div><label className="font-bold text-zinc-700 block mb-1">Address</label><input type="text" value={editDraft.customerAddress} onChange={(e) => setEditDraft(d => ({ ...d, customerAddress: e.target.value }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5" /></div>
@@ -2724,6 +4275,42 @@ export default function BatteryTracker({
                       {editDraft.batteryFitment === '__CUSTOM__' && (
                         <input type="text" placeholder="Type fitment" value={editDraft.customFitmentInput} onChange={(e) => setEditDraft(d => ({ ...d, customFitmentInput: e.target.value }))} className="mt-1 w-full border border-blue-400 rounded-xl px-2.5 py-1" />
                       )}
+                    </div>
+                    <div>
+                      <label className="font-bold text-zinc-700 block mb-1">Vehicle Type</label>
+                      <CustomSelectField
+                        value={editDraft.vehicleType || ''}
+                        onChange={(val) => setEditDraft(d => ({ ...d, vehicleType: val }))}
+                        options={vehicleTypeOptions}
+                        placeholder="-- Select Type --"
+                        customOptionLabel="+ Add Custom Type..."
+                        customInputPlaceholder="e.g. Harvester, Combine..."
+                        onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
+                        selectClassName="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-bold bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-zinc-700 block mb-1">Vehicle Model</label>
+                      <CustomSelectField
+                        value={editDraft.vehicleModel || ''}
+                        onChange={(val) => setEditDraft(d => ({ ...d, vehicleModel: val }))}
+                        options={vehicleModelOptions}
+                        placeholder="-- Select Model --"
+                        customOptionLabel="+ Add Custom Model..."
+                        customInputPlaceholder="e.g. Mahindra Novo 605..."
+                        onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
+                        selectClassName="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-bold bg-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-bold text-zinc-700 block mb-1">Vehicle Reg #</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. MP 12 AB 1234"
+                        value={editDraft.vehicleNumber || ''}
+                        onChange={(e) => setEditDraft(d => ({ ...d, vehicleNumber: e.target.value }))}
+                        className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold uppercase"
+                      />
                     </div>
                   </div>
 
@@ -2765,16 +4352,13 @@ export default function BatteryTracker({
                               onPickOption={(opt) => handleSelectModelOption(opt, true, uIdx)}
                               options={modelCatalogOptions}
                               placeholder="Search battery model..."
+                              onRegisterProduct={() => openBatteryProductRegistration(u, 'edit', uIdx, false)}
                             />
                           </div>
                           <div><label className="font-bold text-zinc-700 block mb-1">Serial Number</label><input type="text" required value={u.serialNumber || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { serialNumber: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold uppercase" /></div>
                           <div><label className="font-bold text-zinc-700 block mb-1">Warranty</label><input type="text" value={u.warranty || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { warranty: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold" /></div>
                           <div><label className="font-bold text-zinc-700 block mb-1">Paid Amount (₹)</label><input type="number" step="any" value={u.paidAmount} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { paidAmount: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold" /></div>
                           <div><label className="font-bold text-zinc-700 block mb-1">Base MRP (₹)</label><input type="number" step="any" value={u.mrp} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { mrp: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono" /></div>
-                          <div><label className="font-bold text-zinc-700 block mb-1">Replacement AH</label><input type="text" value={u.replacementBatteryAh || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { replacementBatteryAh: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono" /></div>
-                          <div><label className="font-bold text-zinc-700 block mb-1">Replacement Serial #</label><input type="text" value={u.replacementBatterySerial || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { replacementBatterySerial: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono uppercase font-bold" /></div>
-                          <div><label className="font-bold text-zinc-700 block mb-1">Repl. Battery Sale Date</label><input type="text" placeholder="DD/MM/YYYY" value={u.replacementBatterySaleDate || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { replacementBatterySaleDate: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold" /></div>
-                          <div><label className="font-bold text-zinc-700 block mb-1">Replacement Amount (₹)</label><input type="number" step="any" value={u.replacementBatteryAmount} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { replacementBatteryAmount: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono" /></div>
                           <div>
                             <label className="font-bold text-zinc-700 block mb-1">Status</label>
                             <select value={u.status || 'ACTIVE'} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { status: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-bold">
@@ -2797,6 +4381,49 @@ export default function BatteryTracker({
                             </select>
                           </div>
                         </div>
+                        {(() => {
+                          const editReplOpen = isReplPanelOpen(expandedEditReplUnits, uIdx, u);
+                          return (
+                            <div className="pt-2 border-t border-zinc-200/70">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedEditReplUnits(prev => ({ ...prev, [uIdx]: !editReplOpen }))}
+                                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-200"
+                              >
+                                <Plus className={`w-3.5 h-3.5 transition-transform ${editReplOpen ? 'rotate-45 text-zinc-700' : ''}`} />
+                                <span>{editReplOpen ? 'Hide Replacement Battery' : 'Add Replacement'}</span>
+                              </button>
+                              {editReplOpen && (
+                                <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-white border border-blue-200/80 rounded-xl p-3">
+                                  <div className="sm:col-span-2 lg:col-span-2">
+                                    <label className="font-bold text-zinc-700 block mb-1">Replacement Battery Model</label>
+                                    <BatteryModelAutocomplete
+                                      compact
+                                      value={u.replacementBatteryModel || ''}
+                                      onChangeValue={(val) => updateEditDraftBatteryUnit(uIdx, { replacementBatteryModel: val })}
+                                      onPickOption={(opt) => {
+                                        const patch = {
+                                          replacementBatteryModel: opt.name,
+                                          ...(opt.capacityAh && !u.replacementBatteryAh ? { replacementBatteryAh: opt.capacityAh } : {})
+                                        };
+                                        const catProd = allProducts?.[opt.name];
+                                        const p = Number(catProd?.finalPriceWithTax || catProd?.mrp || opt.mrp || opt.paidAmount || 0);
+                                        if (p > 0 && !u.replacementBatteryAmount) patch.replacementBatteryAmount = String(p);
+                                        updateEditDraftBatteryUnit(uIdx, patch);
+                                      }}
+                                      options={modelCatalogOptions}
+                                      placeholder="Search replacement model..."
+                                    />
+                                  </div>
+                                  <div><label className="font-bold text-zinc-700 block mb-1">Replacement AH</label><input type="text" value={u.replacementBatteryAh || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { replacementBatteryAh: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono" /></div>
+                                  <div><label className="font-bold text-zinc-700 block mb-1">Replacement Serial #</label><input type="text" value={u.replacementBatterySerial || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { replacementBatterySerial: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono uppercase font-bold" /></div>
+                                  <div><label className="font-bold text-zinc-700 block mb-1">Repl. Sale Date</label><input type="text" placeholder="DD/MM/YYYY" value={u.replacementBatterySaleDate || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { replacementBatterySaleDate: formatTypedDate(e.target.value, u.replacementBatterySaleDate) })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold" /></div>
+                                  <div><label className="font-bold text-zinc-700 block mb-1">Replacement Price (₹)</label><input type="number" step="any" value={u.replacementBatteryAmount} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { replacementBatteryAmount: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono" /></div>
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         <div>
                           <label className="font-bold text-zinc-700 block mb-1">Claim / Remarks Notes</label>
                           <input type="text" value={u.claimNotes || ''} onChange={(e) => updateEditDraftBatteryUnit(uIdx, { claimNotes: e.target.value })} className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5" />
@@ -2804,9 +4431,33 @@ export default function BatteryTracker({
                       </div>
                     ))}
                   </div>
-                  <div className="flex justify-end gap-2 pt-3 border-t border-zinc-100">
-                    <button type="button" onClick={() => setIsEditingDetail(false)} className="px-4 py-2 border border-zinc-200 rounded-xl font-semibold cursor-pointer">Cancel</button>
-                    <button type="submit" className="px-5 py-2 bg-zinc-900 text-white font-bold rounded-xl cursor-pointer">Save Changes</button>
+
+                  {/* Other Items in Edit Mode */}
+                  <ChalanOtherItemsSection
+                    items={editDraft.otherItems || []}
+                    options={otherItemCatalogOptions}
+                    onAddItem={(preset) => handleAddOtherItem(true, preset)}
+                    onUpdateItem={(oIdx, patch) => handleOtherItemChange(true, oIdx, patch)}
+                    onPickOption={(oIdx, opt) => handlePickOtherItemOption(true, oIdx, opt)}
+                    onRemoveItem={(oIdx) => handleRemoveOtherItem(true, oIdx)}
+                    onRegisterItemProduct={(oIdx) => openOtherItemProductRegistration(editDraft.otherItems?.[oIdx], 'edit', oIdx)}
+                  />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-zinc-100">
+                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono">
+                      <span className="text-zinc-600">
+                        Batteries: <strong className="text-emerald-800">₹{formatRs((editDraft.batteries || []).reduce((a, b) => a + (Number(b.paidAmount) || 0), 0))}</strong>
+                      </span>
+                      {(editDraft.otherItems || []).length > 0 && (
+                        <span className="text-zinc-600">
+                          Other: <strong className="text-indigo-800">₹{formatRs((editDraft.otherItems || []).reduce((a, b) => a + (Number(b.amount) || (Math.max(1, Number(b.qty) || 1) * (Number(b.rate) || 0))), 0))}</strong>
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex gap-2 ml-auto">
+                      <button type="button" onClick={() => setIsEditingDetail(false)} className="px-4 py-2 border border-zinc-200 rounded-xl font-semibold cursor-pointer">Cancel</button>
+                      <button type="submit" className="px-5 py-2 bg-zinc-900 text-white font-bold rounded-xl cursor-pointer">Save Changes</button>
+                    </div>
                   </div>
                 </form>
               )}
@@ -2935,6 +4586,36 @@ export default function BatteryTracker({
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-bold text-zinc-700 block mb-1">Replacement Battery Model</label>
+                  <BatteryModelAutocomplete
+                    compact
+                    value={claimReplModel}
+                    onChangeValue={setClaimReplModel}
+                    onPickOption={(opt) => {
+                      setClaimReplModel(opt.name);
+                      const catProd = allProducts?.[opt.name];
+                      const p = Number(catProd?.finalPriceWithTax || catProd?.mrp || opt.mrp || opt.paidAmount || 0);
+                      if (p > 0) setClaimReplPrice(String(p));
+                    }}
+                    options={modelCatalogOptions}
+                    placeholder="Search replacement model..."
+                  />
+                </div>
+                <div>
+                  <label className="font-bold text-zinc-700 block mb-1">Replacement Price (₹)</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={claimReplPrice}
+                    onChange={(e) => setClaimReplPrice(e.target.value)}
+                    placeholder="e.g. 4500"
+                    className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-1.5 font-mono font-bold focus:bg-white focus:border-zinc-900"
+                  />
+                </div>
+              </div>
+
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <div>
                   <label className="font-bold text-zinc-700 block mb-1">Exide Ticket No.</label>
@@ -2961,7 +4642,7 @@ export default function BatteryTracker({
                   <input
                     type="text"
                     value={claimReplSaleDate}
-                    onChange={(e) => setClaimReplSaleDate(e.target.value)}
+                    onChange={(e) => setClaimReplSaleDate(prev => formatTypedDate(e.target.value, prev))}
                     placeholder="DD/MM/YYYY"
                     className="w-full bg-zinc-50 border border-zinc-200 rounded-xl px-3 py-1.5 font-mono font-bold focus:bg-white focus:border-zinc-900"
                   />
@@ -3025,6 +4706,80 @@ export default function BatteryTracker({
         type="danger"
         onConfirm={handleBulkDeleteSelectedChalans}
         onCancel={() => setShowBulkDeleteChalansConfirm(false)}
+      />
+
+      {/* Popup Prompt: Register New Battery Model(s) Not Found in Catalog */}
+      {newBatteryPrompt && (
+        <div {...backdropCloseProps(() => setNewBatteryPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+          <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-lg overflow-hidden flex flex-col max-h-[88vh]">
+            <div className="px-5 py-4 bg-zinc-900 text-white flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center shrink-0">
+                  <BatteryCharging className="w-4 h-4 text-white" />
+                </div>
+                <div>
+                  <h4 className="text-sm font-black">Register New Battery Product in Catalog?</h4>
+                  <p className="text-[11px] text-zinc-300">
+                    This battery model is not in your Master Catalog yet. Register it with warranty &amp; pricing or save on this Chalan only.
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setNewBatteryPrompt(null)} className="text-zinc-400 hover:text-white cursor-pointer">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-2.5 overflow-y-auto text-xs">
+              {newBatteryPrompt.units.map((nu) => (
+                <div key={nu.uIdx} className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="font-mono font-black text-blue-700">{nu.batteryModel}</div>
+                    <div className="text-[11px] font-mono text-zinc-600 mt-0.5">
+                      {nu.warranty ? `Warranty: ${nu.warranty} • ` : ''}
+                      Price / MRP: ₹{formatRs(nu.mrp || nu.paidAmount || 0)}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => openBatteryProductRegistration(nu, newBatteryPrompt.mode, nu.uIdx, true)}
+                    className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl text-[11px] flex items-center gap-1 shrink-0 cursor-pointer shadow-xs"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>Register Battery</span>
+                  </button>
+                </div>
+              ))}
+            </div>
+
+            <div className="px-5 py-3.5 bg-zinc-50 border-t border-zinc-200 flex flex-wrap items-center justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setNewBatteryPrompt(null)}
+                className="px-3.5 py-2 border border-zinc-200 rounded-xl font-semibold text-zinc-600 hover:bg-white cursor-pointer"
+              >
+                Back to Edit
+              </button>
+              <button
+                type="button"
+                onClick={handleSkipNewBatteriesAndSave}
+                className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl cursor-pointer"
+              >
+                Skip — Save Chalan Only
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      <AddProductModal
+        isOpen={Boolean(registerBatteryProductModal)}
+        onClose={() => setRegisterBatteryProductModal(null)}
+        existingBrands={allUniqueBrands}
+        settings={settings}
+        initialValues={registerBatteryProductModal?.initialValues || null}
+        customTitle={registerBatteryProductModal?.targetScope === 'other' ? 'Register Product in Catalog' : 'Register New Battery Product'}
+        customSubtitle="Saves directly into your Master Product Catalog with Brand, Warranty, HSN & Pricing Formula"
+        onProductAdded={handleBatteryProductAdded}
       />
 
     </div>

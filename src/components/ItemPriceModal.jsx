@@ -1,10 +1,13 @@
 import React, { useState } from 'react';
 import {
   X, Check, RotateCcw, Sparkles, TrendingUp, History, Tag,
-  Package, Percent, DollarSign, PercentCircle, GitFork, Share2
+  Package, Percent, DollarSign, PercentCircle, GitFork, Share2, MapPin
 } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
+import LocationField from './LocationField';
 import { backdropCloseProps } from '../utils/modalHelper';
+import { updateGlobalSettings } from '../api';
+import { getProductCategoriesList, getStockLocationsList, resolveBrandCategory } from '../utils/categories';
 import {
   DEFAULT_TAX_SLABS,
   PRICING_MODES,
@@ -47,7 +50,27 @@ export default function ItemPriceModal({
   const [ndpIncludesGst, setNdpIncludesGst] = useState(Boolean(item.ndpIncludesGst));
   const [hsn, setHsn] = useState(item.hsn || '84329090');
   const [warranty, setWarranty] = useState(item.warranty || '');
+  const [location, setLocation] = useState(item.location || '');
+  const [categoryOverride, setCategoryOverride] = useState(item.category || '');
+  const [customCategoryInput, setCustomCategoryInput] = useState('');
+  const [localSavedLocations, setLocalSavedLocations] = useState([]);
   const [customFields, setCustomFields] = useState(() => ({ ...(item.customFields || {}) }));
+
+  const categoryList = getProductCategoriesList(globalSettings);
+  const stockLocationOptions = Array.from(new Set([...getStockLocationsList(globalSettings), ...localSavedLocations]));
+
+  const handleSaveCustomLocation = async (newLoc) => {
+    const clean = String(newLoc || '').trim();
+    if (!clean) return;
+    setLocalSavedLocations(prev => Array.from(new Set([...prev, clean])));
+    const existing = Array.isArray(globalSettings?.stockLocations) ? globalSettings.stockLocations : [];
+    if (!existing.some(l => l.toLowerCase() === clean.toLowerCase())) {
+      await updateGlobalSettings({
+        ...globalSettings,
+        stockLocations: [...existing, clean]
+      });
+    }
+  };
 
   // Brand Dropdown + Custom Option
   const initialBrand = (item.brand || 'MG India').trim();
@@ -89,10 +112,16 @@ export default function ItemPriceModal({
     .map(s => s.trim().toUpperCase())
     .filter(Boolean);
 
+  const resolvedCategory = categoryOverride === '__CUSTOM__'
+    ? customCategoryInput.trim()
+    : categoryOverride;
+
   const hasSkuChange = partCodeInput.trim().toUpperCase() !== item.partCode;
   const hasImportantChange =
     gst !== item.gst ||
     resolvedBrand !== (item.brand || 'MG India') ||
+    location.trim() !== String(item.location || '') ||
+    resolvedCategory !== String(item.category || '') ||
     Number(ndp) !== Number(item.ndp) ||
     Number(mrp) !== Number(item.mrp) ||
     mode !== (currentOverride ? normalizePricingMode(currentOverride.mode) : 'GLOBAL') ||
@@ -115,6 +144,8 @@ export default function ItemPriceModal({
         gst: gst.endsWith('%') ? gst : `${gst}%`,
         description,
         brand: resolvedBrand,
+        category: resolvedCategory,
+        location: location.trim(),
         hsn,
         warranty,
         customFields,
@@ -154,6 +185,11 @@ export default function ItemPriceModal({
               <span className="text-xs bg-blue-950/80 text-blue-300 font-semibold px-2.5 py-1 rounded-lg border border-blue-800">
                 Brand: {resolvedBrand}
               </span>
+              {location.trim() && (
+                <span className="text-xs bg-rose-950/80 text-rose-200 font-semibold px-2.5 py-1 rounded-lg border border-rose-700 flex items-center gap-1">
+                  <MapPin className="w-3 h-3" /> {location.trim()}
+                </span>
+              )}
             </div>
             <h2 className="text-lg font-bold text-white mt-2 leading-snug">
               {description || item.description}
@@ -315,6 +351,47 @@ export default function ItemPriceModal({
                       placeholder="e.g. 45G + 20P or 48M"
                       className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-semibold text-purple-900 focus:outline-none focus:border-purple-600"
                     />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 flex items-center gap-1">
+                      <MapPin className="w-3 h-3 text-rose-500" />
+                      <span>Rack / Stock Location (Pick or Type):</span>
+                    </label>
+                    <LocationField
+                      value={location}
+                      onChange={setLocation}
+                      options={stockLocationOptions}
+                      onAddCustomLocation={handleSaveCustomLocation}
+                      inputClassName="w-full pl-8 pr-14 py-2 bg-white border border-slate-300 rounded-xl font-semibold text-slate-900 focus:border-blue-600 focus:outline-none text-xs"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 block">
+                      Category (Auto: {resolveBrandCategory(resolvedBrand, globalSettings)}):
+                    </label>
+                    <select
+                      value={categoryOverride}
+                      onChange={(e) => setCategoryOverride(e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:outline-none focus:border-blue-600"
+                    >
+                      <option value="">Auto ({resolveBrandCategory(resolvedBrand, globalSettings)})</option>
+                      {categoryList.map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                      <option value="__CUSTOM__">+ Custom Category...</option>
+                    </select>
+                    {categoryOverride === '__CUSTOM__' && (
+                      <input
+                        type="text"
+                        value={customCategoryInput}
+                        onChange={(e) => setCustomCategoryInput(e.target.value)}
+                        placeholder="Type new category name"
+                        className="mt-1.5 w-full bg-white border border-blue-400 rounded-xl px-3 py-1.5 font-semibold text-slate-900 focus:outline-none"
+                      />
+                    )}
                   </div>
                 </div>
 

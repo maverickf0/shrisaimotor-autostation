@@ -162,7 +162,8 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
   });
 
   return (
-    <div className="space-y-5 pb-16">
+    <div className="space-y-5 pb-16 print:pb-0">
+      <div className="space-y-5 print:hidden">
       
       {/* Module Header Bar */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
@@ -497,11 +498,12 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
           </div>
         </div>
       )}
+      </div>
 
       {/* Printable Job Sheet Preview */}
       {activePrintJob && (
-        <div {...backdropCloseProps(() => setActivePrintJob(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop">
-          <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh]">
+        <div {...backdropCloseProps(() => setActivePrintJob(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print-modal-root">
+          <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh] print-modal-card">
             <div className="no-print px-6 py-3 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
               <span className="font-bold text-zinc-900 text-xs">
                 Workshop Job Card: {activePrintJob.jobNumber}
@@ -528,7 +530,7 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
               </div>
             </div>
 
-            <div className="p-8 overflow-y-auto space-y-5 text-xs printable-slip">
+            <div className="p-8 overflow-y-auto space-y-5 text-xs printable-slip print-modal-body">
               <div className="border-b-2 border-zinc-900 pb-3 flex justify-between items-start">
                 <div>
                   <h1 className="text-xl font-black text-zinc-900 uppercase">
