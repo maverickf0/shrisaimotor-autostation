@@ -339,7 +339,7 @@ export default function ItemPriceModal({
                   </div>
                   <div className="space-y-1">
                     <label className="font-bold text-slate-700 flex items-center justify-between">
-                      <span>Warranty (e.g. 45G + 20P):</span>
+                      <span>Warranty (e.g. 45F + 20P):</span>
                       {parseWarrantyDisplay(warranty)?.sublabel && (
                         <span className="text-[10px] text-purple-700 font-semibold">{parseWarrantyDisplay(warranty).sublabel}</span>
                       )}
@@ -348,7 +348,7 @@ export default function ItemPriceModal({
                       type="text"
                       value={warranty}
                       onChange={(e) => setWarranty(e.target.value)}
-                      placeholder="e.g. 45G + 20P or 48M"
+                      placeholder="e.g. 45F + 20P or 48M"
                       className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-semibold text-purple-900 focus:outline-none focus:border-purple-600"
                     />
                   </div>

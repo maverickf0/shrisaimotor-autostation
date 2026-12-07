@@ -50,12 +50,14 @@ const {
   updateInvoice,
   convertEstimateToBill,
   convertBatterySaleToBill,
+  importInvoicesBulk,
   getInvoices,
   deleteInvoice,
   getQuotations,
   saveQuotation,
   deleteQuotation,
   recordBatterySale,
+  importBatteryChalansBulk,
   getBatterySales,
   updateBatterySale,
   deleteBatterySale,
@@ -572,6 +574,13 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, result);
     }
 
+    if (pathname === '/api/invoices/import' && method === 'POST') {
+      const raw = await parseBody(req);
+      const payload = JSON.parse(raw.toString('utf8'));
+      const result = importInvoicesBulk(payload);
+      return sendJSON(res, 200, result);
+    }
+
     if ((pathname === '/api/invoices' && method === 'PUT') || (pathname === '/api/invoice-update' && method === 'POST')) {
       const raw = await parseBody(req);
       const { targetInvoiceNumber, invoiceNumber, invoiceData, ...rest } = JSON.parse(raw.toString('utf8'));
@@ -632,6 +641,13 @@ const server = http.createServer(async (req, res) => {
       const raw = await parseBody(req);
       const saleData = JSON.parse(raw.toString('utf8'));
       const result = recordBatterySale(saleData);
+      return sendJSON(res, 200, result);
+    }
+
+    if (pathname === '/api/battery-sales/import' && method === 'POST') {
+      const raw = await parseBody(req);
+      const payload = JSON.parse(raw.toString('utf8'));
+      const result = importBatteryChalansBulk(payload);
       return sendJSON(res, 200, result);
     }
 

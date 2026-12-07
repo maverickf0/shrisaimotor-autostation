@@ -156,6 +156,19 @@ export async function convertChalanToBillApi(saleId) {
   return res.json();
 }
 
+export async function importInvoicesApi(payload) {
+  const res = await fetch(`${API_BASE}/invoices/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to import bills/estimates');
+  }
+  return res.json();
+}
+
 // Saved Quotations List
 export async function fetchQuotationsApi() {
   const res = await fetch(`${API_BASE}/quotations`);
@@ -197,6 +210,19 @@ export async function recordBatterySaleApi(saleData) {
     body: JSON.stringify(saleData)
   });
   if (!res.ok) throw new Error('Failed to record battery sale');
+  return res.json();
+}
+
+export async function importBatteryChalansApi(payload) {
+  const res = await fetch(`${API_BASE}/battery-sales/import`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to import battery chalans');
+  }
   return res.json();
 }
 

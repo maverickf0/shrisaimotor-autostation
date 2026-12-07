@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   BatteryCharging, Plus, Search, ShieldCheck, User, Phone, X, Tag, RefreshCw,
   FileCheck2, ShieldAlert, Printer, Edit3, FileSpreadsheet, ArrowUp, ArrowDown,
-  Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, ChevronRight, Archive, FileText, Package, ArrowRightLeft
+  Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, ChevronRight, Archive, FileText, Package, ArrowRightLeft, UploadCloud
 } from 'lucide-react';
 import {
   fetchBatterySalesApi,
@@ -20,6 +20,7 @@ import ConfirmModal from './ConfirmModal';
 import AddProductModal from './AddProductModal';
 import ExideClaimSheet from './ExideClaimSheet';
 import CustomSelectField from './CustomSelectField';
+import ExcelImportModal from './ExcelImportModal';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps } from '../utils/modalHelper';
 import { formatTypedDate } from '../utils/dateHelper';
@@ -1191,6 +1192,7 @@ export default function BatteryTracker({
 
   // Modals
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [expandedReplUnits, setExpandedReplUnits] = useState({}); // { [idx]: boolean } for collapsible trade-in/repl fields
   const [expandedEditReplUnits, setExpandedEditReplUnits] = useState({}); // { [idx]: boolean } in Edit Chalan modal
   const [detailModalSale, setDetailModalSale] = useState(null);
@@ -1239,7 +1241,7 @@ export default function BatteryTracker({
     brand: 'Exide',
     capacityAh: '',
     serialNumber: '',
-    warranty: '45G + 20P',
+    warranty: '45F + 20P',
     freeMonths: null,
     proRataMonths: null,
     paidAmount: '',
@@ -2081,7 +2083,8 @@ export default function BatteryTracker({
       return;
     }
     const target = unit || (Array.isArray(sale.batteries) && sale.batteries[0]) || sale;
-    const pw = parseWarrantyString(target.warranty);
+    const hasWarranty = Boolean(String(target.warranty || '').trim() || Number(target.warrantyMonths) > 0);
+    const pw = hasWarranty ? parseWarrantyString(target.warranty) : null;
     const catalogProd = allProducts?.[target.batteryModel];
     const liveMrp = Number(catalogProd?.mrp || target.mrp || target.paidAmount || 0);
     setInlineProrata({
@@ -2090,10 +2093,10 @@ export default function BatteryTracker({
       warranty: target.warranty || '',
       saleDate: sale.saleDate || getTodayDmy(),
       claimDate: getTodayDmy(),
-      mrp: String(liveMrp),
-      freeMonths: String(pw.convention === 'TOTAL_INCLUDES_PRORATA' ? (target.warrantyMonths || pw.totalMonths) : pw.freeMonths),
-      prorataMonths: String(target.proRataMonths ?? pw.prorataMonths ?? 20),
-      convention: pw.convention,
+      mrp: liveMrp > 0 ? String(liveMrp) : '',
+      freeMonths: pw ? String(pw.convention === 'TOTAL_INCLUDES_PRORATA' ? (target.warrantyMonths || pw.totalMonths) : pw.freeMonths) : '',
+      prorataMonths: pw ? String(target.proRataMonths ?? pw.prorataMonths ?? 0) : '',
+      convention: pw ? pw.convention : 'FREE_PLUS_PRORATA',
       calcMethod: 'EXIDE_CHART',
       showSlabEditor: false
     });
@@ -2155,6 +2158,24 @@ export default function BatteryTracker({
     return (list || []).map(s => {
       const units = Array.isArray(s.batteries) && s.batteries.length > 0 ? s.batteries : [s];
       const liveBatteries = units.map(u => {
+        const hasWarranty = Boolean(String(u.warranty || '').trim() || Number(u.warrantyMonths) > 0);
+        if (!hasWarranty) {
+          return {
+            ...u,
+            liveEval: {
+              stage: 'UNSET',
+              freeMonths: 0,
+              prorataMonths: 0,
+              totalMonths: 0,
+              runningMonth: 0,
+              daysUsed: 0,
+              discountPct: 0,
+              discountAmount: 0,
+              customerPayable: 0,
+              matchedChart: null
+            }
+          };
+        }
         const catProd = allProducts?.[u.batteryModel];
         const liveMrp = Number(catProd?.mrp || u.mrp || u.paidAmount || 0);
         const pw = parseWarrantyString(u.warranty);
@@ -2547,9 +2568,15 @@ export default function BatteryTracker({
           <div className="space-y-1">
             {units.map((u, idx) => (
               <div key={u.unitId || idx}>
-                <span className="font-mono font-bold text-purple-800 bg-purple-50 px-2 py-0.5 rounded border border-purple-200 inline-block">
-                  {u.warranty || '—'}
-                </span>
+                {u.warranty ? (
+                  <span className="font-mono font-bold text-purple-800 bg-purple-50 px-2 py-0.5 rounded border border-purple-200 inline-block">
+                    {u.warranty}
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-semibold text-zinc-400 bg-zinc-100 px-2 py-0.5 rounded border border-zinc-200 inline-block">
+                    Manual at Claim
+                  </span>
+                )}
               </div>
             ))}
           </div>
@@ -2559,9 +2586,10 @@ export default function BatteryTracker({
           <div className="space-y-1">
             {units.map((u, idx) => {
               const ev = u.liveEval;
+              const unset = !ev || ev.stage === 'UNSET';
               return (
                 <div key={u.unitId || idx} className="font-mono text-[11px] flex items-center gap-1.5">
-                  <span className="font-bold text-emerald-800">{ev ? `${ev.freeMonths}m` : '—'}</span>
+                  <span className="font-bold text-emerald-800">{unset ? '—' : `${ev.freeMonths}m`}</span>
                   {u.status === 'ACTIVE' && ev?.stage === 'FREE_REPLACEMENT' && (
                     <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">ACTIVE</span>
                   )}
@@ -2575,9 +2603,10 @@ export default function BatteryTracker({
           <div className="space-y-1">
             {units.map((u, idx) => {
               const ev = u.liveEval;
+              const unset = !ev || ev.stage === 'UNSET';
               return (
                 <div key={u.unitId || idx} className="font-mono text-[11px] flex items-center gap-1.5">
-                  <span className="font-bold text-zinc-700">{ev ? `${ev.prorataMonths}m` : '—'}</span>
+                  <span className="font-bold text-zinc-700">{unset ? '—' : `${ev.prorataMonths}m`}</span>
                   {u.status === 'ACTIVE' && ev?.stage === 'PRORATA' && (
                     <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
                       IN PRO-RATA · Mo {ev.runningMonth} ({ev.discountPct}% off)
@@ -2594,7 +2623,7 @@ export default function BatteryTracker({
             {units.map((u, idx) => (
               <div key={u.unitId || idx} className="font-black text-emerald-800">
                 {isMulti && <span className="text-[10px] text-zinc-400 mr-1">#{idx + 1}</span>}
-                ₹{formatRs(u.paidAmount)}
+                {Number(u.paidAmount) > 0 ? `₹${formatRs(u.paidAmount)}` : <span className="text-zinc-400 font-normal">—</span>}
               </div>
             ))}
             {Array.isArray(item.otherItems) && item.otherItems.length > 0 && (
@@ -2878,6 +2907,15 @@ export default function BatteryTracker({
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
                   <span>{isExporting ? 'Exporting...' : 'Export Excel (Selected Fields)'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowImportModal(true)}
+                  className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  <UploadCloud className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Import Excel</span>
                 </button>
 
                 <button
@@ -3799,7 +3837,7 @@ export default function BatteryTracker({
                           type="text"
                           value={unit.warranty}
                           onChange={(e) => updateFormBatteryUnit(uIdx, { warranty: e.target.value })}
-                          placeholder="e.g. 45G + 20P"
+                          placeholder="e.g. 45F + 20P"
                           className="w-full bg-purple-50 border border-purple-300 rounded-xl px-3 py-1.5 font-mono font-bold text-purple-950"
                         />
                       </div>
@@ -4115,6 +4153,7 @@ export default function BatteryTracker({
                                   <input
                                     type="number"
                                     step="any"
+                                    placeholder="Enter MRP"
                                     value={inlineProrata.mrp}
                                     onChange={(e) => setInlineProrata(p => ({ ...p, mrp: e.target.value }))}
                                     className="w-full bg-zinc-50 border border-zinc-300 rounded-lg px-2 py-1 font-mono font-black text-zinc-900"
@@ -4124,6 +4163,7 @@ export default function BatteryTracker({
                                   <label className="font-bold text-zinc-600 block mb-0.5">Free Mo.</label>
                                   <input
                                     type="number"
+                                    placeholder="e.g. 24"
                                     value={inlineProrata.freeMonths}
                                     onChange={(e) => setInlineProrata(p => ({ ...p, freeMonths: e.target.value }))}
                                     className="w-full bg-zinc-50 border border-zinc-300 rounded-lg px-2 py-1 font-mono font-bold text-zinc-900"
@@ -4133,6 +4173,7 @@ export default function BatteryTracker({
                                   <label className="font-bold text-zinc-600 block mb-0.5">Pro-Rata Mo.</label>
                                   <input
                                     type="number"
+                                    placeholder="e.g. 20"
                                     value={inlineProrata.prorataMonths}
                                     onChange={(e) => setInlineProrata(p => ({ ...p, prorataMonths: e.target.value }))}
                                     className="w-full bg-zinc-50 border border-zinc-300 rounded-lg px-2 py-1 font-mono font-bold text-zinc-900"
@@ -4157,9 +4198,13 @@ export default function BatteryTracker({
                                     <span className="text-[9px] text-zinc-400 uppercase block">Usage / Stage</span>
                                     <span className="font-bold text-xs">
                                       Mo {ev.runningMonth} ({ev.daysUsed}d) •{' '}
-                                      <span className={ev.stage === 'FREE_REPLACEMENT' ? 'text-emerald-400' : ev.stage === 'PRORATA' ? 'text-amber-400' : 'text-red-400'}>
-                                        {ev.stage === 'FREE_REPLACEMENT' ? 'FREE REPL (100%)' : ev.stage === 'PRORATA' ? `PRO-RATA (${ev.discountPct}% OFF)` : 'EXPIRED (0%)'}
-                                      </span>
+                                      {inlineProrata.freeMonths === '' && inlineProrata.prorataMonths === '' ? (
+                                        <span className="text-sky-300">ENTER WARRANTY &amp; MRP ABOVE</span>
+                                      ) : (
+                                        <span className={ev.stage === 'FREE_REPLACEMENT' ? 'text-emerald-400' : ev.stage === 'PRORATA' ? 'text-amber-400' : 'text-red-400'}>
+                                          {ev.stage === 'FREE_REPLACEMENT' ? 'FREE REPL (100%)' : ev.stage === 'PRORATA' ? `PRO-RATA (${ev.discountPct}% OFF)` : 'EXPIRED (0%)'}
+                                        </span>
+                                      )}
                                     </span>
                                   </div>
                                   <div>
@@ -4819,6 +4864,18 @@ export default function BatteryTracker({
         customTitle={registerBatteryProductModal?.targetScope === 'other' ? 'Register Product in Catalog' : 'Register New Battery Product'}
         customSubtitle="Saves directly into your Master Product Catalog with Brand, Warranty, HSN & Pricing Formula"
         onProductAdded={handleBatteryProductAdded}
+      />
+
+      <ExcelImportModal
+        isOpen={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        mode="chalan"
+        allProducts={allProducts}
+        settings={settings}
+        onImportSuccess={() => {
+          loadSales();
+          if (onRefreshData) onRefreshData();
+        }}
       />
 
     </div>

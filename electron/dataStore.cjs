@@ -107,9 +107,9 @@ const DEFAULT_SETTINGS = {
     'Maruti Swift / Dzire'
   ],
   batteryModels: [
-    { name: 'XP880 (88Ah)', warranty: '45G + 20P', totalMonths: 45, prorataMonths: 20, capacityAh: '88Ah' },
-    { name: 'JK88L Tractor', warranty: '45G + 20P', totalMonths: 45, prorataMonths: 20, capacityAh: '88Ah' },
-    { name: 'MLDIN50', warranty: '45G + 20P', totalMonths: 45, prorataMonths: 20, capacityAh: '50Ah' },
+    { name: 'XP880 (88Ah)', warranty: '45F + 20P', totalMonths: 65, prorataMonths: 20, capacityAh: '88Ah' },
+    { name: 'JK88L Tractor', warranty: '45F + 20P', totalMonths: 65, prorataMonths: 20, capacityAh: '88Ah' },
+    { name: 'MLDIN50', warranty: '45F + 20P', totalMonths: 65, prorataMonths: 20, capacityAh: '50Ah' },
     { name: 'IMTT1500 Inverter', warranty: '60M (36F+24P)', totalMonths: 60, prorataMonths: 24, capacityAh: '150Ah' }
   ],
   batteryChalanColumns: [
@@ -216,13 +216,17 @@ function calculateItemPricing(item, settings) {
       break;
 
     case 'MRP_MARKUP':
-      // MRP already includes GST -> Final = MRP + Profit % (NO extra GST added)
-      rawFinalPrice = mrp * (1 + (percent / 100));
+      // MRP already includes GST -> Final = MRP + Profit %; fallback to Cost+GST+Profit% if MRP not provided
+      rawFinalPrice = mrp > 0
+        ? mrp * (1 + (percent / 100))
+        : tip * (1 + (percent / 100));
       break;
 
     case 'FIXED_PRICE':
       // Exact fixed selling price (inclusive of tax)
-      rawFinalPrice = fixedAmount !== null ? fixedAmount : mrp;
+      rawFinalPrice = fixedAmount !== null
+        ? fixedAmount
+        : (mrp > 0 ? mrp : tip * (1 + (percent / 100)));
       break;
 
     case 'FIXED_PROFIT':
@@ -1433,7 +1437,19 @@ function addProductManual(productData) {
     db.customBrands.push(rawItem.brand);
   }
 
-  const calculated = calculateItemPricing(rawItem, db.settings);
+  let calculated = calculateItemPricing(rawItem, db.settings);
+  if (!(rawItem.mrp > 0) && calculated.finalPriceWithTax > 0) {
+    const derivedMrp = calculated.finalPriceWithTax;
+    const nextItem = {
+      ...rawItem,
+      mrp: derivedMrp,
+      // Avoid double-marking up the auto-derived Cost+GST+Profit MRP if active rule was MRP_MARKUP
+      pricingOverride: calculated.pricingRule?.mode === 'MRP_MARKUP'
+        ? { mode: 'TIP_MARKUP', value: Number(calculated.pricingRule.percent) || 0 }
+        : rawItem.pricingOverride
+    };
+    calculated = calculateItemPricing(nextItem, db.settings);
+  }
   db.products[code] = calculated;
   saveData(db);
   return calculated;
@@ -2268,6 +2284,144 @@ function convertEstimateToBill(estimateNumber) {
   return { success: true, invoice: convertedBill };
 }
 
+function importInvoicesBulk({ rows = [], defaultDocType = 'BILL', skipDuplicates = true } = {}) {
+  const db = loadData();
+  db.invoices = db.invoices || [];
+  db.settings = db.settings || { ...DEFAULT_SETTINGS };
+
+  const fallbackType = String(defaultDocType || 'BILL').toUpperCase() === 'ESTIMATE' ? 'ESTIMATE' : 'BILL';
+  const existingNums = new Set(
+    db.invoices.map(inv => String(inv?.invoiceNumber || '').trim().toUpperCase()).filter(Boolean)
+  );
+
+  const year = new Date().getFullYear();
+  const findMaxSeq = (prefix) => {
+    let maxSeq = 0;
+    for (const inv of db.invoices) {
+      const s = String(inv?.invoiceNumber || '').trim().toUpperCase();
+      if (s.startsWith(prefix)) {
+        const tail = Number(s.slice(prefix.length));
+        if (!Number.isNaN(tail) && tail > maxSeq) maxSeq = tail;
+      }
+    }
+    return maxSeq;
+  };
+  let nextBillSeq = findMaxSeq(`INV-${year}-`);
+  let nextEstSeq = findMaxSeq(`EST-${year}-`);
+
+  const now = new Date().toISOString();
+  const created = [];
+  let skippedCount = 0;
+
+  for (const row of (Array.isArray(rows) ? rows : [])) {
+    const docType = String(row?.docType || fallbackType).toUpperCase() === 'ESTIMATE' ? 'ESTIMATE' : 'BILL';
+    let invNum = String(row?.invoiceNumber || '').trim().toUpperCase();
+    if (!invNum) {
+      if (docType === 'ESTIMATE') {
+        nextEstSeq += 1;
+        invNum = `EST-${year}-${String(nextEstSeq).padStart(4, '0')}`;
+      } else {
+        nextBillSeq += 1;
+        invNum = `INV-${year}-${String(nextBillSeq).padStart(4, '0')}`;
+      }
+    }
+    if (existingNums.has(invNum)) {
+      if (skipDuplicates) {
+        skippedCount += 1;
+        continue;
+      }
+      // Allocate fresh unique sequential number instead of colliding
+      if (docType === 'ESTIMATE') {
+        nextEstSeq += 1;
+        invNum = `EST-${year}-${String(nextEstSeq).padStart(4, '0')}`;
+      } else {
+        nextBillSeq += 1;
+        invNum = `INV-${year}-${String(nextBillSeq).padStart(4, '0')}`;
+      }
+    }
+    existingNums.add(invNum);
+
+    const { displayDate } = parseManualBatteryDate(row?.documentDate);
+    const vehicleType = String(row?.vehicleType || '').trim();
+    const vehicleModel = String(row?.vehicleModel || '').trim();
+    if (vehicleType) ensureSettingListValue(db, 'vehicleTypes', vehicleType);
+    if (vehicleModel) ensureSettingListValue(db, 'vehicleModels', vehicleModel);
+
+    const rawItems = Array.isArray(row?.items) && row.items.length > 0
+      ? row.items
+      : [{
+          partCode: row?.partCode || row?.model || 'ITEM',
+          description: row?.description || row?.model || 'Imported Item',
+          qty: Math.max(1, Number(row?.qty) || 1),
+          rate: Number(row?.rate ?? row?.total ?? row?.paidAmount ?? 0) || 0,
+          gst: row?.gst || '18%',
+          total: Number(row?.total ?? row?.paidAmount ?? row?.rate ?? 0) || 0
+        }];
+
+    const items = rawItems.map(it => {
+      const qty = Math.max(1, Number(it.qty) || 1);
+      const total = Number(it.total !== undefined && it.total !== '' ? it.total : (qty * (Number(it.rate) || 0))) || 0;
+      const rate = Number(it.rate !== undefined && it.rate !== '' ? it.rate : (total / qty)) || 0;
+      return {
+        partCode: String(it.partCode || '').trim(),
+        description: String(it.description || it.partCode || 'Imported Item').trim(),
+        subDescription: String(it.subDescription || '').trim(),
+        qty,
+        rate: Number(rate.toFixed(2)),
+        gst: String(it.gst || '18%').trim() || '18%',
+        total: Number(total.toFixed(2))
+      };
+    });
+
+    const grandTotal = Number(items.reduce((acc, it) => acc + (Number(it.total) || 0), 0).toFixed(2));
+    const subtotal = Number(
+      items.reduce((acc, it) => {
+        const pct = parseFloat(String(it.gst || '0').replace('%', '')) || 0;
+        const lineTotal = Number(it.total) || 0;
+        return acc + (pct > 0 ? lineTotal / (1 + pct / 100) : lineTotal);
+      }, 0).toFixed(2)
+    );
+    const totalTax = Number((grandTotal - subtotal).toFixed(2));
+
+    created.push({
+      invoiceNumber: invNum,
+      chalanNumber: String(row?.chalanNumber || '').trim().toUpperCase(),
+      docType,
+      createdAt: now,
+      importedAt: now,
+      documentDate: displayDate,
+      customerName: String(row?.customerName || 'Cash Customer').trim() || 'Cash Customer',
+      customerAddress: String(row?.customerAddress || '').trim(),
+      customerPhone: String(row?.customerPhone || '').trim(),
+      vehicleType,
+      vehicleModel,
+      vehicleNumber: String(row?.vehicleNumber || '').trim().toUpperCase(),
+      billDescription: String(row?.billDescription || '').trim(),
+      paymentMode: String(row?.paymentMode || 'CASH').trim().toUpperCase() || 'CASH',
+      paymentStatus: String(row?.paymentStatus || (docType === 'ESTIMATE' ? 'ESTIMATE' : 'PAID')).trim().toUpperCase(),
+      validityText: docType === 'ESTIMATE' ? String(row?.validityText || '').trim() : '',
+      includeBankDetails: true,
+      items,
+      subtotal,
+      totalTax,
+      grandTotal,
+      notes: String(row?.notes || 'Imported from Excel').trim()
+    });
+  }
+
+  if (created.length > 0) {
+    db.invoices = [...created, ...db.invoices];
+    saveData(db);
+  }
+  return {
+    success: true,
+    importedCount: created.length,
+    skippedCount,
+    totalProcessed: Array.isArray(rows) ? rows.length : 0,
+    settings: db.settings
+  };
+}
+
 function convertBatterySaleToBill(saleId) {
   const db = loadData();
   db.batterySales = db.batterySales || [];
@@ -2487,6 +2641,18 @@ function parseManualBatteryDate(input) {
   if (!raw) {
     return { displayDate: todayDisplay, isoDate: now.toISOString(), dateObj: now };
   }
+  const numVal = Number(raw);
+  if (/^\d{4,5}(\.\d+)?$/.test(raw) && !Number.isNaN(numVal) && numVal >= 15000 && numVal <= 90000) {
+    const excelDate = new Date(Math.round((numVal - 25569) * 86400 * 1000));
+    if (!isNaN(excelDate.getTime())) {
+      const d = new Date(excelDate.getUTCFullYear(), excelDate.getUTCMonth(), excelDate.getUTCDate(), 12, 0, 0);
+      return {
+        displayDate: `${pad(d.getDate())}/${pad(d.getMonth() + 1)}/${d.getFullYear()}`,
+        isoDate: d.toISOString(),
+        dateObj: d
+      };
+    }
+  }
   const dmyMatch = raw.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
   if (dmyMatch) {
     const day = Math.min(31, Math.max(1, Number(dmyMatch[1])));
@@ -2540,8 +2706,9 @@ function parseWarrantyMetrics(warrantyStr, explicitTotal, explicitProrata) {
   }
   if (!totalMonths || Number.isNaN(totalMonths)) totalMonths = 24;
   if (Number.isNaN(prorataMonths) || prorataMonths < 0) prorataMonths = 0;
+  const derivedFreeMonths = prorataMonths > 0 ? Math.max(0, totalMonths - prorataMonths) : totalMonths;
   return {
-    warrantyText: str || (prorataMonths > 0 ? `${totalMonths}G + ${prorataMonths}P` : `${totalMonths}M`),
+    warrantyText: str || (prorataMonths > 0 ? `${derivedFreeMonths}F + ${prorataMonths}P` : `${totalMonths}M`),
     warrantyMonths: totalMonths,
     proRataMonths: prorataMonths
   };
@@ -2565,15 +2732,23 @@ function getNextSequentialNumber(list = [], field = 'billNumber', prefix = 'E-')
 /**
  * AutoStation Module 2: Battery Chalan Sales & Warranty Register Engine
  */
-function normalizeBatteryUnitRecord(rawUnit = {}, saleDateObj, parentSaleId, idx, nowDate = new Date()) {
-  const { warrantyText, warrantyMonths, proRataMonths } = parseWarrantyMetrics(
-    rawUnit.warranty,
-    rawUnit.warrantyMonths,
-    rawUnit.proRataMonths
+function normalizeBatteryUnitRecord(rawUnit = {}, saleDateObj, parentSaleId, idx, nowDate = new Date(), opts = {}) {
+  const allowBlankWarranty = Boolean(opts?.allowBlankWarranty);
+  const hasWarrantyData = Boolean(
+    String(rawUnit.warranty || '').trim() ||
+    Number(rawUnit.warrantyMonths) > 0 ||
+    Number(rawUnit.proRataMonths) > 0
   );
-  const expiryDate = new Date(saleDateObj);
-  expiryDate.setMonth(expiryDate.getMonth() + warrantyMonths);
-  const isExpired = expiryDate < nowDate;
+  const { warrantyText, warrantyMonths, proRataMonths } = (allowBlankWarranty && !hasWarrantyData)
+    ? { warrantyText: '', warrantyMonths: 0, prorataMonths: 0 }
+    : parseWarrantyMetrics(
+        rawUnit.warranty,
+        rawUnit.warrantyMonths,
+        rawUnit.proRataMonths
+      );
+  const expiryDate = warrantyMonths > 0 ? new Date(saleDateObj) : null;
+  if (expiryDate) expiryDate.setMonth(expiryDate.getMonth() + warrantyMonths);
+  const isExpired = expiryDate ? (expiryDate < nowDate) : false;
   const paidAmt = Number(rawUnit.paidAmount !== undefined ? rawUnit.paidAmount : (rawUnit.sellingPrice || rawUnit.salePrice || 0)) || 0;
   const modelName = String(rawUnit.batteryModel || rawUnit.model || 'Battery').trim() || 'Battery';
   const rawStatus = rawUnit.status === 'CLAIMED' ? 'CLAIMED' : (isExpired ? 'EXPIRED' : 'ACTIVE');
@@ -2596,7 +2771,7 @@ function normalizeBatteryUnitRecord(rawUnit = {}, saleDateObj, parentSaleId, idx
     replacementBatterySerial: String(rawUnit.replacementBatterySerial || '').trim().toUpperCase(),
     replacementBatterySaleDate: String(rawUnit.replacementBatterySaleDate || '').trim(),
     replacementBatteryAmount: Number(rawUnit.replacementBatteryAmount || 0) || 0,
-    warrantyExpiryDate: expiryDate.toISOString(),
+    warrantyExpiryDate: expiryDate ? expiryDate.toISOString() : '',
     isExpired,
     status: rawStatus,
     exideTicketNo: String(rawUnit.exideTicketNo || '').trim().toUpperCase(),
@@ -2743,6 +2918,176 @@ function recordBatterySale(saleData) {
   return { success: true, batterySale: newSale, settings: db.settings };
 }
 
+function importBatteryChalansBulk({ rows = [], skipDuplicates = true, defaultWarranty = '', fetchWarrantyFromModel = true } = {}) {
+  const db = loadData();
+  db.batterySales = db.batterySales || [];
+  db.settings = db.settings || { ...DEFAULT_SETTINGS };
+  db.products = db.products || {};
+
+  const nowDate = new Date();
+  const nowIso = nowDate.toISOString();
+
+  // Build fast lookup sets for duplicates & catalog warranty auto-fill
+  const existingSerials = new Set();
+  const existingChalans = new Set();
+  for (const s of db.batterySales) {
+    if (s?.chalanNumber) existingChalans.add(String(s.chalanNumber).trim().toUpperCase());
+    const units = Array.isArray(s?.batteries) && s.batteries.length > 0 ? s.batteries : [s];
+    for (const u of units) {
+      const sn = String(u?.serialNumber || '').trim().toUpperCase();
+      if (sn) existingSerials.add(sn);
+    }
+  }
+
+  const findNextSeq = (prefix, field) => {
+    let maxNum = 0;
+    const escaped = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`^${escaped}(\\d+)$`, 'i');
+    for (const row of db.batterySales) {
+      const m = String(row?.[field] || '').trim().match(re);
+      if (m) {
+        const n = Number(m[1]);
+        if (!Number.isNaN(n) && n > maxNum) maxNum = n;
+      }
+    }
+    return maxNum;
+  };
+  let nextBillSeq = findNextSeq('E-', 'billNumber');
+  let nextChalanSeq = findNextSeq('CH-', 'chalanNumber');
+
+  const normModelKey = (str) => String(str || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const modelLookupExact = new Map();
+  const modelLookupFuzzy = new Map();
+  const registerModelLookup = (meta) => {
+    const exact = String(meta?.name || '').trim().toUpperCase();
+    const fuzzy = normModelKey(exact);
+    if (exact && !modelLookupExact.has(exact)) modelLookupExact.set(exact, meta);
+    if (fuzzy && !modelLookupFuzzy.has(fuzzy)) modelLookupFuzzy.set(fuzzy, meta);
+  };
+  for (const m of (Array.isArray(db.settings.batteryModels) ? db.settings.batteryModels : [])) {
+    registerModelLookup(m);
+  }
+  for (const p of Object.values(db.products)) {
+    registerModelLookup({
+      name: p.partCode,
+      brand: p.brand || 'Exide',
+      warranty: p.warranty || '',
+      mrp: p.mrp || 0,
+      paidAmount: p.finalPriceWithTax || p.mrp || 0
+    });
+  }
+  const lookupModelMeta = (rawName) => {
+    const exact = String(rawName || '').trim().toUpperCase();
+    if (!exact) return null;
+    return modelLookupExact.get(exact) || modelLookupFuzzy.get(normModelKey(exact)) || null;
+  };
+
+  const created = [];
+  let skippedCount = 0;
+  const baseStamp = Date.now().toString().slice(-6);
+
+  (Array.isArray(rows) ? rows : []).forEach((row, rIdx) => {
+    const rawUnits = Array.isArray(row?.batteries) && row.batteries.length > 0 ? row.batteries : [row];
+    const explicitChalan = String(row?.chalanNumber || '').trim().toUpperCase();
+
+    if (skipDuplicates) {
+      if (explicitChalan && existingChalans.has(explicitChalan)) {
+        skippedCount += 1;
+        return;
+      }
+      const firstSn = String(rawUnits[0]?.serialNumber || '').trim().toUpperCase();
+      if (firstSn && rawUnits.length === 1 && existingSerials.has(firstSn)) {
+        skippedCount += 1;
+        return;
+      }
+    }
+
+    const saleId = `BAT-${baseStamp}-${rIdx + 1}-${Math.floor(Math.random() * 90 + 10)}`;
+    const { displayDate, isoDate, dateObj } = parseManualBatteryDate(row?.saleDate);
+
+    const chalanNumber = explicitChalan || (() => {
+      nextChalanSeq += 1;
+      return `CH-${nextChalanSeq}`;
+    })();
+    const billNumber = String(row?.billNumber || '').trim() || (() => {
+      nextBillSeq += 1;
+      return `E-${nextBillSeq}`;
+    })();
+    existingChalans.add(chalanNumber);
+
+    const fitment = String(row?.batteryFitment || '').trim();
+    const vehicleType = String(row?.vehicleType || '').trim();
+    const vehicleModel = String(row?.vehicleModel || '').trim();
+    if (fitment) ensureSettingListValue(db, 'batteryFitments', fitment);
+    if (vehicleType) ensureSettingListValue(db, 'vehicleTypes', vehicleType);
+    if (vehicleModel) ensureSettingListValue(db, 'vehicleModels', vehicleModel);
+
+    const normalizedUnits = rawUnits.map((u, uIdx) => {
+      const catMeta = fetchWarrantyFromModel ? lookupModelMeta(u?.batteryModel || u?.model) : null;
+      const resolvedWarranty = String(u?.warranty || catMeta?.warranty || defaultWarranty || '').trim();
+      const hasPaid = u?.paidAmount !== undefined && u?.paidAmount !== '' && Number(u?.paidAmount) > 0;
+      const hasMrp = u?.mrp !== undefined && u?.mrp !== '' && Number(u?.mrp) > 0;
+      const replSn = String(u?.replacementBatterySerial || '').trim().toUpperCase();
+      const exideTicket = String(u?.exideTicketNo || '').trim().toUpperCase();
+      const hasClaimData = Boolean(exideTicket || (replSn && !['NA', 'N/A', 'NONE'].includes(replSn)));
+      const unitRecord = normalizeBatteryUnitRecord(
+        {
+          ...u,
+          brand: u?.brand || catMeta?.brand || 'Exide',
+          warranty: resolvedWarranty,
+          mrp: hasMrp ? u.mrp : (hasPaid ? u.paidAmount : 0),
+          paidAmount: hasPaid ? u.paidAmount : 0,
+          status: u?.status || (hasClaimData ? 'CLAIMED' : undefined),
+          claimStatus: u?.claimStatus || (hasClaimData ? 'PENDING' : 'NONE')
+        },
+        dateObj,
+        saleId,
+        uIdx,
+        nowDate,
+        { allowBlankWarranty: !resolvedWarranty }
+      );
+      if (unitRecord.serialNumber) existingSerials.add(unitRecord.serialNumber);
+      return unitRecord;
+    });
+
+    const normalizedOthers = (Array.isArray(row?.otherItems) ? row.otherItems : [])
+      .filter(o => String(o?.name || o?.description || o?.partCode || '').trim())
+      .map((o, oIdx) => normalizeOtherItemRecord(o, saleId, oIdx));
+
+    created.push(mirrorPrimaryUnitToChalan({
+      saleId,
+      createdAt: nowIso,
+      importedAt: nowIso,
+      billNumber,
+      chalanNumber,
+      saleDate: displayDate,
+      saleDateIso: isoDate,
+      customerName: String(row?.customerName || '').trim(),
+      customerAddress: String(row?.customerAddress || '').trim(),
+      customerPhone: String(row?.customerPhone || '').trim(),
+      batteryFitment: fitment,
+      vehicleType,
+      vehicleModel,
+      vehicleNumber: String(row?.vehicleNumber || '').trim().toUpperCase(),
+      batteries: normalizedUnits,
+      otherItems: normalizedOthers
+    }));
+  });
+
+  if (created.length > 0) {
+    db.batterySales = [...created, ...db.batterySales];
+    saveData(db);
+  }
+
+  return {
+    success: true,
+    importedCount: created.length,
+    skippedCount,
+    totalProcessed: Array.isArray(rows) ? rows.length : 0,
+    settings: db.settings
+  };
+}
+
 function getBatterySales() {
   const db = loadData();
   const now = new Date();
@@ -2751,7 +3096,11 @@ function getBatterySales() {
     const rawUnits = Array.isArray(sale.batteries) && sale.batteries.length > 0
       ? sale.batteries
       : [sale];
-    const normalizedUnits = rawUnits.map((u, idx) => normalizeBatteryUnitRecord(u, dateObj, sale.saleId, idx, now));
+    const normalizedUnits = rawUnits.map((u, idx) =>
+      normalizeBatteryUnitRecord(u, dateObj, sale.saleId, idx, now, {
+        allowBlankWarranty: Boolean(u?.warranty === '' && Number(u?.warrantyMonths || 0) === 0)
+      })
+    );
     const normalizedOtherItems = Array.isArray(sale.otherItems)
       ? sale.otherItems.map((o, idx) => normalizeOtherItemRecord(o, sale.saleId, idx))
       : [];
@@ -3394,12 +3743,14 @@ module.exports = {
   updateInvoice,
   convertEstimateToBill,
   convertBatterySaleToBill,
+  importInvoicesBulk,
   getInvoices,
   deleteInvoice,
   getQuotations,
   saveQuotation,
   deleteQuotation,
   recordBatterySale,
+  importBatteryChalansBulk,
   getBatterySales,
   updateBatterySale,
   deleteBatterySale,

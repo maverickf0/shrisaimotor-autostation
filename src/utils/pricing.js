@@ -133,11 +133,15 @@ export function calculateItemPricingClient(item, settings = {}, localOverride = 
       break;
 
     case 'MRP_MARKUP':
-      rawFinal = mrp * (1 + percent / 100);
+      rawFinal = mrp > 0
+        ? mrp * (1 + percent / 100)
+        : purchaseCostInclGst * (1 + percent / 100);
       break;
 
     case 'FIXED_PRICE':
-      rawFinal = fixedAmount !== null ? fixedAmount : mrp;
+      rawFinal = fixedAmount !== null
+        ? fixedAmount
+        : (mrp > 0 ? mrp : purchaseCostInclGst * (1 + percent / 100));
       break;
 
     case 'FIXED_PROFIT':

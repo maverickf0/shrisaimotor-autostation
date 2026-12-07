@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   Receipt, Plus, Printer, Trash2, Search, ArrowRightLeft, Edit3,
-  FileText, X, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive
+  FileText, X, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive, UploadCloud
 } from 'lucide-react';
 import {
   fetchInvoicesApi,
@@ -23,6 +23,7 @@ import {
 import ConfirmModal from './ConfirmModal';
 import AddProductModal from './AddProductModal';
 import CustomSelectField from './CustomSelectField';
+import ExcelImportModal from './ExcelImportModal';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps, advanceFormFocus } from '../utils/modalHelper';
 import { formatTypedDate } from '../utils/dateHelper';
@@ -136,6 +137,7 @@ export default function BillingManager({
   const [archivedHits, setArchivedHits] = useState([]);
   const [docTypeFilter, setDocTypeFilter] = useState('ALL'); // 'ALL' | 'ESTIMATE' | 'BILL'
   const [showNewModal, setShowNewModal] = useState(false);
+  const [showImportModal, setShowImportModal] = useState(false);
   const [editingInvoiceNumber, setEditingInvoiceNumber] = useState(null); // null = create new, string = edit existing
   const [activePrintInvoice, setActivePrintInvoice] = useState(null);
   const [invoiceToDelete, setInvoiceToDelete] = useState(null);
@@ -799,6 +801,14 @@ export default function BillingManager({
             title="Refresh"
           >
             <RefreshCw className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowImportModal(true)}
+            className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+          >
+            <UploadCloud className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Import Excel</span>
           </button>
           <button
             onClick={() => openCreatorWithType('ESTIMATE')}
@@ -1973,6 +1983,16 @@ export default function BillingManager({
         settings={settings}
         initialValues={registerProductModal?.initialValues || null}
         onProductAdded={handleBillProductAdded}
+      />
+
+      <ExcelImportModal
+        isOpen={showImportModal}
+        onClose={() => setShowImportModal(false)}
+        mode="bill"
+        onImportSuccess={() => {
+          loadInvoices();
+          if (onCatalogUpdated) onCatalogUpdated();
+        }}
       />
 
       {/* Delete Confirmation Modal */}

@@ -117,11 +117,16 @@ export default function AddProductModal({
       ndp: Number(ndp) || 0,
       mrp: Number(mrp) || 0,
       gst,
-      ndpIncludesGst
+      ndpIncludesGst,
+      brand: resolvedBrand
     },
     settings,
     previewOverride
   );
+
+  const effectiveMrp = (mrp !== '' && Number(mrp) > 0)
+    ? Number(mrp)
+    : preview.finalPriceWithTax;
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -134,8 +139,8 @@ export default function AddProductModal({
       setError('Cost NDP is required');
       return;
     }
-    if (mrp === '' || isNaN(Number(mrp))) {
-      setError('Retail MRP is required');
+    if (mrp !== '' && isNaN(Number(mrp))) {
+      setError('Retail MRP must be a valid number');
       return;
     }
     setShowConfirm(true);
@@ -159,7 +164,7 @@ export default function AddProductModal({
         hsn: hsn.trim() || '84329090',
         gst: gst.endsWith('%') ? gst : `${gst}%`,
         ndp: Number(ndp),
-        mrp: Number(mrp),
+        mrp: mrp !== '' && Number(mrp) > 0 ? Number(mrp) : 0,
         warranty: warranty.trim() || undefined,
         customFields,
         ndpIncludesGst,
@@ -289,14 +294,13 @@ export default function AddProductModal({
             </div>
 
             <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Retail MRP ₹ *</label>
+              <label className="font-bold text-slate-700 block">Retail MRP ₹ (Optional)</label>
               <input
                 type="number"
                 step="any"
-                required
                 value={mrp}
                 onChange={(e) => setMrp(e.target.value)}
-                placeholder="0.00"
+                placeholder={preview.finalPriceWithTax > 0 ? `Auto: ${formatExactCurrency(preview.finalPriceWithTax)}` : 'Optional'}
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
               />
             </div>
@@ -369,12 +373,12 @@ export default function AddProductModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Warranty (Optional, e.g. 45G + 20P)</label>
+              <label className="font-bold text-slate-700 block">Warranty (Optional, e.g. 45F + 20P)</label>
               <input
                 type="text"
                 value={warranty}
                 onChange={(e) => setWarranty(e.target.value)}
-                placeholder="e.g. 45G + 20P"
+                placeholder="e.g. 45F + 20P"
                 className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-purple-600"
               />
             </div>
@@ -501,7 +505,7 @@ export default function AddProductModal({
         <div className="mt-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-[11px] font-mono space-y-0.5">
           <div>• Part Code: {partCode.toUpperCase()} {oldSku && `(Old SKU: ${oldSku.toUpperCase()})`}</div>
           <div>• Brand: {resolvedBrand} | GST: {gst}</div>
-          <div>• NDP: ₹{formatExactCurrency(ndp)} | TIP: ₹{formatExactCurrency(preview.tip)} | MRP: ₹{formatExactCurrency(mrp)}</div>
+          <div>• NDP: ₹{formatExactCurrency(ndp)} | TIP: ₹{formatExactCurrency(preview.tip)} | MRP: ₹{formatExactCurrency(effectiveMrp)}{!(Number(mrp) > 0) ? ' (Auto)' : ''}</div>
           <div>• Calculated Selling Price: <strong className="text-emerald-700">₹{formatExactCurrency(preview.finalPriceWithTax)}</strong></div>
         </div>
       </ConfirmModal>
