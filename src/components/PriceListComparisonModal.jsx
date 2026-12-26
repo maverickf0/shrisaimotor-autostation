@@ -102,7 +102,7 @@ export default function PriceListComparisonModal({ isOpen, onClose, onDataUpdate
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-pop">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 animate-pop">
       <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]">
         
         {/* Header */}
@@ -218,22 +218,22 @@ export default function PriceListComparisonModal({ isOpen, onClose, onDataUpdate
             <div className="space-y-4">
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
                 <div onClick={() => setActiveTab('new')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${activeTab === 'new' ? 'border-blue-600 bg-blue-50/50' : 'border-slate-200 bg-slate-50'}`}>
-                  <span className="text-[10px] font-extrabold text-blue-700 uppercase block">✨ New</span>
+                  <span className="text-[11px] font-extrabold text-blue-700 uppercase block">✨ New</span>
                   <span className="text-2xl font-black text-blue-950 font-mono mt-0.5 block">{comparison.totalNewCount}</span>
                 </div>
 
                 <div onClick={() => setActiveTab('changed')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${activeTab === 'changed' ? 'border-amber-500 bg-amber-50/50' : 'border-slate-200 bg-slate-50'}`}>
-                  <span className="text-[10px] font-extrabold text-amber-800 uppercase block">▲ Price Changed</span>
+                  <span className="text-[11px] font-extrabold text-amber-800 uppercase block">▲ Price Changed</span>
                   <span className="text-2xl font-black text-amber-950 font-mono mt-0.5 block">{comparison.totalPriceChangedCount}</span>
                 </div>
 
                 <div onClick={() => setActiveTab('discontinued')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${activeTab === 'discontinued' ? 'border-red-500 bg-red-50/50' : 'border-slate-200 bg-slate-50'}`}>
-                  <span className="text-[10px] font-extrabold text-red-700 uppercase block">⚠️ Discontinued</span>
+                  <span className="text-[11px] font-extrabold text-red-700 uppercase block">⚠️ Discontinued</span>
                   <span className="text-2xl font-black text-red-950 font-mono mt-0.5 block">{comparison.totalDiscontinuedCount}</span>
                 </div>
 
                 <div onClick={() => setActiveTab('unchanged')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${activeTab === 'unchanged' ? 'border-emerald-600 bg-emerald-50/50' : 'border-slate-200 bg-slate-50'}`}>
-                  <span className="text-[10px] font-extrabold text-emerald-800 uppercase block">✓ Unchanged</span>
+                  <span className="text-[11px] font-extrabold text-emerald-800 uppercase block">✓ Unchanged</span>
                   <span className="text-2xl font-black text-emerald-950 font-mono mt-0.5 block">{(comparison.unchangedProducts?.length ?? comparison.unchangedCount ?? 0).toLocaleString('en-IN')}</span>
                 </div>
               </div>
@@ -269,7 +269,7 @@ export default function PriceListComparisonModal({ isOpen, onClose, onDataUpdate
 
               <div className="border border-slate-200 rounded-2xl overflow-hidden max-h-60 overflow-y-auto text-xs custom-h-scroll">
                 <table className="w-full text-left">
-                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] sticky top-0">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px] sticky top-0">
                     <tr>
                       <th className="py-2 px-3">Part #</th>
                       <th className="py-2 px-3">Description</th>

@@ -10,51 +10,94 @@
   }
 
   body {
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
-    color: #0F172A;
-    background-color: #F4F5F7;
+    font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
+    font-size: 14.5px;
+    color: #18181B;
+    background:
+      radial-gradient(900px 560px at 6% 4%, rgba(16, 185, 129, 0.08), transparent 62%),
+      radial-gradient(860px 520px at 94% 10%, rgba(59, 130, 246, 0.08), transparent 60%),
+      #F4F3EE;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  .font-mono,
+  td,
+  th {
+    font-variant-numeric: tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid #2563EB;
+    outline-offset: 2px;
+  }
+
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid #2563EB;
+    outline-offset: 0px;
   }
 }
 
-/* Mouse-friendly, high-visibility scrollbars (especially horizontal table scroll) */
+/* Smooth glass chrome utility (never applied over dense ₹ tables) */
+.glass-chrome {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(8px) saturate(135%);
+  -webkit-backdrop-filter: blur(8px) saturate(135%);
+}
+
+/* High-visibility warm scrollbars */
 ::-webkit-scrollbar {
-  width: 11px;
-  height: 13px;
+  width: 9px;
+  height: 11px;
 }
 
 ::-webkit-scrollbar-track {
-  background: #E2E8F0;
+  background: rgba(24, 24, 27, 0.05);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #64748B;
+  background: #A8A29E;
   border-radius: 9999px;
-  border: 2px solid #E2E8F0;
+  border: 2px solid transparent;
+  background-clip: content-box;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #334155;
-}
-
-::-webkit-scrollbar-corner {
-  background: #E2E8F0;
+  background: #57534E;
+  background-clip: content-box;
 }
 
 .custom-h-scroll {
   scrollbar-width: auto;
-  scrollbar-color: #64748B #E2E8F0;
+  scrollbar-color: #A8A29E #EAE7DF;
 }
 
 /* Glassmorphism utility */
 .glass-panel {
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
 }
 
 .table-row-hover {
-  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+  transition: background-color 120ms ease-out;
+}
+
+/* Respect user reduced motion preference */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Animation keyframes */
@@ -71,6 +114,11 @@
 
 .animate-pop {
   animation: fadeInScale 0.15s ease-out forwards;
+}
+
+@keyframes ssm-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(350%); }
 }
 
 /* Printable stylesheet for quotations, bills, estimates, chalans and rate sheets */

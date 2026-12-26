@@ -14,22 +14,28 @@
 
 export const PRICING_MODES = [
   {
-    id: 'NDP_INCL_GST',
-    label: 'Cost (GST Included) + Profit %',
-    shortLabel: 'Cost (GST Incl) +%',
-    description: 'Use when supplier purchase price already includes GST. Adds your profit % directly.'
-  },
-  {
     id: 'TIP_MARKUP',
     label: 'Cost + GST + Profit %',
-    shortLabel: 'Cost + GST +%',
-    description: 'Use when supplier cost excludes GST. Adds GST first, then adds your profit % on total.'
+    shortLabel: 'Cost + %',
+    description: 'Adds GST to cost (= MSP), then adds your profit %.'
+  },
+  {
+    id: 'NDP_INCL_GST',
+    label: 'Cost (GST Incl.) + Profit %',
+    shortLabel: 'Cost (Incl. GST) + %',
+    description: 'Cost already includes GST. Adds your profit % directly.'
   },
   {
     id: 'MRP_MARKUP',
     label: 'MRP + Profit %',
-    shortLabel: 'MRP +%',
-    description: 'Adds your profit % directly onto printed MRP (no extra GST added).'
+    shortLabel: 'MRP + %',
+    description: 'Adds your profit % directly onto printed MRP.'
+  },
+  {
+    id: 'MRP_MARKUP_RS',
+    label: 'MRP + Fixed ₹',
+    shortLabel: 'MRP + ₹',
+    description: 'Adds a flat rupee amount directly onto printed MRP (e.g. Tyre MRP + ₹500).'
   }
 ];
 
@@ -44,8 +50,38 @@ export const DEFAULT_PROFIT_BRACKETS = [
 
 export function normalizePricingMode(mode) {
   if (!mode || mode === 'NDP_MARKUP' || mode === 'TARGET_MARGIN') return 'TIP_MARKUP';
-  if (mode === 'MRP_DISCOUNT') return 'MRP_MARKUP';
+  if (mode === 'MRP_DISCOUNT' || mode === 'MRP_DISCOUNT_RS') return 'MRP_MARKUP';
   return mode;
+}
+
+export function normalizeGstLabel(gst) {
+  const num = parseGstRate(gst);
+  return `${num}%`;
+}
+
+export function buildNormalizedAutoKey(brand, rawLabel) {
+  const bPrefix = String(brand || 'ITEM')
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 10) || 'ITEM';
+  const tokens = String(rawLabel || '')
+    .toUpperCase()
+    .replace(/\b(\d+)\s+PR\b/g, '$1PR')
+    .replace(/\bTR\s*[-–]?\s*(\d+)\b/g, 'TR$1')
+    .replace(/\bE\s+TT\b/g, 'ETT')
+    .replace(/\bE\s+TL\b/g, 'ETL')
+    .replace(/[^A-Z0-9.X-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  // Deduplicate adjacent identical tokens (e.g. "12PR 12PR" typo in BKT PDF)
+  const deduped = [];
+  for (const t of tokens) {
+    if (deduped[deduped.length - 1] !== t) deduped.push(t);
+  }
+  const core = deduped.join('-').replace(/-+/g, '-').slice(0, 36);
+  return core ? `${bPrefix}-${core}` : bPrefix;
 }
 
 export function roundPrice(val, method = 'none') {
@@ -108,7 +144,7 @@ export function calculateItemPricingClient(item, settings = {}, localOverride = 
       percent = Number(overrideToUse.value) || 0;
       bracketName = overrideToUse.bracketName || null;
       ruleSource = 'PRODUCT';
-      if (mode === 'FIXED_PRICE' || mode === 'FIXED_PROFIT') {
+      if (mode === 'FIXED_PRICE' || mode === 'FIXED_PROFIT' || mode === 'MRP_MARKUP_RS') {
         fixedAmount = Number(overrideToUse.value) || 0;
       }
     }
@@ -138,6 +174,14 @@ export function calculateItemPricingClient(item, settings = {}, localOverride = 
         : purchaseCostInclGst * (1 + percent / 100);
       break;
 
+    case 'MRP_MARKUP_RS': {
+      const addRs = fixedAmount !== null ? fixedAmount : percent;
+      rawFinal = mrp > 0
+        ? mrp + addRs
+        : purchaseCostInclGst + addRs;
+      break;
+    }
+
     case 'FIXED_PRICE':
       rawFinal = fixedAmount !== null
         ? fixedAmount
@@ -160,26 +204,58 @@ export function calculateItemPricingClient(item, settings = {}, localOverride = 
     : finalPriceWithTax;
   const taxAmount = Number((finalPriceWithTax - sellingPriceExclTax).toFixed(2));
 
-  const profitAmount = Number((finalPriceWithTax - purchaseCostInclGst).toFixed(2));
-  const profitPercentOnCost = purchaseCostInclGst > 0 ? Number(((profitAmount / purchaseCostInclGst) * 100).toFixed(2)) : 0;
+  const hasCost = purchaseCostInclGst > 0;
+  const profitAmount = hasCost ? Number((finalPriceWithTax - purchaseCostInclGst).toFixed(2)) : null;
+  const profitPercentOnCost = hasCost && profitAmount !== null ? Number(((profitAmount / purchaseCostInclGst) * 100).toFixed(2)) : 0;
   const profitPercentOnMRP = mrp > 0 ? Number((((finalPriceWithTax - mrp) / mrp) * 100).toFixed(2)) : 0;
+  const marginWarning = hasCost && finalPriceWithTax < purchaseCostInclGst;
+  const usedFallbackFromZeroMrp = (mode === 'MRP_MARKUP' || mode === 'MRP_MARKUP_RS') && mrp <= 0;
 
-  let label = `Cost + GST +${percent}%`;
-  if (mode === 'NDP_INCL_GST') label = `Cost (GST Incl) +${percent}%`;
-  else if (mode === 'MRP_MARKUP') label = `MRP +${percent}%`;
-  else if (mode === 'FIXED_PRICE') label = `Fixed ₹${fixedAmount}`;
-  else if (mode === 'FIXED_PROFIT') label = `+₹${fixedAmount} Profit`;
+  let label = `Cost +${percent}%`;
+  let stage2Text = `MSP ₹${formatExactCurrency(purchaseCostInclGst)} + ${percent}%`;
+  if (mode === 'NDP_INCL_GST') {
+    label = `Cost (Incl. GST) +${percent}%`;
+    stage2Text = `Cost ₹${formatExactCurrency(ndp)} + ${percent}%`;
+  } else if (mode === 'MRP_MARKUP') {
+    label = `MRP +${percent}%`;
+    stage2Text = mrp > 0 ? `MRP ₹${formatExactCurrency(mrp)} + ${percent}%` : `MSP ₹${formatExactCurrency(purchaseCostInclGst)} + ${percent}%`;
+  } else if (mode === 'MRP_MARKUP_RS') {
+    const addRs = fixedAmount !== null ? fixedAmount : percent;
+    label = `MRP +₹${formatExactCurrency(addRs)}`;
+    stage2Text = mrp > 0 ? `MRP ₹${formatExactCurrency(mrp)} + ₹${formatExactCurrency(addRs)}` : `MSP ₹${formatExactCurrency(purchaseCostInclGst)} + ₹${formatExactCurrency(addRs)}`;
+  } else if (mode === 'FIXED_PRICE') {
+    label = `Fixed ₹${fixedAmount}`;
+    stage2Text = `Fixed Price ₹${formatExactCurrency(fixedAmount)}`;
+  } else if (mode === 'FIXED_PROFIT') {
+    label = `Cost +₹${fixedAmount}`;
+    stage2Text = `MSP ₹${formatExactCurrency(purchaseCostInclGst)} + ₹${formatExactCurrency(fixedAmount)}`;
+  }
   if (bracketName) label = `${bracketName}`;
+
+  const stage1Text = !hasCost
+    ? 'Cost not entered yet (optional for Fixed ₹ / MRP rules)'
+    : ndpIncludesGst
+      ? `₹${formatExactCurrency(ndp)} (GST ${gstRate}% already included) → MSP ₹${formatExactCurrency(purchaseCostInclGst)}`
+      : `₹${formatExactCurrency(ndp)} + ${gstRate}% GST → MSP ₹${formatExactCurrency(purchaseCostInclGst)}`;
 
   return {
     ...item,
     tip: purchaseCostInclGst,
+    msp: purchaseCostInclGst,
+    hasCost,
+    usedFallbackFromZeroMrp,
     ndpIncludesGst,
+    marginWarning,
+    formulaSteps: {
+      stage1: stage1Text,
+      stage2: `${stage2Text} → Sell ₹${formatExactCurrency(finalPriceWithTax)}`
+    },
     pricingRule: {
       mode,
       percent,
       fixedAmount,
       isOverride,
+      ruleSource,
       bracketName,
       label
     },

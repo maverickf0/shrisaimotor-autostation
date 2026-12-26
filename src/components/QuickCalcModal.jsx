@@ -62,7 +62,7 @@ export default function QuickCalcModal({ isOpen, onClose, defaultProfitPercent =
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 backdrop-blur-xs p-4 animate-pop">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 p-4 animate-pop">
       <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200/80 w-full max-w-md overflow-hidden">
         
         <div className="px-5 py-3.5 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
@@ -154,7 +154,7 @@ export default function QuickCalcModal({ isOpen, onClose, defaultProfitPercent =
             <div className="flex items-center justify-between pt-1">
               <div>
                 <span className="text-[11px] uppercase tracking-wider text-zinc-400 font-bold block">Customer Selling Rate</span>
-                <span className="text-[10px] text-zinc-500">Tax-Inclusive Final Price</span>
+                <span className="text-[11px] text-zinc-500">Tax-Inclusive Final Price</span>
               </div>
               <span className="font-mono text-2xl font-black text-emerald-400">
                 ₹{formatExactCurrency(calc.finalPriceWithTax)}

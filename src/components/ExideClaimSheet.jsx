@@ -36,9 +36,11 @@ const makeRowFromSale = (sale) => ({
   batteryType: [sale.batteryModel || sale.model, sale.capacityAh].filter(Boolean).join(' ').trim(),
   serialNumber: sale.serialNumber || '',
   saleDate: sale.saleDate || '',
+  newBatteryModel: sale.replacementBatteryModel || '',
   newBatterySerial: (sale.replacementBatterySerial && sale.replacementBatterySerial.trim())
     ? sale.replacementBatterySerial.trim().toUpperCase()
     : NO_REPL_PREFILL,
+  replacementPrice: Number(sale.replacementBatteryAmount || 0) || 0,
   claimStatus: (sale.claimStatus && sale.claimStatus !== 'NONE') ? sale.claimStatus : 'PENDING'
 });
 
@@ -315,8 +317,8 @@ export default function ExideClaimSheet({
           replacementPrice: Number(r.replacementPrice || 0) || 0,
           claimStatus: r.claimStatus || 'PENDING'
         };
-        if (r.unitId && !latestSheetInfoByUnitId.has(r.unitId)) {
-          latestSheetInfoByUnitId.set(r.unitId, info);
+        if (r.unitId) {
+          if (!latestSheetInfoByUnitId.has(r.unitId)) latestSheetInfoByUnitId.set(r.unitId, info);
         } else if (r.saleId && !latestSheetInfoByUnitId.has(r.saleId)) {
           latestSheetInfoByUnitId.set(r.saleId, info);
         }
@@ -501,7 +503,9 @@ export default function ExideClaimSheet({
       batteryType: entry.batteryType || '',
       serialNumber: entry.serialNumber || '',
       saleDate: entry.saleDate || '',
+      newBatteryModel: entry.newBatteryModel || '',
       newBatterySerial: entry.newBatterySerial || NO_REPL_PREFILL,
+      replacementPrice: Number(entry.replacementPrice || 0) || 0,
       claimStatus: entry.claimStatus || 'PENDING'
     })));
     setEditorRowStatusFilter('ALL');
@@ -536,11 +540,11 @@ export default function ExideClaimSheet({
     handleRowChange(idx, 'claimStatus', nextStatus);
     if (targetRow?.saleId) {
       try {
+        // Only patch status so we never overwrite a ticket number with a stale empty string
         await updateBatterySaleApi(targetRow.saleId, {
           unitId: targetRow.unitId || undefined,
           status: 'CLAIMED',
-          claimStatus: nextStatus,
-          exideTicketNo: targetRow.ticketNo || ''
+          claimStatus: nextStatus
         });
         if (onSynced) onSynced();
       } catch (err) {
@@ -576,7 +580,7 @@ export default function ExideClaimSheet({
           claimStatus: statusDraft,
           exideTicketNo: nextTicket,
           replacementBatteryModel: nextReplModel,
-          ...(nextRepl ? { replacementBatterySerial: nextRepl } : {}),
+          replacementBatterySerial: nextRepl,
           replacementBatteryAmount: nextReplPrice
         });
       } else if (statusEditEntry.sheetId) {
@@ -589,7 +593,7 @@ export default function ExideClaimSheet({
                 claimStatus: statusDraft,
                 ticketNo: nextTicket,
                 newBatteryModel: nextReplModel,
-                newBatterySerial: nextRepl || r.newBatterySerial || NO_REPL_PREFILL,
+                newBatterySerial: nextRepl || NO_REPL_PREFILL,
                 replacementPrice: nextReplPrice
               };
             }
@@ -1513,9 +1517,9 @@ export default function ExideClaimSheet({
                 {matchingRegisterBatteries.length === 0 ? (
                   <div className="p-3 text-zinc-400">No battery matched &quot;{saleSearch}&quot;.</div>
                 ) : (
-                  matchingRegisterBatteries.map(s => (
+                  matchingRegisterBatteries.map((s, idx) => (
                     <button
-                      key={s.saleId}
+                      key={s.unitId || `${s.saleId}_${idx}`}
                       type="button"
                       onClick={() => handleAddSaleToSheet(s)}
                       className="w-full text-left px-3 py-2 hover:bg-amber-50 flex items-center justify-between gap-2 cursor-pointer"

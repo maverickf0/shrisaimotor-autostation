@@ -1,12 +1,16 @@
-import React, { useState, useEffect } from 'react';
-import { X, Star, Tag, Check, Percent } from 'lucide-react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { X, Star, Tag, Check, Sparkles } from 'lucide-react';
 import { applyBracketToRegularApi } from '../api';
 import {
   PRICING_MODES,
   DEFAULT_PROFIT_BRACKETS,
-  normalizePricingMode
+  normalizePricingMode,
+  resolveBrandRule,
+  calculateItemPricingClient,
+  formatExactCurrency
 } from '../utils/pricing';
 import ConfirmModal from './ConfirmModal';
+import PricingRulePicker from './PricingRulePicker';
 import { backdropCloseProps } from '../utils/modalHelper';
 
 export default function ImportToRegularModal({
@@ -14,6 +18,7 @@ export default function ImportToRegularModal({
   partCodes = [],
   initialBrand = '',
   existingBrands = [],
+  products = {},
   settings = {},
   onClose,
   onSuccess
@@ -24,19 +29,41 @@ export default function ImportToRegularModal({
 
   const [selectedBrand, setSelectedBrand] = useState(initialBrand || 'KEEP_EXISTING');
   const [customBrand, setCustomBrand] = useState('');
-  const [formulaMode, setFormulaMode] = useState('TIP_MARKUP'); // 'NDP_INCL_GST', 'TIP_MARKUP', 'MRP_MARKUP'
+  const [formulaMode, setFormulaMode] = useState('TIP_MARKUP');
   const [profitPercent, setProfitPercent] = useState(15);
+  const [saveAsBrandRule, setSaveAsBrandRule] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
 
+  const sampleProduct = useMemo(() => {
+    const firstCode = String(partCodes[0] || '').trim().toUpperCase();
+    return products?.[firstCode] || Object.values(products || {}).find(p => String(p?.partCode || '').toUpperCase() === firstCode) || null;
+  }, [partCodes, products]);
+
+  const effectivePreviewBrand = selectedBrand === 'KEEP_EXISTING'
+    ? (initialBrand || sampleProduct?.brand || 'MG India')
+    : selectedBrand === 'CUSTOM'
+      ? (customBrand.trim() || sampleProduct?.brand || 'MG India')
+      : selectedBrand;
+
+  const existingBrandRule = useMemo(
+    () => resolveBrandRule(settings, effectivePreviewBrand),
+    [settings, effectivePreviewBrand]
+  );
+
   useEffect(() => {
     if (isOpen) {
+      const startBrand = initialBrand || sampleProduct?.brand || 'KEEP_EXISTING';
       setSelectedBrand(initialBrand || 'KEEP_EXISTING');
       setCustomBrand('');
-      setFormulaMode(normalizePricingMode(settings?.calculationMode || 'TIP_MARKUP'));
-      setProfitPercent(presets[0] ?? 15);
+      const bRule = resolveBrandRule(settings, startBrand === 'KEEP_EXISTING' ? (sampleProduct?.brand || 'MG India') : startBrand);
+      setFormulaMode(normalizePricingMode(bRule?.mode || settings?.calculationMode || 'TIP_MARKUP'));
+      setProfitPercent(bRule ? (Number(bRule.profitPercent) || 0) : (presets[0] ?? 15));
+      // Default OFF so moving one item never accidentally overwrites other Regular items' brand rule!
+      setSaveAsBrandRule(false);
+      setShowConfirm(false);
     }
-  }, [isOpen, initialBrand]);
+  }, [isOpen, initialBrand, sampleProduct?.partCode, settings?.calculationMode]);
 
   if (!isOpen || partCodes.length === 0) return null;
 
@@ -46,15 +73,30 @@ export default function ImportToRegularModal({
       ? (customBrand.trim() || null)
       : selectedBrand;
 
+  const isPercentageMode = !['FIXED_PRICE', 'FIXED_PROFIT', 'MRP_MARKUP_RS'].includes(formulaMode);
+
+  const previewResult = sampleProduct
+    ? calculateItemPricingClient(
+        { ...sampleProduct, brand: effectivePreviewBrand },
+        settings,
+        { mode: formulaMode, value: Number(profitPercent) || 0 }
+      )
+    : null;
+
   const executeApply = async () => {
     setIsSaving(true);
     try {
       const override = {
         mode: formulaMode,
         value: Number(profitPercent) || 0,
-        bracketName: `${Number(profitPercent) || 0}%`
+        bracketName: isPercentageMode ? `${Number(profitPercent) || 0}%` : undefined
       };
-      await applyBracketToRegularApi(partCodes, resolvedBrand, override);
+      await applyBracketToRegularApi(
+        partCodes,
+        resolvedBrand,
+        override,
+        Boolean(saveAsBrandRule && isPercentageMode)
+      );
       if (onSuccess) onSuccess();
       onClose();
     } catch (err) {
@@ -64,47 +106,64 @@ export default function ImportToRegularModal({
     }
   };
 
-  const modeLabel = PRICING_MODES.find(m => m.id === formulaMode)?.label || formulaMode;
+  const modeLabel = PRICING_MODES.find(m => m.id === formulaMode)?.shortLabel
+    || (formulaMode === 'FIXED_PROFIT' ? 'Cost + ₹' : formulaMode === 'MRP_MARKUP_RS' ? 'MRP + ₹' : formulaMode === 'FIXED_PRICE' ? 'Fixed ₹' : formulaMode);
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-xs p-4 animate-pop">
-      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-lg overflow-hidden flex flex-col max-h-[92vh]">
-        
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-[75] flex items-center justify-center bg-slate-950/65 p-4 animate-pop">
+      <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="bg-slate-900 px-6 py-4 text-white flex items-center justify-between border-b border-slate-800">
+        <div className="bg-slate-900 px-6 py-3.5 text-white flex items-center justify-between border-b border-slate-800 shrink-0">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center">
+            <div className="w-9 h-9 rounded-xl bg-amber-500 text-white flex items-center justify-center shrink-0">
               <Star className="w-5 h-5 fill-amber-200" />
             </div>
             <div>
               <h3 className="text-sm font-extrabold text-white">
-                Add {partCodes.length === 1 ? partCodes[0] : `${partCodes.length} Products`} to Regular List
+                Add {partCodes.length === 1 ? partCodes[0] : `${partCodes.length} Products`} to Regular Store
               </h3>
-              <p className="text-[11px] text-slate-400">
-                Choose brand, pricing formula, and profit percentage
+              <p className="text-[11px] text-slate-300">
+                Choose brand &amp; selling rule — live rate updates below
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white p-1 rounded-lg cursor-pointer">
+          <button type="button" onClick={onClose} aria-label="Close import modal" className="text-slate-300 hover:text-white p-1 rounded-lg cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* Body */}
-        <div className="p-6 overflow-y-auto space-y-5 text-xs">
-          
+        {/* Body — compact so live preview ALWAYS fits on screen without scrolling */}
+        <div className="p-5 overflow-y-auto space-y-3.5 text-xs">
           {/* 1. Brand */}
           <div className="space-y-1.5">
-            <label className="font-bold text-slate-800 flex items-center gap-1.5">
-              <Tag className="w-3.5 h-3.5 text-blue-600" />
-              <span>1. Brand:</span>
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="font-extrabold text-slate-800 flex items-center gap-1.5">
+                <Tag className="w-3.5 h-3.5 text-blue-600" />
+                <span>1. Brand</span>
+              </label>
+              {existingBrandRule && (
+                <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-blue-50 text-blue-800 border border-blue-200">
+                  Saved Rule: {['MRP_MARKUP_RS', 'FIXED_PROFIT', 'FIXED_PRICE'].includes(existingBrandRule.mode) ? `₹${existingBrandRule.profitPercent}` : `${existingBrandRule.profitPercent}%`}
+                </span>
+              )}
+            </div>
             <select
               value={selectedBrand}
-              onChange={(e) => setSelectedBrand(e.target.value)}
-              className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-slate-900 focus:outline-none focus:border-blue-600"
+              onChange={(e) => {
+                const val = e.target.value;
+                setSelectedBrand(val);
+                const nextBrand = val === 'KEEP_EXISTING' ? (initialBrand || sampleProduct?.brand || '') : val;
+                const rule = nextBrand && val !== 'CUSTOM' ? resolveBrandRule(settings, nextBrand) : null;
+                if (rule) {
+                  setFormulaMode(normalizePricingMode(rule.mode));
+                  setProfitPercent(Number(rule.profitPercent) || 0);
+                }
+              }}
+              className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl font-bold text-slate-900"
             >
-              <option value="KEEP_EXISTING">Keep Existing Product Brand</option>
+              <option value="KEEP_EXISTING">
+                Keep Existing ({initialBrand || sampleProduct?.brand || 'Brand'})
+              </option>
               {existingBrands.map(b => (
                 <option key={b} value={b}>{b}</option>
               ))}
@@ -114,7 +173,7 @@ export default function ImportToRegularModal({
             {selectedBrand === 'CUSTOM' && (
               <input
                 type="text"
-                placeholder="Type brand name (e.g. Bajaj, Hero)"
+                placeholder="Type brand name (e.g. BKT, Bajaj)"
                 value={customBrand}
                 onChange={(e) => setCustomBrand(e.target.value)}
                 className="w-full px-3 py-2 bg-white border border-blue-400 rounded-xl font-semibold text-slate-900"
@@ -122,94 +181,91 @@ export default function ImportToRegularModal({
             )}
           </div>
 
-          {/* 2. Simple Formula Selector (No Jargon!) */}
-          <div className="space-y-2">
-            <label className="font-bold text-slate-800 block">2. Choose Pricing Formula:</label>
-            <div className="space-y-2">
-              {PRICING_MODES.map(m => (
-                <div
-                  key={m.id}
-                  onClick={() => setFormulaMode(m.id)}
-                  className={`p-3 rounded-xl border-2 cursor-pointer transition flex items-start justify-between ${
-                    formulaMode === m.id
-                      ? 'border-blue-600 bg-blue-50/50 text-blue-950 font-bold'
-                      : 'border-slate-200 hover:border-slate-300 text-slate-700'
-                  }`}
-                >
-                  <div>
-                    <div className="font-extrabold">{m.label}</div>
-                    <div className="text-[11px] text-slate-500 font-normal mt-0.5">{m.description}</div>
-                  </div>
-                  {formulaMode === m.id && <Check className="w-4 h-4 text-blue-600 shrink-0 mt-0.5" />}
-                </div>
-              ))}
-            </div>
+          {/* 2. Unified Compact Formula Picker */}
+          <div className="space-y-1.5">
+            <label className="font-extrabold text-slate-800 block">2. Selling Price Rule</label>
+            <PricingRulePicker
+              mode={formulaMode}
+              value={profitPercent}
+              onChangeMode={setFormulaMode}
+              onChangeValue={setProfitPercent}
+              presets={presets}
+              costIncludesGst={formulaMode === 'NDP_INCL_GST' || Boolean(sampleProduct?.ndpIncludesGst)}
+              hasCost={Number(sampleProduct?.ndp) > 0}
+              hasMrp={Number(sampleProduct?.mrp) > 0}
+              onPickFixedPrice={() => {
+                if (sampleProduct && previewResult) setProfitPercent(Math.round(previewResult.finalPriceWithTax));
+              }}
+            />
           </div>
 
-          {/* 3. Profit Percentage */}
-          <div className="space-y-2.5 bg-slate-50 border border-slate-200 rounded-2xl p-4">
-            <div className="flex items-center justify-between">
-              <label className="font-bold text-slate-800 flex items-center gap-1.5">
-                <Percent className="w-3.5 h-3.5 text-emerald-600" />
-                <span>3. Choose Profit Percentage:</span>
-              </label>
-              <div className="flex items-center gap-1 font-mono">
-                <input
-                  type="number"
-                  step="0.5"
-                  value={profitPercent}
-                  onChange={(e) => setProfitPercent(e.target.value)}
-                  className="w-20 px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl text-center font-bold text-sm text-slate-900 focus:outline-none focus:border-blue-600"
-                />
-                <span className="font-bold text-slate-700">%</span>
+          {isPercentageMode && (
+            <label className="flex items-start gap-2 bg-blue-50/60 border border-blue-200 rounded-xl px-3 py-2 font-semibold text-blue-950 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={saveAsBrandRule}
+                onChange={(e) => setSaveAsBrandRule(e.target.checked)}
+                className="w-4 h-4 mt-0.5 text-blue-600 rounded cursor-pointer"
+              />
+              <span>
+                Save as <strong>{effectivePreviewBrand}</strong> brand rule <span className="text-[11px] font-normal text-slate-600">(auto-applies to future price uploads)</span>
+              </span>
+            </label>
+          )}
+
+          {/* Live 2-Stage Preview — ALWAYS visible */}
+          {previewResult && (
+            <div className={`rounded-2xl p-3.5 font-mono text-xs border flex flex-wrap items-center justify-between gap-2 ${
+              previewResult.marginWarning
+                ? 'bg-red-950 text-white border-red-500'
+                : 'bg-zinc-900 text-white border-zinc-800'
+            }`}>
+              <div className="space-y-0.5 min-w-0">
+                <div className="text-[11px] text-zinc-300 flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>Cost → MSP: <strong className="text-amber-300">₹{formatExactCurrency(previewResult.tip)}</strong></span>
+                </div>
+                <div className={`text-[11px] pl-5 font-bold ${previewResult.marginWarning ? 'text-red-300' : 'text-emerald-400'}`}>
+                  {previewResult.marginWarning
+                    ? `Below MSP (−₹${formatExactCurrency(Math.abs(previewResult.profitAmount))})`
+                    : `Profit: +₹${formatExactCurrency(previewResult.profitAmount)} (${previewResult.profitPercentOnCost}%)`}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <span className="text-[11px] text-zinc-400 block">Selling Rate</span>
+                <span className={`text-xl font-black ${previewResult.marginWarning ? 'text-red-300' : 'text-emerald-300'}`}>
+                  ₹{formatExactCurrency(previewResult.finalPriceWithTax)}
+                </span>
               </div>
             </div>
+          )}
+        </div>
 
-            <div className="flex flex-wrap gap-2">
-              {presets.map(pct => (
-                <button
-                  key={pct}
-                  type="button"
-                  onClick={() => setProfitPercent(pct)}
-                  className={`px-3 py-1.5 rounded-xl font-mono font-bold transition cursor-pointer border ${
-                    Number(profitPercent) === pct
-                      ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
-                      : 'bg-white hover:bg-emerald-50 text-slate-700 border-slate-300'
-                  }`}
-                >
-                  +{pct}%
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Actions */}
-          <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 border border-slate-200 rounded-xl font-bold text-slate-600 hover:bg-slate-50 cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={isSaving}
-              onClick={() => setShowConfirm(true)}
-              className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Check className="w-4 h-4" />
-              <span>Add to Regular List</span>
-            </button>
-          </div>
-
+        {/* Sticky Footer */}
+        <div className="px-5 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 border border-slate-300 bg-white rounded-xl font-bold text-slate-700 hover:bg-slate-100 cursor-pointer text-xs"
+          >
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={isSaving}
+            onClick={() => setShowConfirm(true)}
+            className="px-5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-extrabold rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 text-xs"
+          >
+            <Check className="w-4 h-4" />
+            <span>Add to Regular List</span>
+          </button>
         </div>
       </div>
 
       <ConfirmModal
         isOpen={showConfirm}
-        title="Confirm Add to Store Regular List"
-        message={`Add ${partCodes.length} product(s) to Store Regular List using "${modeLabel}" with +${profitPercent}% profit?`}
+        title="Confirm Add to Regular Store"
+        message={`Add ${partCodes.length} product(s) using "${modeLabel}" (${isPercentageMode ? `+${profitPercent}%` : `₹${profitPercent}`})${saveAsBrandRule && isPercentageMode ? ` and save as "${effectivePreviewBrand}" brand rule` : ''}?`}
         confirmText="Yes, Add"
         cancelText="Cancel"
         type="primary"

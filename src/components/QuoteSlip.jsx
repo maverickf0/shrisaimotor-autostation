@@ -168,9 +168,14 @@ export default function QuoteSlip({
 
   const handlePickCatalogToQuote = (prod, openEditorImmediately = false) => {
     if (!prod) return;
-    onUpdateQty(prod, 1);
-    if (openEditorImmediately) {
-      openRowEditor({ ...prod, qty: 1 });
+    const existing = quoteItems.find(it => String(it.partCode || '').trim().toUpperCase() === String(prod.partCode || '').trim().toUpperCase());
+    if (existing) {
+      const nextQty = (Number(existing.qty) || 1) + 1;
+      onUpdateQty(prod, nextQty);
+      if (openEditorImmediately) openRowEditor({ ...existing, qty: nextQty });
+    } else {
+      onUpdateQty(prod, 1);
+      if (openEditorImmediately) openRowEditor({ ...prod, qty: 1 });
     }
     setSearchQuery('');
     setShowUnifiedDropdown(false);
@@ -261,7 +266,26 @@ export default function QuoteSlip({
     const cleanCode = editForm.partCode.trim().toUpperCase();
     if (!cleanCode) return;
 
-    const financials = computeQuoteLineFinancials(editForm.finalPriceWithTax, editForm.gst);
+    // Prevent duplicate partCode rows that break edit/remove actions
+    const oldCodeUpper = String(editingRow.partCode || '').trim().toUpperCase();
+    if (cleanCode !== oldCodeUpper && quoteItems.some(it => String(it.partCode || '').trim().toUpperCase() === cleanCode)) {
+      alert(`Part Code "${cleanCode}" is already in this quotation. Update its quantity instead of creating a duplicate row.`);
+      return;
+    }
+
+    const rateNum = Number(editForm.finalPriceWithTax);
+    if (Number.isNaN(rateNum) || rateNum < 0) {
+      alert('Rate cannot be negative.');
+      return;
+    }
+    const catProd = findCatalogProduct(cleanCode);
+    const catMsp = Number(catProd?.msp ?? catProd?.tip ?? 0);
+    if (catMsp > 0 && rateNum < catMsp - 0.01) {
+      alert(`Blocked: Rate ₹${formatExact(rateNum)} is below Minimum Selling Price (MSP: ₹${formatExact(catMsp)}).`);
+      return;
+    }
+
+    const financials = computeQuoteLineFinancials(rateNum, editForm.gst);
     const updatedLine = {
       ...editingRow,
       partCode: cleanCode,
@@ -278,9 +302,9 @@ export default function QuoteSlip({
     setEditingRow(null);
   };
 
-  const subtotalExclTax = quoteItems.reduce((acc, it) => acc + (it.sellingPriceExclTax * it.qty), 0);
-  const totalTax = quoteItems.reduce((acc, it) => acc + (it.taxAmount * it.qty), 0);
-  const grandTotal = quoteItems.reduce((acc, it) => acc + (it.finalPriceWithTax * it.qty), 0);
+  const subtotalExclTax = quoteItems.reduce((acc, it) => acc + ((Number(it.sellingPriceExclTax) || 0) * (Number(it.qty) || 0)), 0);
+  const totalTax = quoteItems.reduce((acc, it) => acc + ((Number(it.taxAmount) || 0) * (Number(it.qty) || 0)), 0);
+  const grandTotal = quoteItems.reduce((acc, it) => acc + ((Number(it.finalPriceWithTax) || 0) * (Number(it.qty) || 0)), 0);
 
   const handleSaveCurrentQuotation = async () => {
     if (quoteItems.length === 0) return;
@@ -407,9 +431,36 @@ export default function QuoteSlip({
     }
     text += `Thank you for your business!`;
 
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 3000);
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        navigator.clipboard.writeText(text)
+          .then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 3000);
+          })
+          .catch(() => {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            document.body.appendChild(ta);
+            ta.select();
+            document.execCommand('copy');
+            document.body.removeChild(ta);
+            setCopied(true);
+            setTimeout(() => setCopied(false), 3000);
+          });
+      } else {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 3000);
+      }
+    } catch (_) {
+      alert('Could not copy automatically on this browser. Please select and copy manually.');
+    }
   };
 
   const enabledPresets = PRESET_BRAND_LOGOS.filter(p => activePresetLogos.includes(p.id));
@@ -420,7 +471,7 @@ export default function QuoteSlip({
     if (!hasAnyBrandingLogos || logoPosition === 'HIDDEN') return null;
     return (
       <div className="border border-zinc-200 rounded-2xl px-4 py-2.5 bg-zinc-50/70">
-        <div className="text-[9px] font-extrabold uppercase tracking-wider text-zinc-400 mb-2">
+        <div className="text-[11px] font-extrabold uppercase tracking-wider text-zinc-400 mb-2">
           Authorized Deals &amp; Product Lines
         </div>
         <div className="flex flex-wrap items-center gap-3">
@@ -432,7 +483,7 @@ export default function QuoteSlip({
               <PresetLogoSvg iconType={p.iconType} accent={p.accent} />
               <div className="leading-tight">
                 <div className="text-[11px] font-black tracking-wide" style={{ color: p.accent }}>{p.label}</div>
-                <div className="text-[9px] font-semibold text-zinc-500">{p.sub}</div>
+                <div className="text-[11px] font-semibold text-zinc-500">{p.sub}</div>
               </div>
             </div>
           ))}
@@ -443,7 +494,7 @@ export default function QuoteSlip({
             >
               <img src={cl.dataUrl} alt={cl.label || 'Brand logo'} className="h-8 w-auto max-w-[95px] object-contain" />
               {cl.label && (
-                <span className="text-[10px] font-bold text-zinc-700">{cl.label}</span>
+                <span className="text-[11px] font-bold text-zinc-700">{cl.label}</span>
               )}
             </div>
           ))}
@@ -646,7 +697,7 @@ export default function QuoteSlip({
                         </td>
                         <td className="py-3 px-4">
                           <div className="font-bold text-zinc-900">{sq.customerName || 'Walk-in Customer'}</div>
-                          <div className="text-[10px] text-zinc-500 flex flex-wrap gap-2 mt-0.5">
+                          <div className="text-[11px] text-zinc-500 flex flex-wrap gap-2 mt-0.5">
                             {sq.customerPhone && <span className="font-mono">📞 {sq.customerPhone}</span>}
                             {sq.customerAddress && <span>📍 {sq.customerAddress}</span>}
                             {sq.validityText && <span>• {sq.validityText}</span>}
@@ -654,7 +705,7 @@ export default function QuoteSlip({
                         </td>
                         <td className="py-3 px-4">
                           <div className="font-semibold text-zinc-800">{sq.items?.length || 0} items</div>
-                          <div className="text-[10px] text-zinc-500 truncate max-w-xs font-mono">
+                          <div className="text-[11px] text-zinc-500 truncate max-w-xs font-mono">
                             {(sq.items || []).slice(0, 3).map(it => it.partCode || it.description).join(', ')}
                             {(sq.items?.length || 0) > 3 ? '...' : ''}
                           </div>
@@ -761,7 +812,7 @@ export default function QuoteSlip({
             <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2 focus-within:border-blue-600">
               <User className="w-4 h-4 text-zinc-400 print:hidden shrink-0" />
               <div className="min-w-0 flex-1">
-                <span className="text-[10px] uppercase font-bold text-zinc-400 print:text-black block">Customer Name:</span>
+                <span className="text-[11px] uppercase font-bold text-zinc-400 print:text-black block">Customer Name:</span>
                 <input
                   ref={customerNameInputRef}
                   type="text"
@@ -777,7 +828,7 @@ export default function QuoteSlip({
               <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2 focus-within:border-blue-600">
                 <Phone className="w-4 h-4 text-zinc-400 print:hidden shrink-0" />
                 <div className="min-w-0 flex-1">
-                  <span className="text-[10px] uppercase font-bold text-zinc-400 print:text-black block">Phone Number:</span>
+                  <span className="text-[11px] uppercase font-bold text-zinc-400 print:text-black block">Phone Number:</span>
                   <input
                     type="text"
                     placeholder="e.g. 9876543210"
@@ -793,7 +844,7 @@ export default function QuoteSlip({
               <div className="flex items-center gap-2.5 bg-zinc-50 print:bg-white border border-zinc-200 print:border-black rounded-2xl px-3.5 py-2 focus-within:border-blue-600">
                 <MapPin className="w-4 h-4 text-zinc-400 print:hidden shrink-0" />
                 <div className="min-w-0 flex-1">
-                  <span className="text-[10px] uppercase font-bold text-zinc-400 print:text-black block">Customer Address:</span>
+                  <span className="text-[11px] uppercase font-bold text-zinc-400 print:text-black block">Customer Address:</span>
                   <input
                     type="text"
                     placeholder="Village / Area / City"
@@ -912,7 +963,7 @@ export default function QuoteSlip({
 
               {showUnifiedDropdown && (
                 <div className="absolute left-0 right-0 top-full mt-1.5 bg-white border border-zinc-200 rounded-2xl shadow-elevated overflow-hidden z-30 max-h-72 overflow-y-auto divide-y divide-zinc-100">
-                  <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[10px] font-bold uppercase text-zinc-500 sticky top-0">
+                  <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[11px] font-bold uppercase text-zinc-500 sticky top-0">
                     <span>
                       {searchQuery.trim()
                         ? `${unifiedMatches.length} matching parts`
@@ -937,12 +988,12 @@ export default function QuoteSlip({
                         <div className="min-w-0 flex-1">
                           <span className="font-mono font-bold text-zinc-900 mr-2">{prod.partCode}</span>
                           {prod.previousPartCodes?.length > 0 && (
-                            <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-mono font-bold mr-2">
+                            <span className="text-[11px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded font-mono font-bold mr-2">
                               Old: {prod.previousPartCodes.join(', ')}
                             </span>
                           )}
                           <span className="font-semibold text-zinc-800">{prod.description}</span>
-                          <span className="text-[10px] text-zinc-400 ml-2 font-mono">{prod.brand} • HSN: {prod.hsn}</span>
+                          <span className="text-[11px] text-zinc-400 ml-2 font-mono">{prod.brand} • HSN: {prod.hsn}</span>
                         </div>
                         <div className="flex items-center gap-1.5 font-mono shrink-0">
                           <span className="text-zinc-400 text-[11px]">MRP: ₹{formatExact(prod.mrp)}</span>
@@ -986,7 +1037,7 @@ export default function QuoteSlip({
           <div className="space-y-6">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs print:border print:border-black print:border-collapse">
-                <thead className="bg-zinc-50 print:bg-white border-b border-zinc-200 print:border-black text-zinc-500 print:text-black font-bold uppercase text-[10px] print:text-[11px]">
+                <thead className="bg-zinc-50 print:bg-white border-b border-zinc-200 print:border-black text-zinc-500 print:text-black font-bold uppercase text-[11px] print:text-[11px]">
                   <tr>
                     {visibleFields.serial && <th className="py-3 px-3 print:border print:border-black">#</th>}
                     {visibleFields.partCode && <th className="py-3 px-3 print:border print:border-black">Part Code</th>}
@@ -1076,7 +1127,7 @@ export default function QuoteSlip({
 
                 {visibleFields.bankDetails && (branchDetails?.bankName || branchDetails?.bankAccountNumber || branchDetails?.bankIfsc || branchDetails?.bankUpiId) && (
                   <div className="border border-zinc-300 print:border-black rounded-xl p-3 bg-zinc-50/80 print:bg-white space-y-0.5 text-[11px]">
-                    <div className="font-extrabold text-zinc-900 print:text-black uppercase text-[10px]">Bank Details:</div>
+                    <div className="font-extrabold text-zinc-900 print:text-black uppercase text-[11px]">Bank Details:</div>
                     {branchDetails.bankAccountName && <div><strong>A/c Name:</strong> {branchDetails.bankAccountName}</div>}
                     {branchDetails.bankName && <div><strong>Bank:</strong> {branchDetails.bankName}{branchDetails.bankBranch ? ` (${branchDetails.bankBranch})` : ''}</div>}
                     {branchDetails.bankAccountNumber && <div className="font-mono"><strong>A/c No:</strong> {branchDetails.bankAccountNumber}</div>}
@@ -1103,10 +1154,10 @@ export default function QuoteSlip({
                   <span className="font-sans">Grand Total:</span>
                   <span className="text-xl text-emerald-700 print:text-black">₹{formatExact(grandTotal)}</span>
                 </div>
-                <span className="text-[10px] text-zinc-400 print:text-black block text-right font-sans">
+                <span className="text-[11px] text-zinc-400 print:text-black block text-right font-sans">
                   * All taxes included{visibleFields.validity && validityText ? ` • ${validityText}` : ''}
                 </span>
-                <div className="pt-3 text-right font-sans text-[10px] font-bold text-zinc-700 print:text-black">
+                <div className="pt-3 text-right font-sans text-[11px] font-bold text-zinc-700 print:text-black">
                   For {branchDetails?.storeName || 'SHRISAIMOTOR'} (Authorized Signatory)
                 </div>
               </div>
@@ -1134,7 +1185,7 @@ export default function QuoteSlip({
 
       {/* Edit Product Inside Quotation Modal */}
       {editingRow && (
-        <div {...backdropCloseProps(() => setEditingRow(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setEditingRow(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
           <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200 w-full max-w-xl max-h-[92vh] flex flex-col overflow-hidden">
             <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50 shrink-0">
               <div className="flex items-center gap-2">
@@ -1154,7 +1205,7 @@ export default function QuoteSlip({
                     Suggest / Swap Part Code from Master Catalog ({productsArr.length.toLocaleString('en-IN')} parts):
                   </label>
                   {loadedCatalogCode && (
-                    <span className="text-[10px] font-mono font-bold bg-white text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
+                    <span className="text-[11px] font-mono font-bold bg-white text-blue-700 border border-blue-200 px-2 py-0.5 rounded-full">
                       Loaded: {loadedCatalogCode}
                     </span>
                   )}
@@ -1237,7 +1288,7 @@ export default function QuoteSlip({
 
                 {showTopCatalogSuggest && (
                   <div className="bg-white border border-blue-200 rounded-lg divide-y divide-zinc-100 max-h-48 overflow-y-auto shadow-md">
-                    <div className="px-2.5 py-1 bg-zinc-50 text-[10px] font-bold uppercase text-zinc-500 flex items-center justify-between sticky top-0">
+                    <div className="px-2.5 py-1 bg-zinc-50 text-[11px] font-bold uppercase text-zinc-500 flex items-center justify-between sticky top-0">
                       <span>{editCatalogQuery ? `${topCatalogSuggestions.length} matches` : `Showing top ${topCatalogSuggestions.length} of ${productsArr.length}`}</span>
                       <button type="button" onClick={() => setShowTopCatalogSuggest(false)} className="text-zinc-400 hover:text-zinc-700">Close</button>
                     </div>
@@ -1258,7 +1309,7 @@ export default function QuoteSlip({
                         <div className="min-w-0">
                           <span className="font-mono font-bold text-zinc-900 mr-1.5">{p.partCode}</span>
                           <span className="text-zinc-600 truncate">{p.description}</span>
-                          {p.brand && <span className="text-[10px] text-blue-700 ml-1.5 font-semibold">({p.brand})</span>}
+                          {p.brand && <span className="text-[11px] text-blue-700 ml-1.5 font-semibold">({p.brand})</span>}
                         </div>
                         <span className="font-mono font-bold text-emerald-700 shrink-0">₹{formatExact(p.finalPriceWithTax)}</span>
                       </button>

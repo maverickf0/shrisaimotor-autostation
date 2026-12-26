@@ -96,7 +96,7 @@ export default function SupersessionModal({ isOpen, onClose, allProducts = {}, o
   const matchedNewProd = allProducts[newCode.trim().toUpperCase()];
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-pop">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 animate-pop">
       <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
         
         {/* Modal Header */}
@@ -245,7 +245,7 @@ export default function SupersessionModal({ isOpen, onClose, allProducts = {}, o
                         <span className="font-mono font-bold text-blue-700 bg-blue-50 px-2 py-0.5 rounded border border-blue-200">
                           {r.newPartCode}
                         </span>
-                        <span className="text-[10px] text-slate-400">
+                        <span className="text-[11px] text-slate-400">
                           {new Date(r.date).toLocaleDateString('en-IN')}
                         </span>
                       </div>

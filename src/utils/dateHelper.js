@@ -8,6 +8,12 @@ export function formatTypedDate(rawValue, prevValue = '') {
   const raw = String(rawValue ?? '');
   const prev = String(prevValue ?? '');
 
+  // Convert ISO YYYY-MM-DD cleanly into DD/MM/YYYY instead of garbling it
+  const isoMatch = raw.trim().match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoMatch) {
+    return `${isoMatch[3]}/${isoMatch[2]}/${isoMatch[1]}`;
+  }
+
   // If user is deleting a trailing slash, don't immediately re-insert it
   if (raw.length < prev.length && prev.endsWith('/') && raw === prev.slice(0, -1)) {
     return raw;
@@ -45,11 +51,15 @@ export function formatTypedTime(rawValue, prevValue = '') {
   const prev = String(prevValue ?? '');
   if (raw.length < prev.length) return raw;
 
-  const ampmMatch = raw.match(/\b(am|pm|a|p)\b/i);
+  const ampmMatch = raw.match(/(am|pm|a|p)$/i);
   const digitPart = raw.replace(/[^0-9:]/g, '');
   if (!digitPart.includes(':')) {
     const d = digitPart.replace(/\D/g, '').slice(0, 4);
-    if (d.length >= 3) {
+    if (d.length === 3) {
+      const formatted = `0${d.slice(0, 1)}:${d.slice(1)}`;
+      return ampmMatch ? `${formatted} ${ampmMatch[0].toUpperCase()}` : formatted;
+    }
+    if (d.length === 4) {
       const formatted = `${d.slice(0, 2)}:${d.slice(2)}`;
       return ampmMatch ? `${formatted} ${ampmMatch[0].toUpperCase()}` : formatted;
     }
@@ -81,7 +91,12 @@ export function formatPrettyDateLabel(val) {
   if (dmy) {
     let y = Number(dmy[3]);
     if (y < 100) y += 2000;
-    dt = new Date(y, Number(dmy[2]) - 1, Number(dmy[1]));
+    const month = Number(dmy[2]);
+    const day = Number(dmy[1]);
+    if (month < 1 || month > 12) return s;
+    const maxDay = new Date(y, month, 0).getDate();
+    if (day < 1 || day > maxDay) return s;
+    dt = new Date(y, month - 1, day);
   } else {
     dt = new Date(s + (s.length === 10 ? 'T00:00:00' : ''));
   }

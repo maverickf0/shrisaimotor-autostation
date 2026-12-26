@@ -1,4 +1,15 @@
-const API_BASE = 'http://localhost:4321/api';
+const API_BASE =
+  typeof window !== 'undefined' &&
+  window.location.protocol.startsWith('http') &&
+  window.location.port !== '5173'
+    ? `${window.location.origin}/api`
+    : 'http://localhost:4321/api';
+
+export async function getNetworkInfoApi() {
+  const res = await fetch(`${API_BASE}/network-info`);
+  if (!res.ok) throw new Error('Failed to load network info');
+  return res.json();
+}
 
 export async function fetchBrands() {
   const res = await fetch(`${API_BASE}/brands`);
@@ -109,7 +120,10 @@ export async function createInvoiceApi(invoiceData) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(invoiceData)
   });
-  if (!res.ok) throw new Error('Failed to create invoice');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to create invoice');
+  }
   return res.json();
 }
 
@@ -119,7 +133,10 @@ export async function updateInvoiceApi(invoiceNumber, invoiceData) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ targetInvoiceNumber: invoiceNumber, ...invoiceData })
   });
-  if (!res.ok) throw new Error('Failed to update invoice');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to update invoice');
+  }
   return res.json();
 }
 
@@ -129,7 +146,10 @@ export async function deleteInvoiceApi(invoiceNumber) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ invoiceNumber })
   });
-  if (!res.ok) throw new Error('Failed to delete invoice');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to delete invoice');
+  }
   return res.json();
 }
 
@@ -139,7 +159,10 @@ export async function convertEstimateToBillApi(invoiceNumber) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ invoiceNumber })
   });
-  if (!res.ok) throw new Error('Failed to convert estimate to bill');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to convert estimate to bill');
+  }
   return res.json();
 }
 
@@ -182,7 +205,10 @@ export async function saveQuotationApi(quoteData) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(quoteData)
   });
-  if (!res.ok) throw new Error('Failed to save quotation');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to save quotation');
+  }
   return res.json();
 }
 
@@ -192,7 +218,10 @@ export async function deleteQuotationApi(quoteNumber) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ quoteNumber })
   });
-  if (!res.ok) throw new Error('Failed to delete quotation');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to delete quotation');
+  }
   return res.json();
 }
 
@@ -380,13 +409,16 @@ export async function parsePastedTableApi(pastedText, customMapping = null) {
   return res.json();
 }
 
-export async function compareUploadApi(items, brand = null, syncFields = null) {
+export async function compareUploadApi(items, brand = null, syncFields = null, ndpIncludesGst = undefined) {
   const res = await fetch(`${API_BASE}/compare-upload`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ items, brand, syncFields })
+    body: JSON.stringify({ items, brand, syncFields, ndpIncludesGst })
   });
-  if (!res.ok) throw new Error('Failed to compare upload');
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err.error || 'Failed to compare upload');
+  }
   return res.json();
 }
 
@@ -443,11 +475,11 @@ export async function deleteBrandApi(brand, action = 'REASSIGN', targetBrand = '
   return res.json();
 }
 
-export async function applyBracketToRegularApi(partCodes, brand, override) {
+export async function applyBracketToRegularApi(partCodes, brand, override, saveBrandRule = false) {
   const res = await fetch(`${API_BASE}/apply-bracket-to-regular`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ partCodes, brand, override })
+    body: JSON.stringify({ partCodes, brand, override, saveBrandRule })
   });
   if (!res.ok) throw new Error('Failed to apply bracket to regular list');
   return res.json();
@@ -605,8 +637,9 @@ export async function restoreBackup(filename) {
   return res.json();
 }
 
-export async function triggerExcelExport() {
-  const res = await fetch(`${API_BASE}/export-excel`);
+export async function triggerExcelExport(filePath = '') {
+  const qs = filePath ? `?filePath=${encodeURIComponent(filePath)}` : '';
+  const res = await fetch(`${API_BASE}/export-excel${qs}`);
   if (!res.ok) throw new Error('Failed to export Excel');
   return res.json();
 }
@@ -826,5 +859,78 @@ export async function startRemoteUpdateDownloadApi(downloadUrl, installerName) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ downloadUrl, installerName })
   }, 'Failed to start update download');
+}
+
+// Gemini 2.5 Flash Photo -> Bill & Free Plan Limit Reviewer
+export async function getGeminiStatusApi() {
+  return requestJson(`${API_BASE}/gemini/status`, {}, 'Failed to load Gemini free-plan limits');
+}
+
+export async function saveGeminiConfigApi(config) {
+  return requestJson(`${API_BASE}/gemini/config`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(config)
+  }, 'Failed to save Gemini settings');
+}
+
+export async function testGeminiKeyApi() {
+  return requestJson(`${API_BASE}/gemini/test-key`, {
+    method: 'POST'
+  }, 'Gemini API key test failed');
+}
+
+export async function scanBillImageApi(payload) {
+  return requestJson(`${API_BASE}/gemini/scan`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }, 'Failed to scan bill photo with Gemini');
+}
+
+export async function resetGeminiUsageApi() {
+  return requestJson(`${API_BASE}/gemini/reset-usage`, {
+    method: 'POST'
+  }, 'Failed to reset Gemini local counters');
+}
+
+export async function getGeminiAliasesApi() {
+  return requestJson(`${API_BASE}/gemini/aliases`, {}, 'Failed to load saved product aliases');
+}
+
+export async function saveGeminiAliasApi(payload) {
+  return requestJson(`${API_BASE}/gemini/aliases`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }, 'Failed to save product alias');
+}
+
+export async function deleteGeminiAliasApi(key) {
+  return requestJson(`${API_BASE}/gemini/aliases?key=${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ key })
+  }, 'Failed to delete product alias');
+}
+
+export async function getUploadTemplatesApi() {
+  return requestJson(`${API_BASE}/upload-templates`, {}, 'Failed to load upload templates');
+}
+
+export async function saveUploadTemplateApi(template) {
+  return requestJson(`${API_BASE}/upload-templates`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(template)
+  }, 'Failed to save upload template');
+}
+
+export async function deleteUploadTemplateApi(id) {
+  return requestJson(`${API_BASE}/upload-templates?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
+  }, 'Failed to delete upload template');
 }
 

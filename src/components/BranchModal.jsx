@@ -54,7 +54,7 @@ export default function BranchModal({ isOpen, onClose, currentSettings, onSaved 
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 backdrop-blur-xs p-4 animate-pop">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/50 p-4 animate-pop">
       <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200/80 w-full max-w-xl max-h-[92vh] overflow-hidden flex flex-col">
         
         {/* Header */}

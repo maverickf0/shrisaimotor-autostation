@@ -65,6 +65,8 @@ function classifyHeaderText(text) {
   if (oldSkuKeywords.some(k => lower === k || lower.includes(k))) return 'oldSku';
   if (/^(ah(\s*\/\s*va)?|va|capacity(\s*\(?ah\)?)?|ampere(\s*hour)?)$/i.test(lower)) return 'capacityAh';
   if (isWholeOrContainsKeyword(lower, warrantyKeywords)) return 'warranty';
+  // Check dealer/net/billing/landing before generic 'list price' inside mrpKeywords
+  if (/(dealer|dlr|net|purchase|billing|landing|trade|basic)\s+(list\s+)?(price|rate)/.test(lower)) return 'ndp';
   if (isWholeOrContainsKeyword(lower, mrpKeywords)) return 'mrp';
   if (isWholeOrContainsKeyword(lower, ndpKeywords)) return 'ndp';
   if (isWholeOrContainsKeyword(lower, gstKeywords)) return 'gst';
@@ -73,14 +75,15 @@ function classifyHeaderText(text) {
     lower.includes('desc') ||
     lower.includes('particular') ||
     lower.includes('application') ||
-    lower.includes('series') ||
-    lower.includes('category') ||
     lower.includes('product name') ||
     lower.includes('item name') ||
-    lower.includes('material') && !lower.includes('no') && !lower.includes('code') ||
+    (lower.includes('material') && !lower.includes('no') && !lower.includes('code')) ||
     (lower.includes('name') && !lower.includes('part no'))
   ) {
     return 'description';
+  }
+  if (lower.includes('series') || lower.includes('category')) {
+    return 'series';
   }
   if (isWholeOrContainsKeyword(lower, partCodeKeywords) || /\btype\b|\bmodel\b/i.test(lower)) {
     return 'partCode';
@@ -125,16 +128,23 @@ function parsePriceNumber(val) {
   const s = String(val || '').trim();
   if (!s) return 0;
   // Never turn warranty notations like "45G + 20P" or "45F+20P" into prices
-  if (/\d+\s*[GMFP]\s*\+/i.test(s) || /[A-Za-z]{2,}/.test(s.replace(/(rs\.?|inr)/gi, ''))) {
-    const strictNum = s.replace(/^(rs\.?|inr|₹)\s*/i, '').trim();
-    if (!/^[\d,]+(?:\.\d+)?$/.test(strictNum)) return 0;
+  if (/\d+\s*[GMFP]\s*\+/i.test(s)) return 0;
+  // Strip currency tokens and trailing parenthetical tax annotations like "(Incl. GST)"
+  const stripped = s
+    .replace(/\([^)]*(?:gst|tax|incl|excl|mrp|ndp|dp|rs|inr)[^)]*\)/gi, '')
+    .replace(/^(?:rs\.?|inr|₹)\s*/i, '')
+    .replace(/\s*(?:rs\.?|inr|₹)$/i, '')
+    .replace(/,/g, '')
+    .trim();
+  if (!/^[\d]+(?:\.\d+)?$/.test(stripped)) {
+    const leadingNum = stripped.match(/^\d+(?:\.\d+)?/);
+    // Reject pure text/model codes with mixed letters except trailing unit/tax markers
+    if (!leadingNum || /[A-Za-z]{2,}/.test(stripped.replace(/\b(?:incl|excl|gst|tax|only|rs|inr|ea|pc|pcs|nos)\b/gi, ''))) {
+      return 0;
+    }
+    return parseFloat(leadingNum[0]) || 0;
   }
-  const cleaned = s.replace(/^(rs\.?|inr|₹)\s*/i, '').replace(/,/g, '').trim();
-  if (!/^[\d]+(?:\.\d+)?$/.test(cleaned)) {
-    const fallback = cleaned.match(/^\d+(?:\.\d+)?/);
-    return fallback ? parseFloat(fallback[0]) || 0 : 0;
-  }
-  return parseFloat(cleaned) || 0;
+  return parseFloat(stripped) || 0;
 }
 
 function parseGstValue(rawVal, defaultFallback = '18%') {
@@ -214,17 +224,27 @@ function buildParsedResultFromGrid({
   const maxCols = Math.max(headers.length, ...rows.map(r => r.length), 0);
   const normHeaders = Array.from({ length: maxCols }, (_, i) => String(headers[i] || '').trim() || `Column ${i + 1}`);
 
-  // Auto-detect semantic roles per column
+  // Auto-detect semantic roles per column (prefer net/landing cost over gross billing price)
   let partCol = -1, oldSkuCol = -1, descCol = -1, warrantyCol = -1;
-  let ndpCol = -1, mrpCol = -1, gstCol = -1, hsnCol = -1;
+  let ndpCol = -1, ndpScore = -1, mrpCol = -1, gstCol = -1, hsnCol = -1;
 
   for (let c = 0; c < normHeaders.length; c++) {
+    const hLower = normalizeHeaderToken(normHeaders[c]);
     const role = classifyHeaderText(normHeaders[c]);
     if (role === 'partCode' && partCol === -1) partCol = c;
     else if (role === 'oldSku' && oldSkuCol === -1) oldSkuCol = c;
     else if (role === 'description' && descCol === -1) descCol = c;
     else if (role === 'warranty' && warrantyCol === -1) warrantyCol = c;
-    else if (role === 'ndp' && ndpCol === -1) ndpCol = c;
+    else if (role === 'ndp') {
+      // Strongly prefer Net / Landing cost over gross Billing price (e.g. BKT PDFs)
+      const score = /landing|net\s*(dealer|price|rate|cost)|after\s*disc/i.test(hLower) ? 10
+        : /\b(ndp|tip|dlr|dealer\s*price|purchase|cost)\b/i.test(hLower) && !/billing|gross/i.test(hLower) ? 8
+        : 4;
+      if (score > ndpScore) {
+        ndpScore = score;
+        ndpCol = c;
+      }
+    }
     else if (role === 'mrp' && mrpCol === -1) mrpCol = c;
     else if (role === 'gst' && gstCol === -1) gstCol = c;
     else if (role === 'hsn' && hsnCol === -1) hsnCol = c;
@@ -236,13 +256,20 @@ function buildParsedResultFromGrid({
     partCol = firstNonSerial !== -1 ? firstNonSerial : 0;
   }
   if (descCol === -1) {
-    const candidate = normHeaders.findIndex((h, idx) => {
-      if ([partCol, oldSkuCol, warrantyCol, ndpCol, mrpCol, gstCol, hsnCol].includes(idx)) return false;
-      const role = classifyHeaderText(h);
-      return role !== 'serialSkip' && role !== 'capacityAh';
-    });
-    if (candidate !== -1) {
-      descCol = candidate;
+    const partSample = String(rows.find(r => r?.[partCol])?.[partCol] || '').trim();
+    const partLooksDescriptive = /\s/.test(partSample) && partSample.length >= 10;
+    if (partLooksDescriptive) {
+      // Tyre / size lists without a separate description column (e.g. BKT "ITEM SIZE")
+      descCol = partCol;
+    } else {
+      const candidate = normHeaders.findIndex((h, idx) => {
+        if ([partCol, oldSkuCol, warrantyCol, ndpCol, mrpCol, gstCol, hsnCol].includes(idx)) return false;
+        const role = classifyHeaderText(h);
+        return role !== 'serialSkip' && role !== 'capacityAh' && role !== 'series';
+      });
+      if (candidate !== -1) {
+        descCol = candidate;
+      }
     }
   }
 
@@ -317,8 +344,12 @@ function buildParsedResultFromGrid({
       rawCode = partCol !== -1 ? String(row[partCol] || '').trim().replace(/\s+/g, ' ') : '';
     }
     if (!rawCode) continue;
-    const codeLower = rawCode.toLowerCase();
-    if (codeLower.includes('total') || codeLower.includes('page') || codeLower === 'sr no' || codeLower === 's.no') {
+    const codeLower = rawCode.toLowerCase().trim();
+    // Skip summary/header footer lines without dropping real SKUs like TOTAL-OIL-1L or RAMPAGE-TYRE
+    if (
+      /^(grand\s+)?(sub\s+)?total\b|^page\s+\d+|^sr\.?\s*no\.?$|^s\.?\s*no\.?$/.test(codeLower) ||
+      /\bpage\s+\d+\s+of\s+\d+\b/.test(codeLower)
+    ) {
       continue;
     }
 
@@ -330,8 +361,8 @@ function buildParsedResultFromGrid({
       const tmp = ndp; ndp = mrp; mrp = tmp;
     }
 
-    // Only auto-correct swapped prices when user has NOT explicitly locked column mapping
-    if (!hasExplicitColMap && mrp > 0 && ndp > mrp) {
+    // Only auto-correct swapped prices when user has NOT explicitly locked column mapping AND neither header was clearly matched
+    if (!hasExplicitColMap && mrp > 0 && ndp > mrp && !(ndpCol !== -1 && mrpCol !== -1 && headers[ndpCol] && headers[mrpCol] && classifyHeaderText(headers[ndpCol]) === 'ndp' && classifyHeaderText(headers[mrpCol]) === 'mrp')) {
       const tmp = ndp; ndp = mrp; mrp = tmp;
     }
 
@@ -460,9 +491,31 @@ function parseSupplierExcelOrCsv(bufferOrPath, filename = '', customMapping = nu
     workbook = XLSX.read(bufferOrPath, { type: 'buffer' });
   }
 
-  const sheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
-  const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
+  // Pick requested sheet or combine all sheets that contain valid header rows
+  const requestedSheet = customMapping?.sheetName && workbook.Sheets[customMapping.sheetName]
+    ? customMapping.sheetName
+    : workbook.SheetNames[0];
+  let bestSheetRows = [];
+  if (workbook.SheetNames.length > 1 && !customMapping?.sheetName) {
+    let commonHeaders = null;
+    for (const sName of workbook.SheetNames) {
+      const sh = workbook.Sheets[sName];
+      const shRows = XLSX.utils.sheet_to_json(sh, { header: 1, defval: '' });
+      if (!shRows || shRows.length === 0) continue;
+      if (bestSheetRows.length === 0) {
+        bestSheetRows = shRows;
+        const firstH = shRows.findIndex(r => Array.isArray(r) && r.some(c => classifyHeaderText(c) === 'partCode'));
+        if (firstH >= 0) commonHeaders = shRows[firstH];
+      } else if (commonHeaders) {
+        const nextH = shRows.findIndex(r => Array.isArray(r) && r.map(c => String(c || '').trim().toLowerCase()).join('|') === commonHeaders.map(c => String(c || '').trim().toLowerCase()).join('|'));
+        if (nextH >= 0) {
+          bestSheetRows.push(...shRows.slice(nextH + 1));
+        }
+      }
+    }
+  }
+  const sheet = workbook.Sheets[requestedSheet];
+  const rawRows = bestSheetRows.length > 0 ? bestSheetRows : XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '' });
 
   let headerIndex = -1;
   for (let r = 0; r < Math.min(rawRows.length, 30); r++) {
@@ -1334,13 +1387,33 @@ function parsePastedTableText(rawText, customMapping = null) {
 
   // Detect delimiter: tab, pipe, comma, or 2+ spaces
   const sampleLine = lines.find(l => l.includes('\t') || l.includes('|') || l.includes(',') || /\s{2,}/.test(l)) || lines[0];
+  // RFC-4180 aware CSV line splitter so "1,250" inside quotes stays one cell
+  const splitCsvLine = (line) => {
+    const out = [];
+    let cur = '';
+    let inQuotes = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQuotes && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQuotes = !inQuotes;
+      } else if (ch === ',' && !inQuotes) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
   let splitRow;
   if (sampleLine.includes('\t')) {
     splitRow = l => l.split('\t').map(c => c.trim());
   } else if (sampleLine.includes('|')) {
     splitRow = l => l.split('|').map(c => c.trim()).filter((_, idx, arr) => !(idx === 0 && !_) && !(idx === arr.length - 1 && !_));
-  } else if (sampleLine.includes(',') && !/\d,\d{3}/.test(sampleLine)) {
-    splitRow = l => l.split(',').map(c => c.trim());
+  } else if (sampleLine.includes(',') && (sampleLine.includes('"') || sampleLine.split(',').length >= 3)) {
+    splitRow = splitCsvLine;
   } else if (/\s{2,}/.test(sampleLine)) {
     splitRow = l => l.split(/\s{2,}/).map(c => c.trim());
   } else {
@@ -1475,7 +1548,8 @@ async function parseSupplierPDF(bufferOrPath, customMapping = null) {
     } else if (m2) {
       fallbackRows.push([m2[1].trim(), m2[2].trim(), '', m2[3].trim(), m2[4].trim(), m2[5].trim()]);
     } else if (m3) {
-      fallbackRows.push([m3[1].trim(), m3[2].trim(), '', '18%', m3[3].trim(), m3[4].trim()]);
+      const defaultGstFallback = customMapping?.defaultGst || '0%';
+      fallbackRows.push([m3[1].trim(), m3[2].trim(), '', defaultGstFallback, m3[3].trim(), m3[4].trim()]);
     }
   }
 

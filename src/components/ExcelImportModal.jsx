@@ -377,7 +377,7 @@ export default function ExcelImportModal({
   if (!isOpen) return null;
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-[70] flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-3 sm:p-4 animate-pop print:hidden">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-[70] flex items-center justify-center bg-zinc-950/60 p-3 sm:p-4 animate-pop print:hidden">
       <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200 w-full max-w-5xl max-h-[92vh] overflow-hidden flex flex-col">
         {/* Header */}
         <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-900 text-white shrink-0">
@@ -462,7 +462,7 @@ export default function ExcelImportModal({
             <div className="space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 bg-white border border-zinc-200 rounded-2xl p-3">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-bold text-zinc-500 text-[10px] uppercase mr-1">Workbook Sheets:</span>
+                  <span className="font-bold text-zinc-500 text-[11px] uppercase mr-1">Workbook Sheets:</span>
                   {sheets.map(s => (
                     <button
                       key={s.name}
@@ -598,7 +598,7 @@ export default function ExcelImportModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
                     {fieldDefs.map(f => (
                       <div key={f.key} className="bg-zinc-50 border border-zinc-200 rounded-xl p-2 space-y-1">
-                        <label className="block text-[10px] font-bold text-zinc-600">{f.label}</label>
+                        <label className="block text-[11px] font-bold text-zinc-600">{f.label}</label>
                         <select
                           value={columnMap[f.key] ?? ''}
                           onChange={(e) => setColumnMap(prev => ({
@@ -642,7 +642,7 @@ export default function ExcelImportModal({
                   <div className="overflow-x-auto max-h-56">
                     {mode === 'chalan' ? (
                       <table className="w-full text-left border-collapse text-[11px]">
-                        <thead className="bg-zinc-100/80 text-zinc-600 font-bold uppercase text-[10px]">
+                        <thead className="bg-zinc-100/80 text-zinc-600 font-bold uppercase text-[11px]">
                           <tr>
                             <th className="py-2 px-3">Chalan #</th>
                             <th className="py-2 px-3">Bill #</th>
@@ -684,7 +684,7 @@ export default function ExcelImportModal({
                       </table>
                     ) : (
                       <table className="w-full text-left border-collapse text-[11px]">
-                        <thead className="bg-zinc-100/80 text-zinc-600 font-bold uppercase text-[10px]">
+                        <thead className="bg-zinc-100/80 text-zinc-600 font-bold uppercase text-[11px]">
                           <tr>
                             <th className="py-2 px-3">Bill / Est #</th>
                             <th className="py-2 px-3">Date</th>

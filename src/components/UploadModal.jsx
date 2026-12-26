@@ -2,12 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { 
   UploadCloud, AlertTriangle, Sparkles, X, RefreshCw, Check, ArrowRight,
   ArrowLeft, Star, Tag, FileSpreadsheet, Download, ClipboardPaste, Plus,
-  GripVertical, Eye, Columns, Scissors, Search, Calendar
+  GripVertical, Eye, Columns, Scissors, Search, Calendar, BookmarkCheck, Trash2
 } from 'lucide-react';
 import { 
   parsePdfPreview, parsePastedTableApi, ingestPdfData, checkDefaultSample, compareUploadApi,
   fetchDemoFiles, loadDemoFile, getDownloadDemoUrl, getPreviewSourceUrl,
-  updateItemDetailsApi, recordPartSupersessionApi
+  updateItemDetailsApi, recordPartSupersessionApi,
+  getUploadTemplatesApi, saveUploadTemplateApi, deleteUploadTemplateApi
 } from '../api';
 import {
   PRICING_MODES,
@@ -61,6 +62,8 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
   const [extractionMode, setExtractionMode] = useState('AUTO'); // 'AUTO' | 'RAW_COLUMNS'
   const [columnSplits, setColumnSplits] = useState([]); // [{ colIndex, mode: 'FIRST_TOKEN' | 'WHITESPACE' }]
   const [showFixColumns, setShowFixColumns] = useState(false);
+  const [showUnmappedFields, setShowUnmappedFields] = useState(false);
+  const [showLivePreview, setShowLivePreview] = useState(true);
   const [appliedProfileLabel, setAppliedProfileLabel] = useState('');
   const [savedProfileMsg, setSavedProfileMsg] = useState('');
   const [previewSearch, setPreviewSearch] = useState('');
@@ -100,18 +103,13 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
   const [remapMissingTarget, setRemapMissingTarget] = useState(null); // { oldPartCode, newPartCodeInput }
   const [isRemappingMissingSku, setIsRemappingMissingSku] = useState(false);
 
-  // Formula settings for uploaded list
-  const [importProfitMode, setImportProfitMode] = useState(
-    normalizePricingMode(currentSettings?.calculationMode || 'TIP_MARKUP')
-  );
-  const [importProfitPct, setImportProfitPct] = useState(currentSettings?.defaultProfitPercent ?? 15);
+  // Cost GST flag for MSP (Cost + GST) calculation during Master List import (no selling formula needed at upload!)
   const [ndpAlreadyInclGst, setNdpAlreadyInclGst] = useState(
     normalizePricingMode(currentSettings?.calculationMode) === 'NDP_INCL_GST'
   );
-  const [selectedBracketId, setSelectedBracketId] = useState('');
 
-  // Regular Store List Choices
-  const [addNewToRegular, setAddNewToRegular] = useState(true);
+  // Regular Store List Choices (new products land in Master Catalog by default with MSP only)
+  const [addNewToRegular, setAddNewToRegular] = useState(false);
   const [selectedNewRegularCodes, setSelectedNewRegularCodes] = useState(new Set());
   const [removeDiscontinuedFromRegular, setRemoveDiscontinuedFromRegular] = useState(true);
   const [keepDiscontinuedInCatalog, setKeepDiscontinuedInCatalog] = useState(true);
@@ -122,8 +120,24 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
 
   const [compareSubTab, setCompareSubTab] = useState('changed'); // 'changed', 'fixed', 'new', 'unchanged', 'discontinued'
   const [demoLists, setDemoLists] = useState([]);
+  const [savedTemplates, setSavedTemplates] = useState([]);
+  const [selectedTemplateId, setSelectedTemplateId] = useState('');
+  const [showSaveTemplateBox, setShowSaveTemplateBox] = useState(false);
+  const [templateNameInput, setTemplateNameInput] = useState('');
+  const [savingTemplate, setSavingTemplate] = useState(false);
+
+  const loadUploadTemplates = () => {
+    getUploadTemplatesApi()
+      .then(res => {
+        if (res?.success && Array.isArray(res.templates)) {
+          setSavedTemplates(res.templates);
+        }
+      })
+      .catch(() => {});
+  };
 
   useEffect(() => {
+    loadUploadTemplates();
     checkDefaultSample().then(res => {
       if (res && res.exists) {
         setSampleAvailable(true);
@@ -325,7 +339,8 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
       description: (am.description ?? -1) !== -1,
       ndp: (am.ndp ?? -1) !== -1,
       mrp: (am.mrp ?? -1) !== -1,
-      gst: true,
+      // Do NOT wipe existing product GST slabs to 0% when the uploaded file has no GST column
+      gst: hasGstCol,
       hsn: (am.hsn ?? -1) !== -1,
       warranty: (am.warranty ?? -1) !== -1,
       oldSku: (am.oldSku ?? -1) !== -1,
@@ -342,66 +357,145 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
   const getHeaderSignature = (fileCols) =>
     (fileCols || []).map(c => String(c.name || '').trim().toLowerCase()).join('|');
 
+  const applyTemplateObject = async (saved, sourceTarget = selectedFileOrPath, modeFlags = { isPasted: isPastedSource, isDemo: isDemoFile }) => {
+    if (!saved || !saved.columnMap) return false;
+    const nextMap = { ...EMPTY_COLUMN_MAP, ...saved.columnMap };
+    const nextCustomMap = saved.customFieldMap || {};
+    const nextGstMode = saved.gstMode || 'AUTO';
+    const nextAutoDisc = saved.autoNdpDiscountPct !== undefined ? saved.autoNdpDiscountPct : '';
+    const nextExtractMode = saved.extractionMode || 'AUTO';
+    const nextSplits = Array.isArray(saved.columnSplits) ? saved.columnSplits : [];
+    const nextComp = {
+      enabled: Boolean(saved.useCompositePartCode),
+      cols: Array.isArray(saved.compositeCols) ? saved.compositeCols : [-1, -1, -1],
+      separator: saved.compositeSeparator ?? '-',
+      prefix: saved.compositePrefix || ''
+    };
+
+    setColumnMap(nextMap);
+    setCustomFieldMap(nextCustomMap);
+    setGstMode(nextGstMode);
+    setAutoNdpDiscountPct(nextAutoDisc);
+    setExtractionMode(nextExtractMode);
+    setColumnSplits(nextSplits);
+    if (saved.uploadBrand) setUploadBrand(saved.uploadBrand);
+    if (saved.customUploadBrand !== undefined) setCustomUploadBrand(saved.customUploadBrand);
+    if (typeof saved.ndpAlreadyInclGst === 'boolean') setNdpAlreadyInclGst(saved.ndpAlreadyInclGst);
+    if (saved.syncFields && typeof saved.syncFields === 'object') setSyncFields(prev => ({ ...prev, ...saved.syncFields }));
+    setUseCompositePartCode(nextComp.enabled);
+    setCompositeCols(nextComp.cols);
+    setCompositeSeparator(nextComp.separator);
+    setCompositePrefix(nextComp.prefix);
+    setSelectedTemplateId(saved.id || '');
+    setAppliedProfileLabel(saved.name || saved.label || saved.brand || saved.uploadBrand || 'Saved Template');
+
+    if (sourceTarget || modeFlags?.isPasted) {
+      setIsRemapping(true);
+      try {
+        const mappingConfig = buildMappingConfig(
+          nextMap,
+          nextGstMode,
+          nextCustomMap,
+          nextAutoDisc,
+          nextExtractMode,
+          nextSplits,
+          nextComp
+        );
+        const updatedRes = modeFlags.isPasted
+          ? await parsePastedTableApi(pastedTextInput, mappingConfig)
+          : modeFlags.isDemo
+            ? await loadDemoFile(sourceTarget, mappingConfig)
+            : await parsePdfPreview(sourceTarget, mappingConfig);
+        if (updatedRes && updatedRes.success) {
+          setParsedData(updatedRes);
+        }
+      } finally {
+        setIsRemapping(false);
+      }
+    }
+    return true;
+  };
+
   const tryApplySavedProfile = async (res, sourceTarget, modeFlags) => {
     try {
       const sig = getHeaderSignature(res?.fileColumns);
       if (!sig) return false;
+      // 1. Prefer DB-synced Brand Upload Templates
+      const dbMatch = savedTemplates.find(t => t.headerSignature && t.headerSignature === sig);
+      if (dbMatch) {
+        return await applyTemplateObject(dbMatch, sourceTarget, modeFlags);
+      }
+      // 2. Fallback to legacy localStorage profiles
       const store = JSON.parse(localStorage.getItem('ssm_upload_mapping_profiles_v1') || '{}');
       const saved = store[sig];
       if (!saved || !saved.columnMap) return false;
-
-      setColumnMap({ ...EMPTY_COLUMN_MAP, ...saved.columnMap });
-      setCustomFieldMap(saved.customFieldMap || {});
-      if (saved.gstMode) setGstMode(saved.gstMode);
-      if (saved.autoNdpDiscountPct !== undefined) setAutoNdpDiscountPct(saved.autoNdpDiscountPct);
-      if (saved.uploadBrand) setUploadBrand(saved.uploadBrand);
-      setAppliedProfileLabel(saved.label || saved.uploadBrand || 'Saved Supplier Layout');
-
-      const mappingConfig = buildMappingConfig(
-        saved.columnMap,
-        saved.gstMode || 'AUTO',
-        saved.customFieldMap || {},
-        saved.autoNdpDiscountPct || '',
-        saved.extractionMode || 'AUTO',
-        saved.columnSplits || []
-      );
-      const updatedRes = modeFlags.isPasted
-        ? await parsePastedTableApi(pastedTextInput, mappingConfig)
-        : modeFlags.isDemo
-          ? await loadDemoFile(sourceTarget, mappingConfig)
-          : await parsePdfPreview(sourceTarget, mappingConfig);
-      if (updatedRes && updatedRes.success) {
-        setParsedData(updatedRes);
-      }
-      return true;
+      return await applyTemplateObject(saved, sourceTarget, modeFlags);
     } catch {
       return false;
     }
   };
 
-  const handleSaveMappingProfile = () => {
+  const handleSaveMappingProfile = async () => {
+    const activeBrandLabel = uploadBrand === 'CUSTOM' ? (customUploadBrand.trim() || 'Custom') : uploadBrand;
+    const defaultName = templateNameInput.trim() || `${activeBrandLabel} Template`;
+    setTemplateNameInput(defaultName);
+    setShowSaveTemplateBox(true);
+  };
+
+  const handleConfirmSaveTemplate = async () => {
     const sig = getHeaderSignature(parsedData?.fileColumns);
-    if (!sig) return;
+    const activeBrandLabel = uploadBrand === 'CUSTOM' ? (customUploadBrand.trim() || 'Custom') : uploadBrand;
+    const name = templateNameInput.trim() || `${activeBrandLabel} Template`;
+    setSavingTemplate(true);
     try {
-      const store = JSON.parse(localStorage.getItem('ssm_upload_mapping_profiles_v1') || '{}');
-      const activeBrandLabel = uploadBrand === 'CUSTOM' ? (customUploadBrand || 'Custom') : uploadBrand;
-      store[sig] = {
-        label: activeBrandLabel,
+      const res = await saveUploadTemplateApi({
+        name,
+        headerSignature: sig,
+        brand: activeBrandLabel,
+        uploadBrand,
+        customUploadBrand,
         columnMap,
         customFieldMap,
         gstMode,
+        ndpAlreadyInclGst,
         autoNdpDiscountPct,
-        uploadBrand,
         extractionMode,
         columnSplits,
-        savedAt: new Date().toISOString()
-      };
-      localStorage.setItem('ssm_upload_mapping_profiles_v1', JSON.stringify(store));
-      setAppliedProfileLabel(activeBrandLabel);
-      setSavedProfileMsg(`Saved mapping for future ${activeBrandLabel} sheets!`);
-      setTimeout(() => setSavedProfileMsg(''), 3000);
+        syncFields,
+        useCompositePartCode,
+        compositeCols,
+        compositeSeparator,
+        compositePrefix
+      });
+      if (res?.success) {
+        setSavedTemplates(res.templates || []);
+        setSelectedTemplateId(res.template?.id || '');
+        setAppliedProfileLabel(name);
+        setShowSaveTemplateBox(false);
+        setSavedProfileMsg(`Saved brand template "${name}" to database!`);
+        setTimeout(() => setSavedProfileMsg(''), 3500);
+      }
     } catch (err) {
-      alert('Could not save profile: ' + err.message);
+      alert('Could not save template: ' + err.message);
+    } finally {
+      setSavingTemplate(false);
+    }
+  };
+
+  const handleDeleteTemplate = async (id, label) => {
+    if (!id) return;
+    if (!window.confirm(`Delete saved upload template "${label || 'this template'}"?`)) return;
+    try {
+      const res = await deleteUploadTemplateApi(id);
+      if (res?.success) {
+        setSavedTemplates(res.templates || []);
+        if (selectedTemplateId === id) {
+          setSelectedTemplateId('');
+          setAppliedProfileLabel('');
+        }
+      }
+    } catch (err) {
+      alert('Could not delete template: ' + err.message);
     }
   };
 
@@ -588,10 +682,10 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
       }
 
       const targetBrand = uploadBrand === 'CUSTOM' ? (customUploadBrand.trim() || 'Custom') : uploadBrand;
-      const compRes = await compareUploadApi(activeItems, targetBrand, syncFields);
+      const compRes = await compareUploadApi(activeItems, targetBrand, syncFields, ndpAlreadyInclGst);
       if (compRes && compRes.success) {
         setComparison(compRes);
-        setSelectedNewRegularCodes(new Set(compRes.newProducts.map(p => p.partCode)));
+        setSelectedNewRegularCodes(new Set());
         // Default: update prices unless item has a fixed custom override, in which case pre-check Keep Old Price!
         const defaultKeepOld = new Set(
           (compRes.priceChangedProducts || [])
@@ -670,13 +764,16 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
     }
     setIsRemappingMissingSku(true);
     try {
+      // updateItemDetailsApi already renames the SKU and records partReplacements + partHistoryRecords with old NDP/MRP
       await updateItemDetailsApi(oldCode, { newPartCode: newCode });
-      await recordPartSupersessionApi(oldCode, newCode, 'Remapped from Upload Compare (Missing SKU match)');
       setRemapMissingTarget(null);
       const targetBrand = uploadBrand === 'CUSTOM' ? (customUploadBrand.trim() || 'Custom') : uploadBrand;
-      const compRes = await compareUploadApi(parsedData?.items || [], targetBrand, syncFields);
+      const compRes = await compareUploadApi(parsedData?.items || [], targetBrand, syncFields, ndpAlreadyInclGst);
       if (compRes && compRes.success) {
         setComparison(compRes);
+        const validChangedCodes = new Set((compRes.priceChangedProducts || []).map(p => p.partCode));
+        setKeepOldPriceCodes(prev => new Set([...prev].filter(c => validChangedCodes.has(c))));
+        setResetFixedPriceCodes(prev => new Set([...prev].filter(c => validChangedCodes.has(c))));
       }
       if (onImportSuccess) {
         // Note: onImportSuccess closes modal in App.jsx — don't call it here! Catalog will reload cleanly on final import.
@@ -692,26 +789,15 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
     setStep('importing');
     try {
       const targetBrand = uploadBrand === 'CUSTOM' ? (customUploadBrand.trim() || 'Custom') : uploadBrand;
-      const chosenBracket = brackets.find(b => b.id === selectedBracketId);
-
-      // Preserve global settings for other brands; apply selected formula to this brand only!
-      const brandRule = {
-        mode: importProfitMode,
-        profitPercent: Number(importProfitPct) || 0
-      };
 
       const options = {
-        addNewToRegular: addNewToRegular && selectedNewRegularCodes.size === comparison?.newProducts?.length,
+        addNewToRegular: addNewToRegular && selectedNewRegularCodes.size > 0 && selectedNewRegularCodes.size === comparison?.newProducts?.length,
         selectedNewRegularCodes: Array.from(selectedNewRegularCodes),
         removeDiscontinuedFromRegular,
         keepDiscontinuedInCatalog,
         keepExistingPriceCodes: Array.from(keepOldPriceCodes),
         resetFixedPriceCodes: Array.from(resetFixedPriceCodes),
-        ndpIncludesGst: ndpAlreadyInclGst || importProfitMode === 'NDP_INCL_GST',
-        brandRule,
-        regularBracketOverride: chosenBracket
-          ? { mode: chosenBracket.mode, value: chosenBracket.profitPercent, bracketName: chosenBracket.name }
-          : null,
+        ndpIncludesGst: ndpAlreadyInclGst,
         newCustomColumns: uploadCustomCols,
         syncFields,
         brand: targetBrand,
@@ -742,8 +828,8 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
   );
 
   return (
-    <div {...backdropCloseProps(() => { if (step !== 'parsing' && step !== 'importing') onClose(); })} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-3 sm:p-4 animate-pop">
-      <div className={`bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full overflow-hidden flex flex-col max-h-[94vh] transition-all ${
+    <div {...backdropCloseProps(() => { if (step !== 'parsing' && step !== 'importing') onClose(); })} role="dialog" aria-modal="true" aria-label="Upload Supplier Price List" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 animate-pop">
+      <div className={`bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full overflow-hidden flex flex-col max-h-[94vh] ${
         step === 'mapping' ? 'max-w-[96vw] xl:max-w-7xl' : 'max-w-4xl'
       }`}>
         
@@ -812,6 +898,45 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                   <FileSpreadsheet className="w-4 h-4" /> Select PDF / Excel / CSV
                 </button>
               </div>
+
+              {/* Saved Brand Upload Templates Strip */}
+              {savedTemplates.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-3.5 space-y-2.5 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                      <BookmarkCheck className="w-4 h-4 text-emerald-700" />
+                      <span>Saved Brand Upload Templates ({savedTemplates.length})</span>
+                    </div>
+                    <span className="text-[11px] text-slate-500">Auto-applied when matching sheet is dropped</span>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {savedTemplates.map(tpl => (
+                      <div
+                        key={tpl.id}
+                        className="inline-flex items-center gap-2 bg-emerald-50/70 border border-emerald-200 rounded-xl pl-3 pr-1.5 py-1.5"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-bold text-emerald-950">{tpl.name}</span>
+                          <span className="ml-1.5 text-[11px] font-mono text-emerald-800">
+                            {tpl.ndpAlreadyInclGst ? 'Incl. GST' : 'Excl. GST'}
+                            {String(tpl.gstMode || '').startsWith('FIXED:') ? ` • ${tpl.gstMode.replace('FIXED:', '')}` : ''}
+                            {tpl.useCompositePartCode ? ' • Auto-Key' : ''}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteTemplate(tpl.id, tpl.name)}
+                          aria-label={`Delete template ${tpl.name}`}
+                          title="Delete template"
+                          className="p-1 text-emerald-700/70 hover:text-red-700 hover:bg-red-50 rounded-lg cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               {/* Effective From Date input asked during Upload */}
               <div className="bg-indigo-50/60 border border-indigo-200 rounded-2xl p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -909,7 +1034,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
               {sampleAvailable && (
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 flex items-center justify-between">
                   <div>
-                    <div className="text-[10px] font-bold text-slate-400 uppercase tracking-wider">Original Supplier PDF:</div>
+                    <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">Original Supplier PDF:</div>
                     <div className="text-xs font-bold text-slate-900">MG INDIA SPARE PARTS PRICE LIST 02.07.2026.pdf</div>
                   </div>
                   <button type="button" onClick={handleSampleClick} className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-xl cursor-pointer">
@@ -1006,10 +1131,11 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                     <button
                       type="button"
                       onClick={handleSaveMappingProfile}
-                      className="px-2.5 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer"
-                      title="Save these header choices for future sheets from this supplier"
+                      className="px-2.5 py-1 text-[11px] font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded-lg cursor-pointer flex items-center gap-1"
+                      title="Save column mapping, GST & brand settings as a reusable template"
                     >
-                      Remember Layout
+                      <BookmarkCheck className="w-3.5 h-3.5" />
+                      <span>Save as Template</span>
                     </button>
                     <button
                       type="button"
@@ -1024,6 +1150,78 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                   </div>
                 </div>
 
+                {/* Reusable Brand Upload Templates Bar */}
+                {(savedTemplates.length > 0 || showSaveTemplateBox) && (
+                  <div className="bg-emerald-50/50 border border-emerald-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                    {savedTemplates.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-bold text-emerald-950 flex items-center gap-1">
+                          <BookmarkCheck className="w-3.5 h-3.5 text-emerald-700" />
+                          <span>Apply Template:</span>
+                        </span>
+                        <select
+                          value={selectedTemplateId}
+                          onChange={(e) => {
+                            const id = e.target.value;
+                            const found = savedTemplates.find(t => t.id === id);
+                            if (found) applyTemplateObject(found);
+                            else setSelectedTemplateId('');
+                          }}
+                          className="px-2.5 py-1.5 bg-white border border-emerald-300 rounded-xl font-bold text-emerald-950 text-xs"
+                        >
+                          <option value="">-- Select Saved Brand Template --</option>
+                          {savedTemplates.map(t => (
+                            <option key={t.id} value={t.id}>
+                              {t.name} ({t.ndpAlreadyInclGst ? 'Incl. GST' : 'Excl. GST'}{String(t.gstMode || '').startsWith('FIXED:') ? `, ${t.gstMode.replace('FIXED:', '')}` : ''})
+                            </option>
+                          ))}
+                        </select>
+                        {selectedTemplateId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const found = savedTemplates.find(t => t.id === selectedTemplateId);
+                              handleDeleteTemplate(selectedTemplateId, found?.name);
+                            }}
+                            className="p-1.5 text-red-700 hover:bg-red-50 rounded-lg border border-red-200 cursor-pointer"
+                            title="Delete selected template"
+                            aria-label="Delete selected template"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+
+                    {showSaveTemplateBox && (
+                      <div className="flex flex-wrap items-center gap-2 flex-1 justify-end">
+                        <input
+                          type="text"
+                          value={templateNameInput}
+                          onChange={(e) => setTemplateNameInput(e.target.value)}
+                          placeholder="e.g. BKT — Hindustan Abhikaran"
+                          className="px-3 py-1.5 bg-white border border-emerald-400 rounded-xl text-xs font-bold text-slate-900 min-w-[220px]"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingTemplate || !templateNameInput.trim()}
+                          onClick={handleConfirmSaveTemplate}
+                          className="px-3 py-1.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl font-bold text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          {savingTemplate ? 'Saving...' : 'Save Template'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowSaveTemplateBox(false)}
+                          className="px-2.5 py-1.5 bg-white border border-slate-300 rounded-xl font-semibold text-slate-600 cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {savedProfileMsg && (
                   <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-bold px-3 py-2 rounded-xl flex items-center gap-2">
                     <Check className="w-4 h-4 text-emerald-600" />
@@ -1031,123 +1229,267 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                   </div>
                 )}
 
-                {/* SIMPLE HEADER-TO-FIELD MAPPER CARDS */}
-                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="font-extrabold text-slate-800 uppercase tracking-wider">
-                      1. Match Imported Sheet Headers ({fileCols.length} columns found)
-                    </span>
-                    <span className="text-slate-500">Pick header from each dropdown</span>
-                  </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-                    {appTargets.map((target) => {
-                      const mappedIdx = Number(target.isCustom ? customFieldMap[target.key] : columnMap[target.key]);
-                      const hasMapped = !Number.isNaN(mappedIdx) && mappedIdx >= 0;
-                      return (
-                        <div
-                          key={target.key}
-                          className={`p-2 rounded-xl border bg-white transition ${
-                            hasMapped ? 'border-emerald-300 shadow-2xs' : 'border-slate-200'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1 mb-1">
-                            <span className="font-extrabold text-[11px] text-slate-900 truncate">
-                              {target.label}{target.required ? ' *' : ''}
-                            </span>
-                            {hasMapped && (
-                              <button
-                                type="button"
-                                onClick={() => handleDropOrAssignToAppCol(target.key, target.isCustom, -1)}
-                                className="text-slate-400 hover:text-red-600 cursor-pointer"
-                                title="Clear"
-                              >
-                                <X className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
-                          <select
-                            aria-label={target.label}
-                            value={hasMapped ? mappedIdx : -1}
-                            onChange={(e) => handleDropOrAssignToAppCol(target.key, target.isCustom, e.target.value)}
-                            className={`w-full rounded-lg px-2 py-1 text-[11px] font-semibold border focus:outline-none ${
-                              hasMapped
-                                ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950'
-                                : 'bg-slate-50 border-slate-200 text-slate-500'
-                            }`}
-                          >
-                            <option value={-1}>— Not included —</option>
-                            {fileCols.map(fc => (
-                              <option key={fc.index} value={fc.index}>
-                                {fc.name}{fc.sample ? ` (e.g. ${fc.sample.slice(0, 22)})` : ''}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      );
-                    })}
+                {/* TOP MISTAKE-PROOF SETUP: Brand, GST Basis & Update Columns asked FIRST */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                  {/* Brand Selector */}
+                  <div className="p-3.5 bg-blue-50/40 border border-blue-200 rounded-2xl space-y-1.5">
+                    <label className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                      <Tag className="w-3.5 h-3.5 text-blue-600" />
+                      <span>Brand Category:</span>
+                    </label>
+                    <select
+                      value={uploadBrand}
+                      onChange={(e) => setUploadBrand(e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-bold text-slate-800"
+                    >
+                      {Array.from(new Set(['MG India', 'Exide', 'Amaron', 'Bajaj', 'Bosch', 'Mahindra', 'Tractor Implements', 'Tata', ...existingBrands])).sort().map(b => (
+                        <option key={b} value={b}>{b}</option>
+                      ))}
+                      <option value="CUSTOM">+ Custom Brand Name...</option>
+                    </select>
+                    {uploadBrand === 'CUSTOM' && (
+                      <input
+                        type="text"
+                        placeholder="Type custom brand"
+                        value={customUploadBrand}
+                        onChange={(e) => setCustomUploadBrand(e.target.value)}
+                        className="w-full bg-white border border-blue-400 rounded-xl px-2.5 py-1.5 font-medium text-slate-800"
+                      />
+                    )}
+                    <p className="text-[11px] text-slate-500 leading-snug pt-0.5">
+                      Master Catalog computes <strong>MSP (Cost + GST)</strong> only. Existing <strong>Regular Store</strong> items automatically recalculate Selling Price using the new NDP.
+                    </p>
                   </div>
 
-                  {/* Composite Part Code Option (for BKT / Tyres / sheets without a single Part # column) */}
-                  <div className="pt-2 border-t border-slate-200/80 space-y-2 text-xs">
-                    <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                  {/* Sheet GST Slab Selector & Cost Tax Basis */}
+                  <div className={`p-3.5 rounded-2xl space-y-2 border ${
+                    columnMap.gst === -1 && gstMode === 'FIXED:0%'
+                      ? 'bg-amber-50/70 border-amber-400'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}>
+                    <label className="font-extrabold text-slate-900 flex items-center justify-between gap-1">
+                      <span>GST % for Uploaded List:</span>
+                      {columnMap.gst === -1 && (
+                        <span className="text-[11px] font-bold text-amber-900 bg-amber-200/80 px-2 py-0.5 rounded-lg">
+                          No GST col — confirm!
+                        </span>
+                      )}
+                    </label>
+                    <select
+                      value={gstMode}
+                      onChange={(e) => handleGstOverrideChange(e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-bold text-slate-800"
+                    >
+                      {columnMap.gst !== -1 && (
+                        <option value="AUTO">Use GST Column From Sheet</option>
+                      )}
+                      <option value="FIXED:0%">0% — None / Not Applied</option>
+                      {taxSlabs.filter(s => s !== '0%').map(slab => (
+                        <option key={slab} value={`FIXED:${slab}`}>
+                          Apply {slab} GST to All Rows
+                        </option>
+                      ))}
+                    </select>
+                    <label className="flex items-start gap-2 text-[11px] font-semibold text-blue-900 bg-blue-50/80 border border-blue-200 rounded-xl px-2.5 py-1.5 cursor-pointer">
                       <input
                         type="checkbox"
-                        checked={useCompositePartCode}
-                        onChange={(e) => applyCompositeSettings(e.target.checked)}
-                        className="rounded text-blue-600 cursor-pointer"
+                        checked={ndpAlreadyInclGst}
+                        onChange={(e) => setNdpAlreadyInclGst(e.target.checked)}
+                        className="mt-0.5 cursor-pointer"
                       />
-                      <span>No single Part # column? Build Composite Part Number (combine 2–3 columns, e.g. Tyre Size + Pattern)</span>
+                      <span>
+                        Imported NDP / Dealer Price <strong>already includes GST</strong> (so MSP = NDP without adding GST again)
+                      </span>
                     </label>
+                  </div>
+                </div>
 
-                    {useCompositePartCode && (
-                      <div className="bg-white border border-blue-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
-                        {[0, 1, 2].map((slotIdx) => (
-                          <div key={slotIdx} className="space-y-1">
-                            <label className="text-[10px] font-bold text-slate-600 uppercase block">
-                              Part {slotIdx + 1}{slotIdx < 2 ? ' *' : ' (Optional)'}
-                            </label>
-                            <select
-                              value={compositeCols[slotIdx] ?? -1}
-                              onChange={(e) => {
-                                const next = [...compositeCols];
-                                next[slotIdx] = Number(e.target.value);
-                                applyCompositeSettings(true, next, compositeSeparator, compositePrefix);
-                              }}
-                              className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-semibold"
-                            >
-                              <option value={-1}>— None —</option>
-                              {fileCols.map(fc => (
-                                <option key={fc.index} value={fc.index}>{fc.name}</option>
-                              ))}
-                            </select>
-                          </div>
-                        ))}
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-slate-600 uppercase block">Separator</label>
-                          <select
-                            value={compositeSeparator}
-                            onChange={(e) => applyCompositeSettings(true, compositeCols, e.target.value, compositePrefix)}
-                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-bold"
-                          >
-                            <option value="-">Hyphen (-)</option>
-                            <option value=" ">Space ( )</option>
-                            <option value=" / ">Slash ( / )</option>
-                            <option value="_">Underscore (_)</option>
-                          </select>
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-slate-600 uppercase block">Prefix (Optional)</label>
-                          <input
-                            type="text"
-                            placeholder="e.g. BKT"
-                            value={compositePrefix}
-                            onChange={(e) => applyCompositeSettings(true, compositeCols, compositeSeparator, e.target.value)}
-                            className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-mono font-bold uppercase"
-                          />
-                        </div>
-                      </div>
+                {/* Selective Column Sync Options (Prevents MRP-only list from zeroing NDP!) */}
+                <div className="bg-amber-50/50 border border-amber-200 rounded-2xl p-3.5 space-y-2 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-extrabold text-amber-950">
+                      Which Columns Should Update Existing Products?
+                    </span>
+                    {!syncFields.ndp && (
+                      <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
+                        ✓ Existing NDP values will be preserved (not reset to ₹0)
+                      </span>
                     )}
                   </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      { key: 'mrp', label: 'MRP' },
+                      { key: 'ndp', label: 'NDP (Cost ₹)' },
+                      { key: 'description', label: 'Description' },
+                      { key: 'gst', label: 'GST %' },
+                      { key: 'hsn', label: 'HSN Code' },
+                      { key: 'warranty', label: 'Warranty' },
+                      { key: 'oldSku', label: 'Old SKU' }
+                    ].map(f => (
+                      <label
+                        key={f.key}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-bold text-[11px] cursor-pointer transition ${
+                          syncFields[f.key]
+                            ? 'bg-white border-emerald-400 text-emerald-950 shadow-2xs'
+                            : 'bg-slate-100 border-slate-200 text-slate-500'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={Boolean(syncFields[f.key])}
+                          onChange={(e) => setSyncFields(prev => ({ ...prev, [f.key]: e.target.checked }))}
+                          className="cursor-pointer"
+                        />
+                        <span>{f.label}</span>
+                      </label>
+                    ))}
+                  </div>
+                </div>
+
+                {/* SIMPLE HEADER-TO-FIELD MAPPER CARDS */}
+                <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-2.5">
+                  {(() => {
+                    const isMappedTarget = (t) => {
+                      const idx = Number(t.isCustom ? customFieldMap[t.key] : columnMap[t.key]);
+                      return !Number.isNaN(idx) && idx >= 0;
+                    };
+                    const visibleTargets = showUnmappedFields
+                      ? appTargets
+                      : appTargets.filter(t => t.required || isMappedTarget(t));
+                    const hiddenCount = appTargets.length - appTargets.filter(t => t.required || isMappedTarget(t)).length;
+
+                    return (
+                      <>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                          <span className="font-extrabold text-slate-800 uppercase tracking-wider">
+                            1. Match Imported Sheet Headers ({fileCols.length} columns found)
+                          </span>
+                          {hiddenCount > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setShowUnmappedFields(v => !v)}
+                              className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-bold cursor-pointer"
+                            >
+                              {showUnmappedFields
+                                ? 'Hide not-included fields'
+                                : `+ Show ${hiddenCount} not-included field${hiddenCount === 1 ? '' : 's'}`}
+                            </button>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                          {visibleTargets.map((target) => {
+                            const mappedIdx = Number(target.isCustom ? customFieldMap[target.key] : columnMap[target.key]);
+                            const hasMapped = !Number.isNaN(mappedIdx) && mappedIdx >= 0;
+                            return (
+                              <div
+                                key={target.key}
+                                className={`p-2 rounded-xl border bg-white transition ${
+                                  hasMapped ? 'border-emerald-300 shadow-2xs' : 'border-slate-200'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-1 mb-1">
+                                  <span className="font-extrabold text-[11px] text-slate-900 truncate">
+                                    {target.label}{target.required ? ' *' : ''}
+                                  </span>
+                                  {hasMapped && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDropOrAssignToAppCol(target.key, target.isCustom, -1)}
+                                      className="text-slate-400 hover:text-red-600 cursor-pointer"
+                                      title="Clear"
+                                    >
+                                      <X className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
+                                <select
+                                  aria-label={target.label}
+                                  value={hasMapped ? mappedIdx : -1}
+                                  onChange={(e) => handleDropOrAssignToAppCol(target.key, target.isCustom, e.target.value)}
+                                  className={`w-full rounded-lg px-2 py-1 text-[11px] font-semibold border focus:outline-none ${
+                                    hasMapped
+                                      ? 'bg-emerald-50/70 border-emerald-300 text-emerald-950'
+                                      : 'bg-slate-50 border-slate-200 text-slate-500'
+                                  }`}
+                                >
+                                  <option value={-1}>— Not included —</option>
+                                  {fileCols.map(fc => (
+                                    <option key={fc.index} value={fc.index}>
+                                      {fc.name}{fc.sample ? ` (e.g. ${fc.sample.slice(0, 22)})` : ''}
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </>
+                    );
+                  })()}
+
+                  {/* Composite Part Code Option (hidden unless "Fix columns" is open or already enabled) */}
+                  {(showFixColumns || useCompositePartCode) && (
+                    <div className="pt-2 border-t border-slate-200/80 space-y-2 text-xs">
+                      <label className="inline-flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={useCompositePartCode}
+                          onChange={(e) => applyCompositeSettings(e.target.checked)}
+                          className="rounded text-blue-600 cursor-pointer"
+                        />
+                        <span>No single Part # column? Build Composite Part Number (combine 2–3 columns, e.g. Tyre Size + Pattern)</span>
+                      </label>
+
+                      {useCompositePartCode && (
+                        <div className="bg-white border border-blue-200 rounded-xl p-3 grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
+                          {[0, 1, 2].map((slotIdx) => (
+                            <div key={slotIdx} className="space-y-1">
+                              <label className="text-[11px] font-bold text-slate-600 uppercase block">
+                                Part {slotIdx + 1}{slotIdx < 2 ? ' *' : ' (Optional)'}
+                              </label>
+                              <select
+                                value={compositeCols[slotIdx] ?? -1}
+                                onChange={(e) => {
+                                  const next = [...compositeCols];
+                                  next[slotIdx] = Number(e.target.value);
+                                  applyCompositeSettings(true, next, compositeSeparator, compositePrefix);
+                                }}
+                                className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-semibold"
+                              >
+                                <option value={-1}>— None —</option>
+                                {fileCols.map(fc => (
+                                  <option key={fc.index} value={fc.index}>{fc.name}</option>
+                                ))}
+                              </select>
+                            </div>
+                          ))}
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-bold text-slate-600 uppercase block">Separator</label>
+                            <select
+                              value={compositeSeparator}
+                              onChange={(e) => applyCompositeSettings(true, compositeCols, e.target.value, compositePrefix)}
+                              className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-bold"
+                            >
+                              <option value="-">Hyphen (-)</option>
+                              <option value=" ">Space ( )</option>
+                              <option value=" / ">Slash ( / )</option>
+                              <option value="_">Underscore (_)</option>
+                            </select>
+                          </div>
+                          <div className="space-y-1">
+                            <label className="text-[11px] font-bold text-slate-600 uppercase block">Prefix (Optional)</label>
+                            <input
+                              type="text"
+                              placeholder="e.g. BKT"
+                              value={compositePrefix}
+                              onChange={(e) => applyCompositeSettings(true, compositeCols, compositeSeparator, e.target.value)}
+                              className="w-full bg-slate-50 border border-slate-300 rounded-lg px-2 py-1 text-[11px] font-mono font-bold uppercase"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* COLLAPSIBLE FIX COLUMNS & RAW PDF RESCUE TOOLS (Hidden by default so normal flow stays ultra clean) */}
@@ -1222,7 +1564,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                         <table className="w-full text-left text-[11px] border-collapse">
                           <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300">
                             <tr>
-                              <th className="py-1.5 px-2 text-slate-400 font-mono text-[10px] w-8 border-r border-slate-200">#</th>
+                              <th className="py-1.5 px-2 text-slate-400 font-mono text-[11px] w-8 border-r border-slate-200">#</th>
                               {fileCols.map((col) => (
                                 <th key={col.index} className="py-1.5 px-2.5 border-r border-slate-200 min-w-[125px]">
                                   <div className="flex items-center justify-between gap-1 font-extrabold text-slate-800">
@@ -1234,7 +1576,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                                           const mode = /(\t|\s{2,})/.test(col.sample) ? 'WHITESPACE' : 'FIRST_TOKEN';
                                           handleSplitFileColumn(col.index, mode);
                                         }}
-                                        className="px-1.5 py-0.5 bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 rounded text-[9px] font-bold flex items-center gap-0.5 cursor-pointer shrink-0"
+                                        className="px-1.5 py-0.5 bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 rounded text-[11px] font-bold flex items-center gap-0.5 cursor-pointer shrink-0"
                                         title="Split this column into 2 separate columns"
                                       >
                                         <Scissors className="w-2.5 h-2.5" /> Split
@@ -1248,7 +1590,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                           <tbody className="divide-y divide-slate-100">
                             {filteredRawRows.slice(0, 30).map((rCells, rIdx) => (
                               <tr key={rIdx}>
-                                <td className="py-1 px-2 text-slate-400 font-mono text-[10px] border-r border-slate-100">{rIdx + 1}</td>
+                                <td className="py-1 px-2 text-slate-400 font-mono text-[11px] border-r border-slate-100">{rIdx + 1}</td>
                                 {fileCols.map((col) => (
                                   <td key={col.index} className="py-1 px-2.5 border-r border-slate-100 max-w-[160px] truncate text-slate-700">
                                     {rCells[col.index] || <span className="text-slate-300">—</span>}
@@ -1284,10 +1626,19 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                 {/* 2. ALWAYS-VISIBLE LIVE APPLICATION TABLE PREVIEW */}
                 <div className="bg-white border border-emerald-200 rounded-2xl overflow-hidden shadow-2xs">
                   <div className="px-3.5 py-2.5 bg-emerald-50/70 border-b border-emerald-200/80 flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-xs font-extrabold text-emerald-950 flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowLivePreview(v => !v)}
+                      className="flex items-center gap-2 text-xs font-extrabold text-emerald-950 text-left cursor-pointer"
+                      aria-expanded={showLivePreview}
+                    >
                       <Columns className="w-3.5 h-3.5 text-emerald-700" />
                       <span>2. Live Preview of Imported Data (Verify Before Comparing)</span>
-                    </span>
+                      <span className="text-[11px] font-bold px-2 py-0.5 rounded-lg bg-white border border-emerald-300 text-emerald-800">
+                        {showLivePreview ? 'Hide' : `Show (${filteredRightRows.length} rows)`}
+                      </span>
+                    </button>
+                    {showLivePreview && (
                     <div className="relative w-full sm:w-64">
                       <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-2" />
                       <input
@@ -1307,22 +1658,33 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                         </button>
                       )}
                     </div>
+                    )}
                   </div>
 
+                  {showLivePreview && (() => {
+                    const showWarrantyCol = showUnmappedFields || Number(columnMap.warranty) >= 0 || rightPreviewRows.some(r => Boolean(r.warranty));
+                    const showHsnCol = showUnmappedFields || Number(columnMap.hsn) >= 0;
+                    const showOldSkuCol = showUnmappedFields || Number(columnMap.oldSku) >= 0 || rightPreviewRows.some(r => Boolean(r.oldSku));
+                    const showGstCol = showUnmappedFields || Number(columnMap.gst) >= 0 || String(gstMode || 'AUTO').startsWith('FIXED:');
+                    const activePreviewCustomCols = showUnmappedFields
+                      ? uploadCustomCols
+                      : uploadCustomCols.filter(c => Number(customFieldMap[c.id]) >= 0);
+
+                    return (
                   <div className="overflow-auto max-h-[300px] custom-h-scroll bg-white">
                     <table className="w-full text-left text-[11px] border-collapse">
-                      <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 text-slate-700 font-bold uppercase text-[10px]">
+                      <thead className="sticky top-0 z-10 bg-slate-100 border-b border-slate-300 text-slate-700 font-bold uppercase text-[11px]">
                         <tr>
                           <th className="py-2 px-2.5 border-r border-slate-200 w-8 text-center">#</th>
                           <th className="py-2 px-2.5 border-r border-slate-200">Part Code</th>
                           <th className="py-2 px-2.5 border-r border-slate-200">Description</th>
-                          <th className="py-2 px-2.5 border-r border-slate-200">Warranty</th>
+                          {showWarrantyCol && <th className="py-2 px-2.5 border-r border-slate-200">Warranty</th>}
                           <th className="py-2 px-2.5 border-r border-slate-200 text-right">NDP (₹)</th>
                           <th className="py-2 px-2.5 border-r border-slate-200 text-right">MRP (₹)</th>
-                          <th className="py-2 px-2.5 border-r border-slate-200 text-center">GST</th>
-                          <th className="py-2 px-2.5 border-r border-slate-200">HSN</th>
-                          <th className="py-2 px-2.5 border-r border-slate-200">Old SKU</th>
-                          {uploadCustomCols.map(c => (
+                          {showGstCol && <th className="py-2 px-2.5 border-r border-slate-200 text-center">GST</th>}
+                          {showHsnCol && <th className="py-2 px-2.5 border-r border-slate-200">HSN</th>}
+                          {showOldSkuCol && <th className="py-2 px-2.5 border-r border-slate-200">Old SKU</th>}
+                          {activePreviewCustomCols.map(c => (
                             <th key={c.id} className="py-2 px-2.5 border-r border-slate-200">{c.label}</th>
                           ))}
                         </tr>
@@ -1330,16 +1692,24 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                       <tbody className="divide-y divide-slate-100">
                         {filteredRightRows.slice(0, 60).map((row, idx) => (
                           <tr key={idx} className="hover:bg-emerald-50/20">
-                            <td className="py-1.5 px-2.5 border-r border-slate-100 text-center text-slate-400 font-mono text-[10px]">{idx + 1}</td>
+                            <td className="py-1.5 px-2.5 border-r border-slate-100 text-center text-slate-400 font-mono text-[11px]">{idx + 1}</td>
                             <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono font-bold text-slate-900 whitespace-nowrap">{row.partCode}</td>
                             <td className="py-1.5 px-2.5 border-r border-slate-100 text-slate-700 max-w-[180px] truncate" title={row.description}>{row.description}</td>
-                            <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono font-semibold text-purple-800 whitespace-nowrap">{row.warranty || <span className="text-slate-300">—</span>}</td>
+                            {showWarrantyCol && (
+                              <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono font-semibold text-purple-800 whitespace-nowrap">{row.warranty || <span className="text-slate-300">—</span>}</td>
+                            )}
                             <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-right text-slate-800 whitespace-nowrap">{formatExactCurrency(row.ndp)}</td>
                             <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-right font-bold text-slate-900 whitespace-nowrap">{formatExactCurrency(row.mrp)}</td>
-                            <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-slate-700 text-center whitespace-nowrap">{row.gst}</td>
-                            <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-slate-500 whitespace-nowrap">{row.hsn || '—'}</td>
-                            <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-slate-500 whitespace-nowrap">{row.oldSku || '—'}</td>
-                            {uploadCustomCols.map(c => (
+                            {showGstCol && (
+                              <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-slate-700 text-center whitespace-nowrap">{row.gst}</td>
+                            )}
+                            {showHsnCol && (
+                              <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-slate-500 whitespace-nowrap">{row.hsn || '—'}</td>
+                            )}
+                            {showOldSkuCol && (
+                              <td className="py-1.5 px-2.5 border-r border-slate-100 font-mono text-slate-500 whitespace-nowrap">{row.oldSku || '—'}</td>
+                            )}
+                            {activePreviewCustomCols.map(c => (
                               <td key={c.id} className="py-1.5 px-2.5 border-r border-slate-100 text-purple-900 whitespace-nowrap">
                                 {row.customFields?.[c.id] || <span className="text-slate-300">—</span>}
                               </td>
@@ -1349,157 +1719,8 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                       </tbody>
                     </table>
                   </div>
-                </div>
-
-                {/* Selective Column Sync Options (Prevents MRP-only list from zeroing NDP!) */}
-                <div className="bg-amber-50/50 border border-amber-200 rounded-2xl p-3.5 space-y-2 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-extrabold text-amber-950">
-                      Which Columns Should Update Existing Products?
-                    </span>
-                    {!syncFields.ndp && (
-                      <span className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-lg">
-                        ✓ Existing NDP values will be preserved (not reset to ₹0)
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
-                    {[
-                      { key: 'mrp', label: 'MRP' },
-                      { key: 'ndp', label: 'NDP (Cost ₹)' },
-                      { key: 'description', label: 'Description' },
-                      { key: 'gst', label: 'GST %' },
-                      { key: 'hsn', label: 'HSN Code' },
-                      { key: 'warranty', label: 'Warranty' },
-                      { key: 'oldSku', label: 'Old SKU' }
-                    ].map(f => (
-                      <label
-                        key={f.key}
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border font-bold text-[11px] cursor-pointer transition ${
-                          syncFields[f.key]
-                            ? 'bg-white border-emerald-400 text-emerald-950 shadow-2xs'
-                            : 'bg-slate-100 border-slate-200 text-slate-500'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={Boolean(syncFields[f.key])}
-                          onChange={(e) => setSyncFields(prev => ({ ...prev, [f.key]: e.target.checked }))}
-                          className="cursor-pointer"
-                        />
-                        <span>{f.label}</span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Bottom Rule Strip: Brand, Sheet GST Slab & Formula */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-                  {/* Brand Selector */}
-                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-1.5">
-                    <label className="font-bold text-slate-700 flex items-center gap-1.5">
-                      <Tag className="w-3.5 h-3.5 text-blue-600" />
-                      <span>Brand Category:</span>
-                    </label>
-                    <select
-                      value={uploadBrand}
-                      onChange={(e) => setUploadBrand(e.target.value)}
-                      className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-bold text-slate-800"
-                    >
-                      {Array.from(new Set(['MG India', 'Exide', 'Amaron', 'Bajaj', 'Bosch', 'Mahindra', 'Tractor Implements', 'Tata', ...existingBrands])).sort().map(b => (
-                        <option key={b} value={b}>{b}</option>
-                      ))}
-                      <option value="CUSTOM">+ Custom Brand Name...</option>
-                    </select>
-                    {uploadBrand === 'CUSTOM' && (
-                      <input
-                        type="text"
-                        placeholder="Type custom brand"
-                        value={customUploadBrand}
-                        onChange={(e) => setCustomUploadBrand(e.target.value)}
-                        className="w-full bg-white border border-blue-400 rounded-xl px-2.5 py-1.5 font-medium text-slate-800"
-                      />
-                    )}
-                  </div>
-
-                  {/* Sheet GST Slab Selector (Prevents unwanted 18% when GST column is absent) */}
-                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-1.5">
-                    <label className="font-bold text-slate-700 flex items-center justify-between gap-1">
-                      <span>GST % for Uploaded List:</span>
-                      {columnMap.gst === -1 && (
-                        <span className="text-[10px] font-bold text-amber-800 bg-amber-100 px-1.5 py-0.5 rounded">
-                          No GST col in file
-                        </span>
-                      )}
-                    </label>
-                    <select
-                      value={gstMode}
-                      onChange={(e) => handleGstOverrideChange(e.target.value)}
-                      className="w-full bg-white border border-slate-300 rounded-xl px-2.5 py-1.5 font-bold text-slate-800"
-                    >
-                      {columnMap.gst !== -1 && (
-                        <option value="AUTO">Use GST Column From Sheet</option>
-                      )}
-                      <option value="FIXED:0%">0% — None / Not Applied</option>
-                      {taxSlabs.filter(s => s !== '0%').map(slab => (
-                        <option key={slab} value={`FIXED:${slab}`}>
-                          Apply {slab} GST to All Rows
-                        </option>
-                      ))}
-                    </select>
-                    <p className="text-[10px] text-slate-500 leading-snug">
-                      {ndpAlreadyInclGst || importProfitMode === 'NDP_INCL_GST'
-                        ? 'NDP already includes GST — this GST % only calculates tax breakdown on Bills (no extra GST added to cost).'
-                        : 'Select 0% if no GST column exists or pick the brand GST slab (e.g. 28% / 18%).'}
-                    </p>
-                  </div>
-
-                  {/* Pricing Formula */}
-                  <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-2xl space-y-2">
-                    <label className="font-bold text-slate-700 block">List Pricing Formula:</label>
-                    <div className="flex items-center gap-1.5">
-                      <select
-                        value={importProfitMode}
-                        onChange={(e) => {
-                          const next = e.target.value;
-                          setImportProfitMode(next);
-                          if (next === 'NDP_INCL_GST') setNdpAlreadyInclGst(true);
-                        }}
-                        className="flex-1 min-w-0 bg-white border border-slate-300 rounded-xl px-2 py-1.5 font-bold text-slate-800"
-                      >
-                        {PRICING_MODES.map(m => (
-                          <option key={m.id} value={m.id}>{m.label}</option>
-                        ))}
-                      </select>
-                      <input
-                        type="number"
-                        step="0.5"
-                        value={importProfitPct}
-                        onChange={(e) => setImportProfitPct(e.target.value)}
-                        className="w-14 px-1.5 py-1.5 bg-white border border-slate-300 rounded-xl font-mono font-bold text-center"
-                      />
-                      <span className="font-bold text-slate-600">%</span>
-                    </div>
-                    <label className="flex items-start gap-2 text-[11px] font-semibold text-blue-900 bg-blue-50/70 border border-blue-200 rounded-xl px-2.5 py-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={ndpAlreadyInclGst || importProfitMode === 'NDP_INCL_GST'}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setNdpAlreadyInclGst(checked);
-                          if (checked && importProfitMode === 'TIP_MARKUP') {
-                            setImportProfitMode('NDP_INCL_GST');
-                          } else if (!checked && importProfitMode === 'NDP_INCL_GST') {
-                            setImportProfitMode('TIP_MARKUP');
-                          }
-                        }}
-                        className="mt-0.5 cursor-pointer"
-                      />
-                      <span>
-                        Imported NDP / Dealer Landing Price <strong>already includes GST</strong> (do NOT add GST again!)
-                      </span>
-                    </label>
-                  </div>
+                    );
+                  })()}
                 </div>
 
                 <div className="flex items-center justify-between pt-3 border-t border-slate-100">
@@ -1531,34 +1752,69 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
               </div>
 
               {/* Comparison Cards */}
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-center">
+              <div className={`grid grid-cols-2 gap-2.5 text-center ${
+                (comparison.totalGstChangedCount > 0 ? 1 : 0) + (comparison.fixedPriceAlertsCount > 0 ? 1 : 0) >= 2
+                  ? 'sm:grid-cols-6'
+                  : 'sm:grid-cols-5'
+              }`}>
                 <div onClick={() => setCompareSubTab('changed')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${compareSubTab === 'changed' ? 'border-amber-500 bg-amber-50/60' : 'border-slate-200 bg-slate-50'}`}>
-                  <span className="text-[10px] font-extrabold text-amber-800 uppercase block">▲ Price Changed</span>
+                  <span className="text-[11px] font-extrabold text-amber-800 uppercase block">▲ Price Changed</span>
                   <span className="text-xl font-black text-amber-950 font-mono mt-0.5 block">{comparison.totalPriceChangedCount}</span>
                 </div>
 
+                {comparison.totalGstChangedCount > 0 && (
+                  <div onClick={() => setCompareSubTab('gst')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${compareSubTab === 'gst' ? 'border-purple-600 bg-purple-50' : 'border-purple-200 bg-purple-50/40'}`}>
+                    <span className="text-[11px] font-extrabold text-purple-800 uppercase block">% GST Changed</span>
+                    <span className="text-xl font-black text-purple-950 font-mono mt-0.5 block">{comparison.totalGstChangedCount}</span>
+                  </div>
+                )}
+
                 {comparison.fixedPriceAlertsCount > 0 && (
                   <div onClick={() => setCompareSubTab('fixed')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${compareSubTab === 'fixed' ? 'border-orange-500 bg-orange-50' : 'border-orange-200 bg-orange-50/40'}`}>
-                    <span className="text-[10px] font-extrabold text-orange-800 uppercase block">🔒 Fixed Prices</span>
+                    <span className="text-[11px] font-extrabold text-orange-800 uppercase block">🔒 Fixed Prices</span>
                     <span className="text-xl font-black text-orange-950 font-mono mt-0.5 block">{comparison.fixedPriceAlertsCount}</span>
                   </div>
                 )}
 
                 <div onClick={() => setCompareSubTab('new')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${compareSubTab === 'new' ? 'border-blue-600 bg-blue-50/50' : 'border-slate-200 bg-slate-50'}`}>
-                  <span className="text-[10px] font-extrabold text-blue-700 uppercase block">✨ New Parts</span>
+                  <span className="text-[11px] font-extrabold text-blue-700 uppercase block">✨ New Parts</span>
                   <span className="text-xl font-black text-blue-950 font-mono mt-0.5 block">{comparison.totalNewCount}</span>
                 </div>
 
                 <div onClick={() => setCompareSubTab('unchanged')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${compareSubTab === 'unchanged' ? 'border-emerald-600 bg-emerald-50/50' : 'border-slate-200 bg-slate-50'}`}>
-                  <span className="text-[10px] font-extrabold text-emerald-800 uppercase block">✓ Unchanged</span>
+                  <span className="text-[11px] font-extrabold text-emerald-800 uppercase block">✓ Unchanged</span>
                   <span className="text-xl font-black text-emerald-950 font-mono mt-0.5 block">{(comparison.unchangedProducts?.length ?? comparison.unchangedCount ?? 0).toLocaleString('en-IN')}</span>
                 </div>
 
                 <div onClick={() => setCompareSubTab('discontinued')} className={`p-3 rounded-2xl border-2 cursor-pointer transition ${compareSubTab === 'discontinued' ? 'border-red-500 bg-red-50/50' : 'border-slate-200 bg-slate-50'}`}>
-                  <span className="text-[10px] font-extrabold text-red-700 uppercase block">⚠️ Missing</span>
+                  <span className="text-[11px] font-extrabold text-red-700 uppercase block">⚠️ Missing</span>
                   <span className="text-xl font-black text-red-950 font-mono mt-0.5 block">{comparison.totalDiscontinuedCount}</span>
                 </div>
               </div>
+
+              {/* Explicit GST Change Alert Banner */}
+              {comparison.totalGstChangedCount > 0 && (
+                <div className="bg-purple-50 border-2 border-purple-300 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                  <div className="flex items-start gap-2.5">
+                    <AlertTriangle className="w-5 h-5 text-purple-700 shrink-0 mt-0.5" />
+                    <div>
+                      <div className="font-extrabold text-purple-950">
+                        GST Slab Change Detected on {comparison.totalGstChangedCount} Product(s)!
+                      </div>
+                      <p className="text-purple-900 mt-0.5">
+                        Review landed cost (MSP) and net profit before applying — GST changes directly impact your margin even when NDP stays the same.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCompareSubTab('gst')}
+                    className="px-3.5 py-2 bg-purple-700 hover:bg-purple-800 text-white font-bold rounded-xl shrink-0 cursor-pointer"
+                  >
+                    Review GST Changes
+                  </button>
+                </div>
+              )}
 
               {/* Explicit Notification Banner for Fixed Price Products */}
               {comparison.fixedPriceAlertsCount > 0 && (
@@ -1584,51 +1840,27 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                 </div>
               )}
 
-              {/* Regular Store List & Bracket Card */}
-              <div className="bg-amber-50/60 border border-amber-200 rounded-2xl p-4 space-y-2.5 text-xs">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 font-extrabold text-amber-950">
-                    <Star className="w-4 h-4 fill-amber-500 text-amber-600" />
-                    <span>Store Regular List & Profit Bracket Options:</span>
-                  </div>
-                  <select
-                    value={selectedBracketId}
-                    onChange={(e) => setSelectedBracketId(e.target.value)}
-                    className="bg-white border border-amber-300 rounded-xl px-3 py-1.5 font-bold text-slate-900"
-                  >
-                    <option value="">Use Uploaded Formula ({importProfitMode} @ {importProfitPct}%)</option>
-                    {brackets.map(br => (
-                      <option key={br.id} value={br.id}>Bracket: {br.name} ({br.profitPercent}%)</option>
-                    ))}
-                  </select>
+              {/* Master Catalog Upload Behavior Card (No formula until imported to Store Regular List) */}
+              <div className="bg-blue-50/60 border border-blue-200 rounded-2xl p-4 space-y-2 text-xs">
+                <div className="font-extrabold text-blue-950 flex items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-blue-600" />
+                  <span>Master Catalog Import Mode</span>
                 </div>
+                <p className="text-[11px] text-blue-900">
+                  New products land in the <strong>Master Supplier Catalog</strong> with NDP, GST, MRP &amp; <strong>MSP (Cost + GST)</strong> only. Existing <strong>Store Regular List</strong> products automatically update their Selling Prices from the new NDP.
+                </p>
 
-                <div className="space-y-1.5">
-                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-800">
+                {comparison.totalDiscontinuedCount > 0 && (
+                  <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-800 pt-1">
                     <input
                       type="checkbox"
-                      checked={addNewToRegular}
-                      onChange={(e) => {
-                        setAddNewToRegular(e.target.checked);
-                        setSelectedNewRegularCodes(e.target.checked ? new Set(comparison.newProducts.map(p => p.partCode)) : new Set());
-                      }}
+                      checked={removeDiscontinuedFromRegular}
+                      onChange={(e) => setRemoveDiscontinuedFromRegular(e.target.checked)}
                       className="w-4 h-4 text-blue-600 rounded"
                     />
-                    <span>Add all {comparison.totalNewCount} new products into <strong>Store Regular List</strong></span>
+                    <span>Remove missing/discontinued items from Store Regular List (Keep in Master archive)</span>
                   </label>
-
-                  {comparison.totalDiscontinuedCount > 0 && (
-                    <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-800">
-                      <input
-                        type="checkbox"
-                        checked={removeDiscontinuedFromRegular}
-                        onChange={(e) => setRemoveDiscontinuedFromRegular(e.target.checked)}
-                        className="w-4 h-4 text-blue-600 rounded"
-                      />
-                      <span>Remove missing/discontinued items from Store Regular List (Keep in Master archive)</span>
-                    </label>
-                  )}
-                </div>
+                )}
               </div>
 
               {/* Tab Inspector with Interactive Price Conflict Toggle */}
@@ -1636,6 +1868,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                 <div className="flex items-center justify-between text-xs font-bold text-slate-700 flex-wrap gap-2">
                   <span>
                     {compareSubTab === 'fixed' ? `Products with Fixed Price Overrides (${comparison.fixedPriceAlertsCount || 0})` :
+                     compareSubTab === 'gst' ? `Products with GST Slab Changes (${comparison.totalGstChangedCount || 0})` :
                      compareSubTab === 'changed' ? `Existing Products with New Prices (${comparison.priceChangedProducts.length})` :
                      compareSubTab === 'new' ? `New Products (${comparison.newProducts.length})` :
                      compareSubTab === 'unchanged' ? `Unchanged Products (${(comparison.unchangedProducts?.length ?? comparison.unchangedCount) || 0})` :
@@ -1670,7 +1903,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
 
                 <div className="border border-slate-200 rounded-2xl overflow-hidden max-h-64 overflow-y-auto text-xs custom-h-scroll">
                   <table className="w-full text-left">
-                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[10px] sticky top-0">
+                    <thead className="bg-slate-50 border-b border-slate-200 text-slate-500 font-bold uppercase text-[11px] sticky top-0">
                       <tr>
                         {(compareSubTab === 'changed' || compareSubTab === 'fixed') && <th className="py-2 px-3">Price & Rule Action</th>}
                         {compareSubTab === 'new' && (
@@ -1688,8 +1921,15 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                         <th className="py-2 px-3">Description</th>
                         {(compareSubTab === 'changed' || compareSubTab === 'fixed') ? (
                           <>
-                            <th className="py-2 px-3 text-right">NDP (Old → New)</th>
+                            <th className="py-2 px-3 text-right">Cost / MSP (Old → New)</th>
                             <th className="py-2 px-3 text-right">MRP (Old → New)</th>
+                            <th className="py-2 px-3 text-right">Profit Impact</th>
+                          </>
+                        ) : compareSubTab === 'gst' ? (
+                          <>
+                            <th className="py-2 px-3 text-center">GST Slab</th>
+                            <th className="py-2 px-3 text-right">MSP (Old → New)</th>
+                            <th className="py-2 px-3 text-right">Profit Impact</th>
                           </>
                         ) : (
                           <>
@@ -1714,7 +1954,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                                     toggleKeepOldPrice(f.partCode);
                                   }
                                 }}
-                                className={`px-2 py-1 rounded-lg font-bold text-[10px] border cursor-pointer transition block ${
+                                className={`px-2 py-1 rounded-lg font-bold text-[11px] border cursor-pointer transition block ${
                                   willResetFixed
                                     ? 'bg-blue-600 text-white border-blue-700'
                                     : 'bg-orange-100 text-orange-950 border-orange-300'
@@ -1727,32 +1967,81 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                               <button
                                 type="button"
                                 onClick={() => toggleKeepOldPrice(f.partCode)}
-                                className="text-[10px] underline text-slate-600 hover:text-slate-900 cursor-pointer"
+                                className="text-[11px] underline text-slate-600 hover:text-slate-900 cursor-pointer"
                               >
                                 {isKeepOldCost ? 'Cost: Keep Old' : 'Cost: Update to New'}
                               </button>
                             </td>
                             <td className="py-2 px-3 font-mono font-bold text-orange-800">
                               {f.partCode}
-                              <span className="block text-[9px] text-orange-700 font-sans">
+                              <span className="block text-[11px] text-orange-700 font-sans">
                                 {f.fixedMode === 'FIXED_PRICE' ? `Fixed ₹${f.fixedValue}` : `+₹${f.fixedValue} Profit`}
                               </span>
                             </td>
                             <td className="py-2 px-3 font-medium text-slate-800 truncate max-w-xs">{f.description}</td>
                             <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
-                              <span className="text-slate-400 line-through mr-1">₹{formatExactCurrency(f.previousNdp)}</span>
-                              <span className="font-bold text-slate-900">₹{formatExactCurrency(f.newNdp)}</span>
+                              <span className="text-slate-400 line-through mr-1">₹{formatExactCurrency(f.oldMsp ?? f.previousNdp)}</span>
+                              <span className="font-bold text-slate-900">₹{formatExactCurrency(f.newMsp ?? f.newNdp)}</span>
+                              {f.gstChanged && (
+                                <span className="block text-[11px] font-bold text-purple-800">
+                                  GST {f.previousGst} → {f.newGst}
+                                </span>
+                              )}
                             </td>
                             <td className="py-2 px-3 text-right font-mono font-bold whitespace-nowrap">
                               <span className="text-slate-400 line-through mr-1">₹{formatExactCurrency(f.previousMrp)}</span>
                               <span>₹{formatExactCurrency(f.newMrp)}</span>
                             </td>
+                            <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
+                              <span className={`font-bold ${f.belowMspAlert ? 'text-red-700' : f.marginDropped ? 'text-amber-700' : 'text-emerald-700'}`}>
+                                ₹{formatExactCurrency(f.previousProfit ?? 0)} → ₹{formatExactCurrency(f.newProfit ?? 0)}
+                              </span>
+                              {f.belowMspAlert && (
+                                <span className="block text-[11px] font-extrabold text-red-700">⚠ Below MSP</span>
+                              )}
+                              {!f.belowMspAlert && f.marginDropped && (
+                                <span className="block text-[11px] font-bold text-amber-800">Margin dropped</span>
+                              )}
+                            </td>
                           </tr>
                         );
                       })}
 
+                      {compareSubTab === 'gst' && (comparison.gstChangedProducts || []).map((g) => (
+                        <tr key={g.partCode} className={`hover:bg-purple-50/40 ${g.isRegularlySold ? 'bg-purple-50/20' : ''}`}>
+                          <td className="py-2 px-3 font-mono font-bold text-purple-800">
+                            {g.partCode}
+                            {g.isRegularlySold && (
+                              <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-sans text-[11px] font-bold">Regular</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 font-medium text-slate-800 truncate max-w-xs">{g.description}</td>
+                          <td className="py-2 px-3 text-center whitespace-nowrap">
+                            <span className="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 border border-purple-300 font-mono font-bold text-[11px]">
+                              {g.previousGst} → {g.newGst}
+                            </span>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
+                            <span className="text-slate-400 line-through mr-1">₹{formatExactCurrency(g.oldMsp)}</span>
+                            <span className="font-bold text-slate-900">₹{formatExactCurrency(g.newMsp)}</span>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
+                            {g.isRegularlySold ? (
+                              <>
+                                <span className={`font-bold ${g.belowMspAlert ? 'text-red-700' : g.marginDropped ? 'text-amber-700' : 'text-emerald-700'}`}>
+                                  ₹{formatExactCurrency(g.previousProfit)} → ₹{formatExactCurrency(g.newProfit)}
+                                </span>
+                                {g.belowMspAlert && <span className="block text-[11px] font-extrabold text-red-700">⚠ Below MSP</span>}
+                              </>
+                            ) : (
+                              <span className="text-slate-400 text-[11px]">Master Only</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+
                       {compareSubTab === 'changed' && comparison.priceChangedProducts.length === 0 && (
-                        <tr><td colSpan={5} className="py-8 text-center text-slate-400">No existing items have price changes.</td></tr>
+                        <tr><td colSpan={6} className="py-8 text-center text-slate-400">No existing items have price or GST changes.</td></tr>
                       )}
                       {compareSubTab === 'changed' && comparison.priceChangedProducts.map((p) => {
                         const isKeepOld = keepOldPriceCodes.has(p.partCode);
@@ -1763,7 +2052,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                               <button
                                 type="button"
                                 onClick={() => toggleKeepOldPrice(p.partCode)}
-                                className={`px-2 py-1 rounded-lg font-bold text-[10px] border cursor-pointer transition ${
+                                className={`px-2 py-1 rounded-lg font-bold text-[11px] border cursor-pointer transition ${
                                   isKeepOld
                                     ? 'bg-amber-100 text-amber-900 border-amber-300'
                                     : 'bg-emerald-600 text-white border-emerald-700'
@@ -1775,7 +2064,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                                 <button
                                   type="button"
                                   onClick={() => toggleResetFixedPrice(p.partCode)}
-                                  className={`block px-2 py-0.5 rounded text-[9px] font-bold border cursor-pointer ${
+                                  className={`block px-2 py-0.5 rounded text-[11px] font-bold border cursor-pointer ${
                                     willResetFixed
                                       ? 'bg-blue-600 text-white border-blue-700'
                                       : 'bg-orange-100 text-orange-900 border-orange-300'
@@ -1786,19 +2075,42 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                               )}
                             </td>
                             <td className="py-2 px-3 font-mono font-bold text-blue-700">
-                              {p.partCode}
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span>{p.partCode}</span>
+                                {p.isRegularlySold && (
+                                  <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-900 font-sans text-[11px] font-bold">Regular</span>
+                                )}
+                              </div>
                               {p.existingOverride && (
-                                <span className="block text-[9px] text-indigo-700 font-sans">Has Custom Rule</span>
+                                <span className="block text-[11px] text-indigo-700 font-sans">Has Custom Rule</span>
                               )}
                             </td>
                             <td className="py-2 px-3 font-medium text-slate-800 truncate max-w-xs">{p.description}</td>
                             <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
-                              <span className="text-slate-400 line-through mr-1">₹{formatExactCurrency(p.previousNdp)}</span>
-                              <span className="font-bold text-slate-900">₹{formatExactCurrency(p.ndp)}</span>
+                              <span className="text-slate-400 line-through mr-1">₹{formatExactCurrency(p.oldMsp ?? p.previousNdp)}</span>
+                              <span className="font-bold text-slate-900">₹{formatExactCurrency(p.newMsp ?? p.ndp)}</span>
+                              {p.gstChanged && (
+                                <span className="block text-[11px] font-bold text-purple-800">
+                                  GST {p.previousGst} → {p.newGst}
+                                </span>
+                              )}
                             </td>
                             <td className="py-2 px-3 text-right font-mono font-bold whitespace-nowrap">
                               <span className="text-slate-400 line-through mr-1">₹{formatExactCurrency(p.previousMrp)}</span>
                               <span>₹{formatExactCurrency(p.mrp)}</span>
+                            </td>
+                            <td className="py-2 px-3 text-right font-mono whitespace-nowrap">
+                              {p.isRegularlySold ? (
+                                <>
+                                  <span className={`font-bold ${p.belowMspAlert ? 'text-red-700' : p.marginDropped ? 'text-amber-700' : 'text-emerald-700'}`}>
+                                    ₹{formatExactCurrency(p.previousProfit ?? 0)} → ₹{formatExactCurrency(p.newProfit ?? 0)}
+                                  </span>
+                                  {p.belowMspAlert && <span className="block text-[11px] font-extrabold text-red-700">⚠ Below MSP</span>}
+                                  {!p.belowMspAlert && p.marginDropped && <span className="block text-[11px] font-bold text-amber-800">Margin dropped</span>}
+                                </>
+                              ) : (
+                                <span className="text-slate-400 text-[11px]">Master Only</span>
+                              )}
                             </td>
                           </tr>
                         );
@@ -1841,7 +2153,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                                   <button
                                     type="button"
                                     onClick={() => setRemapMissingTarget({ oldPartCode: p.partCode, newPartCodeInput: p.partCode })}
-                                    className="px-2 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded text-[10px] font-sans font-bold cursor-pointer"
+                                    className="px-2 py-0.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded text-[11px] font-sans font-bold cursor-pointer"
                                     title="Manually change/match Part # to match uploaded sheet"
                                   >
                                     Rename Part #
@@ -1859,14 +2171,14 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                                       type="button"
                                       disabled={isRemappingMissingSku}
                                       onClick={handleConfirmRemapMissingSku}
-                                      className="px-2 py-0.5 bg-blue-600 text-white rounded text-[10px] font-bold cursor-pointer"
+                                      className="px-2 py-0.5 bg-blue-600 text-white rounded text-[11px] font-bold cursor-pointer"
                                     >
                                       {isRemappingMissingSku ? '...' : 'Save'}
                                     </button>
                                     <button
                                       type="button"
                                       onClick={() => setRemapMissingTarget(null)}
-                                      className="px-1.5 py-0.5 text-slate-500 text-[10px] cursor-pointer"
+                                      className="px-1.5 py-0.5 text-slate-500 text-[11px] cursor-pointer"
                                     >
                                       ✕
                                     </button>
@@ -1914,8 +2226,8 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
             <div className="mt-2.5 p-3 bg-slate-50 rounded-xl border border-slate-200 space-y-1.5 font-mono text-[11px]">
               <div>• Brand: <strong>{resolvedTargetBrand}</strong></div>
               <div>• New items: <strong>{comparison?.totalNewCount || 0}</strong></div>
-              <div>• Updating prices on: <strong>{(comparison?.priceChangedProducts?.length || 0) - keepOldPriceCodes.size}</strong> items</div>
-              <div>• Keeping previous price on: <strong>{keepOldPriceCodes.size}</strong> items</div>
+              <div>• Updating prices on: <strong>{Math.max(0, (comparison?.priceChangedProducts || []).filter(p => !keepOldPriceCodes.has(p.partCode)).length)}</strong> items</div>
+              <div>• Keeping previous price on: <strong>{(comparison?.priceChangedProducts || []).filter(p => keepOldPriceCodes.has(p.partCode)).length}</strong> items</div>
               <div>• Saved copy: <strong>data/previous_lists_db.json</strong></div>
               <div className="pt-1.5 border-t border-slate-200 flex items-center justify-between gap-2 font-sans">
                 <label className="font-bold text-slate-700 flex items-center gap-1">

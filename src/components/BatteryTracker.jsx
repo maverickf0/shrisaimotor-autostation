@@ -216,11 +216,15 @@ const getTodayDmy = () => {
 
 const parseDmyToDateObj = (str) => {
   const s = String(str || '').trim();
+  if (!s) return new Date();
   const m = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
   if (m) {
     let y = Number(m[3]);
     if (y < 100) y += 2000;
-    return new Date(y, Number(m[2]) - 1, Number(m[1]), 12, 0, 0);
+    const month = Math.min(12, Math.max(1, Number(m[2])));
+    const maxDay = new Date(y, month, 0).getDate();
+    const day = Math.min(maxDay, Math.max(1, Number(m[1])));
+    return new Date(y, month - 1, day, 12, 0, 0);
   }
   const d = new Date(s);
   return isNaN(d.getTime()) ? new Date() : d;
@@ -228,7 +232,19 @@ const parseDmyToDateObj = (str) => {
 
 const parseWarrantyString = (rawStr) => {
   const s = String(rawStr || '').trim();
-  if (!s) return { freeMonths: 24, totalMonths: 24, prorataMonths: 0, convention: 'FREE_PLUS_PRORATA' };
+  if (!s) return { freeMonths: 0, totalMonths: 0, prorataMonths: 0, convention: 'FREE_PLUS_PRORATA' };
+  const totalParen = s.match(/^(\d+)\s*M?\s*\(\s*(\d+)\s*[FG]\s*\+\s*(\d+)\s*P?\s*\)/i);
+  if (totalParen) {
+    const tot = Number(totalParen[1]);
+    const pro = Number(totalParen[3]);
+    return { freeMonths: Math.max(0, tot - pro), totalMonths: tot, prorataMonths: pro, convention: 'TOTAL_INCLUDES_PRORATA' };
+  }
+  const fpWords = s.match(/(\d+)\s*M?(?:ONTHS?)?\s*FREE\s*\+\s*(\d+)\s*M?(?:ONTHS?)?\s*PRO/i);
+  if (fpWords) {
+    const free = Number(fpWords[1]);
+    const pro = Number(fpWords[2]);
+    return { freeMonths: free, totalMonths: free + pro, prorataMonths: pro, convention: 'FREE_PLUS_PRORATA' };
+  }
   const fp = s.match(/(\d+)\s*[FM]\s*\+\s*(\d+)\s*P?/i);
   if (fp) {
     const free = Number(fp[1]);
@@ -248,27 +264,27 @@ const parseWarrantyString = (rawStr) => {
     return { freeMonths: free, totalMonths: free + pro, prorataMonths: pro, convention: 'FREE_PLUS_PRORATA' };
   }
   const single = s.match(/(\d+)/);
-  const tot = single ? Number(single[1]) : 24;
+  const tot = single ? Number(single[1]) : 0;
   return { freeMonths: tot, totalMonths: tot, prorataMonths: 0, convention: 'FREE_PLUS_PRORATA' };
 };
 
 const matchExideChartForModel = (batteryModel = '', freeMonths = 0, prorataMonths = 0, charts = DEFAULT_EXIDE_CHARTS) => {
   const modelUpper = String(batteryModel || '').trim().toUpperCase();
-  if (modelUpper) {
-    const byPrefix = charts.find(c =>
-      c.prefixes.some(px => modelUpper.startsWith(px) || modelUpper.includes(px))
-    );
-    if (byPrefix && (freeMonths === 0 || (byPrefix.freeMonths === freeMonths && byPrefix.prorataMonths === prorataMonths))) {
-      return byPrefix;
-    }
-  }
-  const byMonths = charts.find(c => c.freeMonths === freeMonths && c.prorataMonths === prorataMonths);
+  // Prefer exact free+prorata month match first so IMTT1500/XP880 don't collide on 2-letter substrings like "MT"/"XP"
+  const byMonths = (freeMonths > 0 || prorataMonths > 0)
+    ? charts.find(c => c.freeMonths === freeMonths && c.prorataMonths === prorataMonths)
+    : null;
   if (byMonths) return byMonths;
   if (modelUpper) {
-    const fallbackPrefix = charts.find(c =>
-      c.prefixes.some(px => modelUpper.startsWith(px) || modelUpper.includes(px))
+    const startsWithPrefix = charts.find(c =>
+      c.prefixes.some(px => {
+        const p = String(px || '').toUpperCase();
+        return p && (modelUpper.startsWith(p) || new RegExp(`(?:^|[^A-Z0-9])${p}`).test(modelUpper));
+      })
     );
-    if (fallbackPrefix) return fallbackPrefix;
+    if (startsWithPrefix && (freeMonths === 0 || (startsWithPrefix.freeMonths === freeMonths && startsWithPrefix.prorataMonths === prorataMonths))) {
+      return startsWithPrefix;
+    }
   }
   return null;
 };
@@ -286,17 +302,21 @@ const evaluateBatteryWarranty = ({
   calcMethod = 'EXIDE_CHART' // 'EXIDE_CHART' | 'LINEAR'
 }) => {
   const parsed = parseWarrantyString(warrantyStr);
-  let freeM = explicitFreeMonths !== undefined ? Number(explicitFreeMonths) : parsed.freeMonths;
-  let proM = explicitProRataMonths !== undefined ? Number(explicitProRataMonths) : parsed.prorataMonths;
+  const hasExpFree = explicitFreeMonths !== undefined && explicitFreeMonths !== null && explicitFreeMonths !== '' && !Number.isNaN(Number(explicitFreeMonths));
+  const hasExpPro = explicitProRataMonths !== undefined && explicitProRataMonths !== null && explicitProRataMonths !== '' && !Number.isNaN(Number(explicitProRataMonths));
+  let freeM = hasExpFree ? Number(explicitFreeMonths) : parsed.freeMonths;
+  let proM = hasExpPro ? Number(explicitProRataMonths) : parsed.prorataMonths;
   const totalM = explicitConvention === 'TOTAL_INCLUDES_PRORATA'
-    ? Math.max(1, Number(explicitFreeMonths) || parsed.totalMonths)
-    : Math.max(1, freeM + proM);
+    ? Math.max(0, hasExpFree ? Number(explicitFreeMonths) : parsed.totalMonths)
+    : Math.max(0, freeM + proM);
   if (explicitConvention === 'TOTAL_INCLUDES_PRORATA') {
     freeM = Math.max(0, totalM - proM);
   }
 
   const sDate = parseDmyToDateObj(saleDateStr);
-  const diffMs = Math.max(0, claimDateObj.getTime() - sDate.getTime());
+  const rawDiffMs = claimDateObj.getTime() - sDate.getTime();
+  const isFutureSaleDate = rawDiffMs < 0;
+  const diffMs = Math.max(0, rawDiffMs);
   const daysUsed = Math.floor(diffMs / (1000 * 60 * 60 * 24));
   const monthsUsedExact = daysUsed / 30.4375;
   // Exide counts running month (Month 1 = days 0..30, etc.)
@@ -309,10 +329,16 @@ const evaluateBatteryWarranty = ({
   let matchedSlab = null;
   let usedChartLabel = matchedChart ? matchedChart.label : 'Straight-Line Pro-Rata';
 
-  if (proM <= 0 && monthsUsedExact <= totalM) {
+  if (isFutureSaleDate) {
+    stage = 'FUTURE_DATE';
+    discountPct = 0;
+  } else if (totalM <= 0) {
+    stage = 'NO_WARRANTY';
+    discountPct = 0;
+  } else if (proM <= 0 && monthsUsedExact <= totalM) {
     stage = 'FREE_REPLACEMENT';
     discountPct = 100;
-  } else if (monthsUsedExact <= freeM) {
+  } else if (freeM > 0 && monthsUsedExact <= freeM) {
     stage = 'FREE_REPLACEMENT';
     discountPct = 100;
   } else if (monthsUsedExact <= totalM) {
@@ -489,7 +515,7 @@ function BatteryModelAutocomplete({
 
       {isOpen && (
         <div className="absolute left-0 right-0 mt-1 bg-white border border-zinc-200 rounded-xl shadow-xl z-50 max-h-60 overflow-y-auto">
-          <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-zinc-500 sticky top-0">
+          <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-500 sticky top-0">
             <span>{trimmed ? `${filtered.length} matching battery model${filtered.length === 1 ? '' : 's'}` : `${options.length} Battery Models Only`}</span>
             <button type="button" onClick={() => setIsOpen(false)} className="text-zinc-400 hover:text-zinc-700">Close</button>
           </div>
@@ -507,7 +533,7 @@ function BatteryModelAutocomplete({
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>Register &quot;{trimmed.toUpperCase()}&quot; in Product Catalog</span>
               </span>
-              <span className="text-[10px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold shrink-0">Open Modal</span>
+              <span className="text-[11px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold shrink-0">Open Modal</span>
             </button>
           )}
           {filtered.length === 0 ? (
@@ -533,11 +559,11 @@ function BatteryModelAutocomplete({
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-zinc-900 text-xs">{opt.name}</span>
-                        <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase ${opt.isCustom ? 'bg-amber-100 text-amber-800' : 'bg-blue-50 text-blue-700'}`}>
+                        <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded uppercase ${opt.isCustom ? 'bg-amber-100 text-amber-800' : 'bg-blue-50 text-blue-700'}`}>
                           {opt.isCustom ? 'Custom' : 'List'}
                         </span>
                         {opt.warranty && (
-                          <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                          <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
                             {opt.warranty}
                           </span>
                         )}
@@ -566,7 +592,7 @@ function BatteryModelAutocomplete({
           <button
             type="button"
             onClick={() => onRegisterProduct(trimmed)}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold cursor-pointer"
           >
             <Plus className="w-3 h-3" />
             <span>&quot;{trimmed.toUpperCase()}&quot; not in catalog — Register as New Battery Product</span>
@@ -719,7 +745,7 @@ function OtherItemAutocomplete({
 
       {isOpen && (
         <div className="absolute left-0 right-0 mt-1 bg-white border border-zinc-200 rounded-xl shadow-xl z-50 max-h-60 overflow-y-auto">
-          <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-zinc-500 sticky top-0">
+          <div className="px-3 py-1.5 bg-zinc-50 border-b border-zinc-100 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-zinc-500 sticky top-0">
             <span>{trimmed ? `${filtered.length} matching item${filtered.length === 1 ? '' : 's'}` : `Catalog & Inverters (${options.length})`}</span>
             <button type="button" onClick={() => setIsOpen(false)} className="text-zinc-400 hover:text-zinc-700 cursor-pointer">Close</button>
           </div>
@@ -737,7 +763,7 @@ function OtherItemAutocomplete({
                 <Plus className="w-3.5 h-3.5 shrink-0" />
                 <span>Register &quot;{trimmed.toUpperCase()}&quot; in Product Catalog</span>
               </span>
-              <span className="text-[10px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold shrink-0">Open Modal</span>
+              <span className="text-[11px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold shrink-0">Open Modal</span>
             </button>
           )}
           {filtered.length === 0 ? (
@@ -764,15 +790,15 @@ function OtherItemAutocomplete({
                       <div className="flex items-center gap-1.5 flex-wrap">
                         <span className="font-bold text-zinc-900 text-xs">{opt.name}</span>
                         {opt.partCode && opt.partCode !== opt.name && (
-                          <span className="font-mono text-[10px] text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">{opt.partCode}</span>
+                          <span className="font-mono text-[11px] text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">{opt.partCode}</span>
                         )}
                         {opt.category && (
-                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded uppercase ${opt.isPriority ? 'bg-indigo-100 text-indigo-800' : 'bg-zinc-100 text-zinc-700'}`}>
+                          <span className={`text-[11px] font-bold px-1.5 py-0.5 rounded uppercase ${opt.isPriority ? 'bg-indigo-100 text-indigo-800' : 'bg-zinc-100 text-zinc-700'}`}>
                             {opt.category}
                           </span>
                         )}
                         {opt.warranty && (
-                          <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
+                          <span className="text-[11px] font-mono font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">
                             {opt.warranty}
                           </span>
                         )}
@@ -801,7 +827,7 @@ function OtherItemAutocomplete({
           <button
             type="button"
             onClick={() => onRegisterProduct(trimmed)}
-            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold cursor-pointer"
+            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold cursor-pointer"
           >
             <Plus className="w-3 h-3" />
             <span>Save &quot;{trimmed.toUpperCase()}&quot; to Catalog</span>
@@ -831,11 +857,11 @@ function ChalanOtherItemsSection({
           <div>
             <div className="font-extrabold text-zinc-900 text-xs flex items-center gap-1.5">
               <span>Other Items — Inverters, Terminals &amp; Accessories</span>
-              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
+              <span className="text-[11px] font-mono px-1.5 py-0.5 rounded bg-white border border-slate-200 text-slate-600">
                 {items.length} {items.length === 1 ? 'item' : 'items'}
               </span>
             </div>
-            <div className="text-[10px] text-zinc-500">
+            <div className="text-[11px] text-zinc-500">
               Pick from Catalog (e.g. Inverters) or type manually (Terminals, Water, Trolley)
             </div>
           </div>
@@ -948,7 +974,7 @@ function ChalanOtherItemsSection({
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   <div className="space-y-1">
-                    <label className="font-semibold text-zinc-600 block text-[10px]">Serial # (Optional — for Inverters)</label>
+                    <label className="font-semibold text-zinc-600 block text-[11px]">Serial # (Optional — for Inverters)</label>
                     <input
                       type="text"
                       placeholder="Optional Serial #"
@@ -958,7 +984,7 @@ function ChalanOtherItemsSection({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="font-semibold text-zinc-600 block text-[10px]">Warranty (Optional)</label>
+                    <label className="font-semibold text-zinc-600 block text-[11px]">Warranty (Optional)</label>
                     <input
                       type="text"
                       placeholder="e.g. 24M"
@@ -968,7 +994,7 @@ function ChalanOtherItemsSection({
                     />
                   </div>
                   <div className="space-y-1">
-                    <label className="font-semibold text-zinc-600 block text-[10px]">Category / Note (Optional)</label>
+                    <label className="font-semibold text-zinc-600 block text-[11px]">Category / Note (Optional)</label>
                     <input
                       type="text"
                       placeholder="e.g. Inverter, Brass Terminal..."
@@ -1011,7 +1037,7 @@ function InlineSlabChartEditor({
           <div className="font-extrabold text-blue-950 flex items-center gap-1.5">
             <span>{matchedChart ? matchedChart.label : `No Slab Chart Matched (${freeMonths}F + ${prorataMonths}P)`}</span>
           </div>
-          <div className="text-[10px] font-mono text-blue-800 mt-0.5 flex flex-wrap gap-2">
+          <div className="text-[11px] font-mono text-blue-800 mt-0.5 flex flex-wrap gap-2">
             <span>Free: Mo 1–{freeMonths}</span>
             <span>•</span>
             <span>{prorataMonths > 0 ? `Pro-Rata Range: Mo ${freeMonths + 1}–${totalMonths}` : 'No Pro-Rata Window'}</span>
@@ -1022,7 +1048,7 @@ function InlineSlabChartEditor({
             <button
               type="button"
               onClick={() => onAddSlab(matchedChart.id)}
-              className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-[10px] cursor-pointer"
+              className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-lg text-[11px] cursor-pointer"
             >
               + Add Slab
             </button>
@@ -1030,7 +1056,7 @@ function InlineSlabChartEditor({
           <button
             type="button"
             onClick={onResetDefaults}
-            className="px-2 py-1 bg-white hover:bg-zinc-100 text-zinc-700 border border-zinc-200 font-semibold rounded-lg text-[10px] cursor-pointer"
+            className="px-2 py-1 bg-white hover:bg-zinc-100 text-zinc-700 border border-zinc-200 font-semibold rounded-lg text-[11px] cursor-pointer"
           >
             Reset Defaults
           </button>
@@ -1038,7 +1064,7 @@ function InlineSlabChartEditor({
             <button
               type="button"
               onClick={onOpenFullCalculator}
-              className="px-2 py-1 bg-white hover:bg-zinc-100 text-blue-700 border border-blue-200 font-semibold rounded-lg text-[10px] cursor-pointer"
+              className="px-2 py-1 bg-white hover:bg-zinc-100 text-blue-700 border border-blue-200 font-semibold rounded-lg text-[11px] cursor-pointer"
             >
               Open Full Calc
             </button>
@@ -1048,7 +1074,7 @@ function InlineSlabChartEditor({
 
       {matchedChart ? (
         <div className="space-y-1.5">
-          <div className="grid grid-cols-12 gap-1.5 px-2 text-[9px] font-bold uppercase text-blue-900">
+          <div className="grid grid-cols-12 gap-1.5 px-2 text-[11px] font-bold uppercase text-blue-900">
             <span className="col-span-3">From Mo.</span>
             <span className="col-span-3">To Mo.</span>
             <span className="col-span-4">Discount %</span>
@@ -1097,11 +1123,11 @@ function InlineSlabChartEditor({
                     aria-label={`Slab ${idx + 1} Discount %`}
                     className="w-full bg-zinc-50 border border-blue-300 rounded px-1.5 py-1 font-bold text-emerald-800 text-xs"
                   />
-                  <span className="text-[10px] font-bold text-zinc-500">%</span>
+                  <span className="text-[11px] font-bold text-zinc-500">%</span>
                 </div>
                 <div className="col-span-2 flex items-center justify-end gap-1">
                   {isActiveTier && (
-                    <span className="text-[9px] font-extrabold bg-amber-500 text-white px-1 rounded">NOW</span>
+                    <span className="text-[11px] font-extrabold bg-amber-500 text-white px-1 rounded">NOW</span>
                   )}
                   <button
                     type="button"
@@ -1143,7 +1169,9 @@ export default function BatteryTracker({
   onRefreshData,
   activeSubView,
   onSubViewChange,
-  onConvertedToBill
+  onConvertedToBill,
+  incomingPhotoChalan = null,
+  onClearIncomingPhotoChalan
 }) {
   const [localSubView, setLocalSubView] = useState('register'); // 'register' | 'calculator' | 'claims'
   const subView = activeSubView || localSubView;
@@ -1161,6 +1189,11 @@ export default function BatteryTracker({
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [claimStatusSubFilter, setClaimStatusSubFilter] = useState('ALL'); // 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'
   const [sortBy, setSortBy] = useState('saleDate_desc');
+  const [visibleRowLimit, setVisibleRowLimit] = useState(100);
+
+  useEffect(() => {
+    setVisibleRowLimit(100);
+  }, [search, filterField, statusFilter, claimStatusSubFilter, sortBy, includeArchived]);
 
   // Ordered visible columns (persisted in settings.batteryChalanColumns)
   const ensureFreeProCols = (cols) => {
@@ -1310,6 +1343,71 @@ export default function BatteryTracker({
   useEffect(() => {
     loadSales();
   }, []);
+
+  useEffect(() => {
+    if (!incomingPhotoChalan?.extracted) return;
+    const ext = incomingPhotoChalan.extracted;
+    const base = emptyForm(sales);
+    const items = Array.isArray(ext.items) ? ext.items : [];
+    const batteryDrafts = [];
+    const otherDrafts = [];
+    const isBatteryLine = (it) => {
+      const hay = `${it.partCode || ''} ${it.description || ''} ${it.englishName || ''} ${it.brandHint || ''}`.toLowerCase();
+      return /battery|बैटरी|exide|amaron|luminous|epiq|mileage|xpress|matrix|din\d|mt40|fz|tz|ah\b/.test(hay);
+    };
+
+    items.forEach((it) => {
+      const qty = Math.max(1, Number(it.qty) || 1);
+      const rateNum = it.rate === '' || it.rate === null || it.rate === undefined ? '' : Number(it.rate);
+      const label = it.description || it.partCode || '';
+      if (isBatteryLine(it)) {
+        for (let i = 0; i < qty; i++) {
+          batteryDrafts.push({
+            ...emptyBatteryUnitDraft(),
+            batteryModel: it.partCode || label,
+            brand: it.brandHint || (String(label).toLowerCase().includes('amaron') ? 'Amaron' : 'Exide'),
+            paidAmount: rateNum !== '' && !Number.isNaN(rateNum) ? String(rateNum) : '',
+            mrp: it.catalogRate ? String(it.catalogRate) : ''
+          });
+        }
+      } else {
+        const cleanRate = rateNum !== '' && !Number.isNaN(rateNum) ? rateNum : '';
+        otherDrafts.push(emptyOtherItemDraft({
+          partCode: it.partCode || '',
+          name: label,
+          qty,
+          rate: cleanRate,
+          amount: cleanRate === '' ? '' : Number((qty * cleanRate).toFixed(2))
+        }));
+      }
+    });
+
+    if (batteryDrafts.length === 0 && items.length > 0 && otherDrafts.length > 0) {
+      const first = items[0];
+      const rateNum = first.rate === '' || first.rate === null || first.rate === undefined ? '' : Number(first.rate);
+      batteryDrafts.push({
+        ...emptyBatteryUnitDraft(),
+        batteryModel: first.partCode || first.description || '',
+        paidAmount: rateNum !== '' && !Number.isNaN(rateNum) ? String(rateNum) : ''
+      });
+    }
+
+    setSubView('register');
+    setExpandedReplUnits({});
+    setFormState({
+      ...base,
+      billNumber: ext.billNumber ? String(ext.billNumber) : base.billNumber,
+      customerName: ext.customerName || '',
+      customerPhone: ext.customerPhone || '',
+      customerAddress: ext.customerAddress || '',
+      vehicleModel: ext.vehicleModel || '',
+      vehicleNumber: ext.vehicleNumber || '',
+      batteries: batteryDrafts.length > 0 ? batteryDrafts : [emptyBatteryUnitDraft()],
+      otherItems: otherDrafts
+    });
+    setShowNewModal(true);
+    if (onClearIncomingPhotoChalan) onClearIncomingPhotoChalan();
+  }, [incomingPhotoChalan]);
 
   useEffect(() => {
     if (showNewModal) {
@@ -1724,6 +1822,10 @@ export default function BatteryTracker({
             ...u,
             unitId: pIdx === 0 ? u.unitId : `${sale.saleId}-U${Date.now().toString().slice(-4)}-${uIdx + 1}-${pIdx + 1}`,
             serialNumber: sn,
+            // Do NOT duplicate paidAmount/replacementBatteryAmount across split units — prevents multiplying chalan total!
+            paidAmount: pIdx === 0 ? (Number(u.paidAmount) || 0) : 0,
+            sellingPrice: pIdx === 0 ? (Number(u.sellingPrice) || 0) : 0,
+            replacementBatteryAmount: pIdx === 0 ? (Number(u.replacementBatteryAmount) || 0) : 0,
             status: pIdx === 0 ? u.status : 'ACTIVE',
             claimStatus: pIdx === 0 ? (u.claimStatus || 'NONE') : 'NONE',
             exideTicketNo: pIdx === 0 ? (u.exideTicketNo || '') : '',
@@ -2176,7 +2278,8 @@ export default function BatteryTracker({
             }
           };
         }
-        const catProd = allProducts?.[u.batteryModel];
+        const modelKey = String(u.batteryModel || '').trim().toUpperCase();
+        const catProd = allProducts?.[u.batteryModel] || allProducts?.[modelKey] || Object.values(allProducts || {}).find(p => String(p?.partCode || '').trim().toUpperCase() === modelKey);
         const liveMrp = Number(catProd?.mrp || u.mrp || u.paidAmount || 0);
         const pw = parseWarrantyString(u.warranty);
         const liveEval = evaluateBatteryWarranty({
@@ -2316,14 +2419,24 @@ export default function BatteryTracker({
     });
   }, [salesWithLiveStage, archivedSalesWithLiveStage, includeArchived, statusFilter, claimStatusSubFilter, filterField, search, sortBy]);
 
-  const allFilteredChalansSelected = filteredAndSortedSales.length > 0 &&
-    filteredAndSortedSales.every(s => selectedSaleIds.has(s.saleId));
+  const selectableFilteredSales = useMemo(
+    () => filteredAndSortedSales.filter(s => !s._archiveFy),
+    [filteredAndSortedSales]
+  );
+
+  // Clear stale selection whenever filters/search change so hidden rows are never deleted accidentally
+  useEffect(() => {
+    setSelectedSaleIds(new Set());
+  }, [search, filterField, statusFilter, claimStatusSubFilter, includeArchived]);
+
+  const allFilteredChalansSelected = selectableFilteredSales.length > 0 &&
+    selectableFilteredSales.every(s => selectedSaleIds.has(s.saleId));
 
   const toggleSelectAllChalans = () => {
     if (allFilteredChalansSelected) {
       setSelectedSaleIds(new Set());
     } else {
-      setSelectedSaleIds(new Set(filteredAndSortedSales.map(s => s.saleId)));
+      setSelectedSaleIds(new Set(selectableFilteredSales.map(s => s.saleId)));
     }
   };
 
@@ -2502,7 +2615,7 @@ export default function BatteryTracker({
           <div className="flex items-center gap-1.5">
             <span className="font-mono font-bold text-blue-700 bg-blue-50 px-1.5 py-0.5 rounded">{item.chalanNumber || '—'}</span>
             {isMulti && (
-              <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded-full bg-zinc-900 text-white">
+              <span className="text-[11px] font-extrabold px-1.5 py-0.5 rounded-full bg-zinc-900 text-white">
                 {units.length} Batts
               </span>
             )}
@@ -2537,14 +2650,14 @@ export default function BatteryTracker({
           <div className="space-y-1">
             {units.map((u, idx) => (
               <div key={u.unitId || idx} className="font-semibold text-zinc-900">
-                {isMulti && <span className="font-mono text-[10px] text-zinc-400 mr-1">#{idx + 1}</span>}
+                {isMulti && <span className="font-mono text-[11px] text-zinc-400 mr-1">#{idx + 1}</span>}
                 {u.batteryModel || u.model || '—'}
               </div>
             ))}
             {Array.isArray(item.otherItems) && item.otherItems.length > 0 && (
               <div className="flex flex-wrap gap-1 pt-0.5">
                 {item.otherItems.map((o, oIdx) => (
-                  <span key={o.itemId || oIdx} className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                  <span key={o.itemId || oIdx} className="inline-block text-[11px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
                     +{o.qty > 1 ? `${o.qty}× ` : ''}{o.name}
                   </span>
                 ))}
@@ -2557,7 +2670,7 @@ export default function BatteryTracker({
           <div className="space-y-1">
             {units.map((u, idx) => (
               <div key={u.unitId || idx} className="font-mono font-bold text-zinc-900">
-                {isMulti && <span className="text-[10px] text-zinc-400 mr-1">#{idx + 1}</span>}
+                {isMulti && <span className="text-[11px] text-zinc-400 mr-1">#{idx + 1}</span>}
                 {u.serialNumber || '—'}
               </div>
             ))}
@@ -2573,7 +2686,7 @@ export default function BatteryTracker({
                     {u.warranty}
                   </span>
                 ) : (
-                  <span className="text-[10px] font-semibold text-zinc-400 bg-zinc-100 px-2 py-0.5 rounded border border-zinc-200 inline-block">
+                  <span className="text-[11px] font-semibold text-zinc-400 bg-zinc-100 px-2 py-0.5 rounded border border-zinc-200 inline-block">
                     Manual at Claim
                   </span>
                 )}
@@ -2591,7 +2704,7 @@ export default function BatteryTracker({
                 <div key={u.unitId || idx} className="font-mono text-[11px] flex items-center gap-1.5">
                   <span className="font-bold text-emerald-800">{unset ? '—' : `${ev.freeMonths}m`}</span>
                   {u.status === 'ACTIVE' && ev?.stage === 'FREE_REPLACEMENT' && (
-                    <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">ACTIVE</span>
+                    <span className="text-[11px] font-extrabold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">ACTIVE</span>
                   )}
                 </div>
               );
@@ -2608,7 +2721,7 @@ export default function BatteryTracker({
                 <div key={u.unitId || idx} className="font-mono text-[11px] flex items-center gap-1.5">
                   <span className="font-bold text-zinc-700">{unset ? '—' : `${ev.prorataMonths}m`}</span>
                   {u.status === 'ACTIVE' && ev?.stage === 'PRORATA' && (
-                    <span className="text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                    <span className="text-[11px] font-extrabold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
                       IN PRO-RATA · Mo {ev.runningMonth} ({ev.discountPct}% off)
                     </span>
                   )}
@@ -2622,12 +2735,12 @@ export default function BatteryTracker({
           <div className="space-y-0.5 font-mono">
             {units.map((u, idx) => (
               <div key={u.unitId || idx} className="font-black text-emerald-800">
-                {isMulti && <span className="text-[10px] text-zinc-400 mr-1">#{idx + 1}</span>}
+                {isMulti && <span className="text-[11px] text-zinc-400 mr-1">#{idx + 1}</span>}
                 {Number(u.paidAmount) > 0 ? `₹${formatRs(u.paidAmount)}` : <span className="text-zinc-400 font-normal">—</span>}
               </div>
             ))}
             {Array.isArray(item.otherItems) && item.otherItems.length > 0 && (
-              <div className="text-[10px] font-bold text-indigo-700">
+              <div className="text-[11px] font-bold text-indigo-700">
                 +₹{formatRs(item.otherItemsTotal || item.otherItems.reduce((a, b) => a + (Number(b.amount) || 0), 0))} other (Tot: ₹{formatRs(item.grandTotal || ((Number(item.paidAmount) || 0) + (Number(item.otherItemsTotal) || 0)))})
               </div>
             )}
@@ -2645,17 +2758,17 @@ export default function BatteryTracker({
                   {hasRepl ? (
                     <div className="space-y-0.5">
                       <div>
-                        {isMulti && <span className="text-[10px] text-zinc-400 mr-1">#{idx + 1}</span>}
+                        {isMulti && <span className="text-[11px] text-zinc-400 mr-1">#{idx + 1}</span>}
                         <span className="font-bold text-zinc-800">{replTitle}</span>
                         {u.replacementBatteryAmount > 0 && (
                           <span className="text-emerald-700 ml-1">(-₹{formatRs(u.replacementBatteryAmount)})</span>
                         )}
                       </div>
                       {validReplSn && (
-                        <div className="text-[10px] text-zinc-500">S/N: {u.replacementBatterySerial}</div>
+                        <div className="text-[11px] text-zinc-500">S/N: {u.replacementBatterySerial}</div>
                       )}
                       {u.replacementBatterySaleDate && (
-                        <div className="text-[10px] text-blue-700 font-semibold">Repl Date: {u.replacementBatterySaleDate}</div>
+                        <div className="text-[11px] text-blue-700 font-semibold">Repl Date: {u.replacementBatterySaleDate}</div>
                       )}
                     </div>
                   ) : <span className="text-zinc-300">—</span>}
@@ -2669,8 +2782,8 @@ export default function BatteryTracker({
           <div className="space-y-1">
             {units.map((u, idx) => (
               <div key={u.unitId || idx} className="flex items-center gap-1 flex-wrap">
-                {isMulti && <span className="font-mono text-[10px] text-zinc-400">#{idx + 1}</span>}
-                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                {isMulti && <span className="font-mono text-[11px] text-zinc-400">#{idx + 1}</span>}
+                <span className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold ${
                   u.status === 'ACTIVE'
                     ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                     : u.status === 'CLAIMED'
@@ -2683,7 +2796,7 @@ export default function BatteryTracker({
                   <span>{u.status}</span>
                 </span>
                 {u.status === 'CLAIMED' && u.claimStatus && u.claimStatus !== 'NONE' && (
-                  <span className={`px-1.5 py-0.5 rounded text-[9px] font-extrabold border ${
+                  <span className={`px-1.5 py-0.5 rounded text-[11px] font-extrabold border ${
                     u.claimStatus === 'APPROVED'
                       ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
                       : u.claimStatus === 'REJECTED'
@@ -2732,12 +2845,12 @@ export default function BatteryTracker({
 
             <div className="grid grid-cols-2 gap-4 border border-zinc-300 print:border-black p-3">
               <div>
-                <div className="text-[10px] font-bold uppercase text-zinc-500 print:text-black">Customer Name & Mobile</div>
+                <div className="text-[11px] font-bold uppercase text-zinc-500 print:text-black">Customer Name & Mobile</div>
                 <div className="font-bold text-sm">{printChalanSale.customerName || 'Walk-in Customer'}</div>
                 <div className="font-mono">{printChalanSale.customerPhone || '—'}</div>
               </div>
               <div>
-                <div className="text-[10px] font-bold uppercase text-zinc-500 print:text-black">Address, Fitment &amp; Vehicle</div>
+                <div className="text-[11px] font-bold uppercase text-zinc-500 print:text-black">Address, Fitment &amp; Vehicle</div>
                 <div>{printChalanSale.customerAddress || '—'}</div>
                 <div className="font-semibold mt-0.5">
                   Fitment: {printChalanSale.batteryFitment || '—'}
@@ -2761,12 +2874,12 @@ export default function BatteryTracker({
                 </tr>
               </thead>
               <tbody>
-                {chalanUnits.map(u => (
-                  <tr key={u.saleId}>
+                {chalanUnits.map((u, uIdx) => (
+                  <tr key={u.unitId || `${u.serialNumber}_${uIdx}`}>
                     <td className="border border-zinc-900 print:border-black p-2 font-bold">{u.batteryModel}</td>
                     <td className="border border-zinc-900 print:border-black p-2 font-mono font-bold">
                       {u.serialNumber}
-                      {chalanUnits.length > 1 && <span className="text-[10px] ml-1.5 font-normal">({u.status})</span>}
+                      {chalanUnits.length > 1 && <span className="text-[11px] ml-1.5 font-normal">({u.status})</span>}
                     </td>
                     <td className="border border-zinc-900 print:border-black p-2 text-center font-mono font-bold">{u.warranty}</td>
                     <td className="border border-zinc-900 print:border-black p-2">
@@ -2775,10 +2888,10 @@ export default function BatteryTracker({
                         {u.replacementBatteryAmount > 0 ? ` (₹${formatRs(u.replacementBatteryAmount)})` : ''}
                       </div>
                       {isValidReplacementSerial(u.replacementBatterySerial) && (
-                        <div className="font-mono text-[10px]">S/N: {u.replacementBatterySerial}</div>
+                        <div className="font-mono text-[11px]">S/N: {u.replacementBatterySerial}</div>
                       )}
                       {u.replacementBatterySaleDate && (
-                        <div className="font-mono text-[10px]">Repl Date: {u.replacementBatterySaleDate}</div>
+                        <div className="font-mono text-[11px]">Repl Date: {u.replacementBatterySaleDate}</div>
                       )}
                     </td>
                     <td className="border border-zinc-900 print:border-black p-2 text-right font-mono font-black text-sm">
@@ -2809,7 +2922,7 @@ export default function BatteryTracker({
                       <tr key={o.itemId || oIdx}>
                         <td className="border border-zinc-900 print:border-black p-2 font-bold">
                           {o.name}
-                          {o.category && <span className="ml-1.5 text-[10px] font-normal">({o.category})</span>}
+                          {o.category && <span className="ml-1.5 text-[11px] font-normal">({o.category})</span>}
                         </td>
                         <td className="border border-zinc-900 print:border-black p-2 font-mono">{o.serialNumber || '—'}</td>
                         <td className="border border-zinc-900 print:border-black p-2 text-center font-mono">{o.warranty || '—'}</td>
@@ -2977,8 +3090,8 @@ export default function BatteryTracker({
                       }}
                       className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-1.5 font-semibold text-zinc-800"
                     >
-                      <option value="">-- Load Sale Record --</option>
-                      {sales.slice(0, 100).map(s => (
+                      <option value="">-- Load Sale Record ({sales.length}) --</option>
+                      {sales.map(s => (
                         <option key={s.saleId} value={s.saleId}>
                           {s.customerName || 'Walk-in'} — {s.batteryModel} ({s.saleDate} · {s.warranty})
                         </option>
@@ -3090,12 +3203,12 @@ export default function BatteryTracker({
 
                     <div className="grid grid-cols-2 gap-3 pt-2 border-t border-zinc-800 font-mono">
                       <div>
-                        <span className="text-[10px] text-zinc-400 block font-sans">Battery Age Used</span>
+                        <span className="text-[11px] text-zinc-400 block font-sans">Battery Age Used</span>
                         <span className="text-lg font-black">{prorateResult.monthsUsedExact} months</span>
-                        <span className="text-[10px] text-zinc-400 block">({prorateResult.daysUsed} days · Mo {prorateResult.runningMonth})</span>
+                        <span className="text-[11px] text-zinc-400 block">({prorateResult.daysUsed} days · Mo {prorateResult.runningMonth})</span>
                       </div>
                       <div>
-                        <span className="text-[10px] text-zinc-400 block font-sans">Free / Pro-Rata / Total</span>
+                        <span className="text-[11px] text-zinc-400 block font-sans">Free / Pro-Rata / Total</span>
                         <span className="text-sm font-bold">{prorateResult.freeMonths}m Free + {prorateResult.prorataMonths}m Pro = {prorateResult.totalMonths}m</span>
                       </div>
                     </div>
@@ -3128,7 +3241,7 @@ export default function BatteryTracker({
                         <button
                           type="button"
                           onClick={() => setExideCharts(DEFAULT_EXIDE_CHARTS)}
-                          className="text-[10px] font-semibold text-zinc-500 hover:underline cursor-pointer"
+                          className="text-[11px] font-semibold text-zinc-500 hover:underline cursor-pointer"
                         >
                           Reset Defaults
                         </button>
@@ -3257,7 +3370,7 @@ export default function BatteryTracker({
                     statusFilter === card.id ? card.activeClass : 'bg-white border-zinc-200 text-zinc-800 hover:bg-zinc-50'
                   }`}
                 >
-                  <span className="text-[10px] font-bold uppercase tracking-wider block opacity-75">{card.label}</span>
+                  <span className="text-[11px] font-bold uppercase tracking-wider block opacity-75">{card.label}</span>
                   <span className="text-2xl font-black font-mono mt-0.5 block">{card.count}</span>
                 </div>
               ))}
@@ -3434,15 +3547,15 @@ export default function BatteryTracker({
                       onClick={toggleSelectAllChalans}
                       className="px-2 py-0.5 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 rounded-md font-bold cursor-pointer"
                     >
-                      {allFilteredChalansSelected ? 'Clear Selection' : `Select All (${filteredAndSortedSales.length})`}
+                      {allFilteredChalansSelected ? 'Clear Selection' : `Select All (${selectableFilteredSales.length})`}
                     </button>
                   )}
                 </div>
-                <span className="text-[10px] text-zinc-400">Double-click any row to edit</span>
+                <span className="text-[11px] text-zinc-400">Double-click any row to edit</span>
               </div>
               <div className="overflow-x-auto custom-h-scroll">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-600 font-bold uppercase text-[10px]">
+                  <thead className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-600 font-bold uppercase text-[11px]">
                     <tr>
                       <th className="py-3 px-3 w-8 text-center">
                         <input
@@ -3479,7 +3592,7 @@ export default function BatteryTracker({
                       </tr>
                     )}
 
-                    {!loading && filteredAndSortedSales.map(item => {
+                    {!loading && filteredAndSortedSales.slice(0, visibleRowLimit).map(item => {
                       const isArchived = Boolean(item._archiveFy);
                       return (
                       <tr
@@ -3496,16 +3609,18 @@ export default function BatteryTracker({
                         >
                           <input
                             type="checkbox"
-                            checked={selectedSaleIds.has(item.saleId)}
-                            onChange={() => toggleSelectOneChalan(item.saleId)}
-                            className="w-3.5 h-3.5 cursor-pointer"
+                            disabled={isArchived}
+                            checked={!isArchived && selectedSaleIds.has(item.saleId)}
+                            onChange={() => !isArchived && toggleSelectOneChalan(item.saleId)}
+                            title={isArchived ? 'Archived records cannot be deleted' : 'Select chalan'}
+                            className="w-3.5 h-3.5 cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
                           />
                         </td>
                         {visibleColumnDefs.map((col, cIdx) => (
                           <td key={col.key} className="py-3 px-3.5 whitespace-nowrap">
                             {renderChalanCell(item, col.key)}
                             {cIdx === 0 && isArchived && (
-                              <span className="ml-1.5 inline-block text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                              <span className="ml-1.5 inline-block text-[11px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
                                 {item._archiveLabel}
                               </span>
                             )}
@@ -3540,7 +3655,7 @@ export default function BatteryTracker({
                               <button
                                 type="button"
                                 onClick={() => handleConvertChalanToBill(item)}
-                                className="px-2 py-1 text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer flex items-center gap-1"
+                                className="px-2 py-1 text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer flex items-center gap-1"
                                 title="Convert this Chalan into a Tax Bill"
                               >
                                 <ArrowRightLeft className="w-3 h-3" /> Bill
@@ -3596,6 +3711,32 @@ export default function BatteryTracker({
                       </tr>
                       );
                     })}
+
+                    {!loading && filteredAndSortedSales.length > visibleRowLimit && (
+                      <tr className="bg-zinc-50 border-t border-zinc-200">
+                        <td colSpan={visibleColumnDefs.length + 2} className="py-3 px-4 text-center">
+                          <div className="inline-flex flex-wrap items-center justify-center gap-2 text-xs">
+                            <span className="text-zinc-600 font-medium">
+                              Showing <strong>{visibleRowLimit.toLocaleString('en-IN')}</strong> of <strong>{filteredAndSortedSales.length.toLocaleString('en-IN')}</strong> chalans
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setVisibleRowLimit(v => v + 100)}
+                              className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-lg cursor-pointer"
+                            >
+                              Show +100 more
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setVisibleRowLimit(filteredAndSortedSales.length)}
+                              className="px-3 py-1.5 bg-white hover:bg-zinc-100 text-zinc-800 border border-zinc-300 font-bold rounded-lg cursor-pointer"
+                            >
+                              Show all ({filteredAndSortedSales.length.toLocaleString('en-IN')})
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
@@ -3607,7 +3748,7 @@ export default function BatteryTracker({
 
       {/* NEW BATTERY CHALAN MODAL (Manual Date Entry, Fitment Custom, Model List + Auto Warranty + Other Items) */}
       {showNewModal && (
-        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
           <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200/90 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
             <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
               <div className="flex items-center gap-2.5">
@@ -3766,7 +3907,7 @@ export default function BatteryTracker({
                     <span className="font-extrabold text-zinc-900 text-xs">
                       Batteries in Chalan ({(formState.batteries || []).length})
                     </span>
-                    <span className="text-[10px] text-zinc-500 ml-2">
+                    <span className="text-[11px] text-zinc-500 ml-2">
                       Add multiple batteries in one chalan — warranty, pro-rata &amp; claims run separately for each battery
                     </span>
                   </div>
@@ -3984,7 +4125,7 @@ export default function BatteryTracker({
 
       {/* FULL CHALAN DETAILS + EDIT EVERYTHING MODAL */}
       {detailModalSale && editDraft && (
-        <div {...backdropCloseProps(() => setDetailModalSale(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setDetailModalSale(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
           <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200/90 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
             <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
               <div>
@@ -4009,17 +4150,17 @@ export default function BatteryTracker({
               {!isEditingDetail ? (
                 <>
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 bg-zinc-50 border border-zinc-200 rounded-2xl p-4">
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Bill Number</span><strong className="font-mono">{detailModalSale.billNumber || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Chalan Number</span><strong className="font-mono text-blue-700">{detailModalSale.chalanNumber || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Sale Date</span><strong className="font-mono">{detailModalSale.saleDate}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Customer Name</span><strong>{detailModalSale.customerName || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Mobile Number</span><strong className="font-mono">{detailModalSale.customerPhone || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Address</span><strong>{detailModalSale.customerAddress || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Battery Fitment</span><strong>{detailModalSale.batteryFitment || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Vehicle Type</span><strong>{detailModalSale.vehicleType || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Vehicle Model</span><strong>{detailModalSale.vehicleModel || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Vehicle Reg #</span><strong className="font-mono">{detailModalSale.vehicleNumber || '—'}</strong></div>
-                    <div><span className="text-[10px] text-zinc-400 font-bold uppercase block">Total Paid Amount</span><strong className="font-mono text-emerald-800">₹{formatRs(detailModalSale.paidAmount)}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Bill Number</span><strong className="font-mono">{detailModalSale.billNumber || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Chalan Number</span><strong className="font-mono text-blue-700">{detailModalSale.chalanNumber || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Sale Date</span><strong className="font-mono">{detailModalSale.saleDate}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Customer Name</span><strong>{detailModalSale.customerName || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Mobile Number</span><strong className="font-mono">{detailModalSale.customerPhone || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Address</span><strong>{detailModalSale.customerAddress || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Battery Fitment</span><strong>{detailModalSale.batteryFitment || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Vehicle Type</span><strong>{detailModalSale.vehicleType || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Vehicle Model</span><strong>{detailModalSale.vehicleModel || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Vehicle Reg #</span><strong className="font-mono">{detailModalSale.vehicleNumber || '—'}</strong></div>
+                    <div><span className="text-[11px] text-zinc-400 font-bold uppercase block">Total Paid Amount</span><strong className="font-mono text-emerald-800">₹{formatRs(detailModalSale.paidAmount)}</strong></div>
                   </div>
 
                   {/* Per-Battery Cards inside This Single Chalan */}
@@ -4031,7 +4172,7 @@ export default function BatteryTracker({
                       <div key={u.unitId || uIdx} className="bg-zinc-50 border border-zinc-200 rounded-2xl p-3.5 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2">
-                            <span className="font-mono font-extrabold text-[10px] bg-zinc-900 text-white px-2 py-0.5 rounded">
+                            <span className="font-mono font-extrabold text-[11px] bg-zinc-900 text-white px-2 py-0.5 rounded">
                               #{uIdx + 1}
                             </span>
                             <strong className="text-zinc-900">{u.batteryModel}</strong>
@@ -4049,30 +4190,32 @@ export default function BatteryTracker({
                             >
                               <Calculator className="w-3 h-3" /> {inlineProrata?.unitIdx === uIdx ? 'Hide Pro-Rata' : 'Pro-Rata Check'}
                             </button>
-                            <button
-                              type="button"
-                              onClick={() => openClaimStatusModal(detailModalSale, u)}
-                              className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
-                                u.status === 'CLAIMED'
-                                  ? (u.claimStatus === 'APPROVED'
-                                    ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                    : u.claimStatus === 'REJECTED'
-                                    ? 'bg-red-50 text-red-800 border-red-200'
-                                    : 'bg-blue-50 text-blue-800 border-blue-200')
-                                  : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
-                              }`}
-                            >
-                              {u.status === 'CLAIMED' ? (u.claimStatus || 'PENDING') : 'Claim'}
-                            </button>
+                            {!detailModalSale._archiveFy && (
+                              <button
+                                type="button"
+                                onClick={() => openClaimStatusModal(detailModalSale, u)}
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border cursor-pointer ${
+                                  u.status === 'CLAIMED'
+                                    ? (u.claimStatus === 'APPROVED'
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                                      : u.claimStatus === 'REJECTED'
+                                      ? 'bg-red-50 text-red-800 border-red-200'
+                                      : 'bg-blue-50 text-blue-800 border-blue-200')
+                                    : 'bg-amber-50 hover:bg-amber-100 text-amber-800 border-amber-200'
+                                }`}
+                              >
+                                {u.status === 'CLAIMED' ? (u.claimStatus || 'PENDING') : 'Claim'}
+                              </button>
+                            )}
                           </div>
                         </div>
 
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] pt-1 border-t border-zinc-200/60">
-                          <div><span className="text-zinc-400 font-bold uppercase text-[9px] block">Warranty</span><strong className="font-mono text-purple-800">{u.warranty}</strong></div>
-                          <div><span className="text-zinc-400 font-bold uppercase text-[9px] block">Paid Amount</span><strong className="font-mono text-emerald-800">₹{formatRs(u.paidAmount)}</strong></div>
-                          <div><span className="text-zinc-400 font-bold uppercase text-[9px] block">Status</span><strong className="font-mono">{u.status}{u.exideTicketNo ? ` (#${u.exideTicketNo})` : ''}</strong></div>
+                          <div><span className="text-zinc-400 font-bold uppercase text-[11px] block">Warranty</span><strong className="font-mono text-purple-800">{u.warranty}</strong></div>
+                          <div><span className="text-zinc-400 font-bold uppercase text-[11px] block">Paid Amount</span><strong className="font-mono text-emerald-800">₹{formatRs(u.paidAmount)}</strong></div>
+                          <div><span className="text-zinc-400 font-bold uppercase text-[11px] block">Status</span><strong className="font-mono">{u.status}{u.exideTicketNo ? ` (#${u.exideTicketNo})` : ''}</strong></div>
                           <div>
-                            <span className="text-zinc-400 font-bold uppercase text-[9px] block">Repl. Battery</span>
+                            <span className="text-zinc-400 font-bold uppercase text-[11px] block">Repl. Battery</span>
                             <strong className="font-mono block">
                               {u.replacementBatteryModel || u.replacementBatteryAh || ((isValidReplacementSerial(u.replacementBatterySerial) || u.replacementBatterySaleDate) ? 'Replacement Battery' : (u.replacementBatteryAmount > 0 ? 'Old Battery Adj.' : 'None'))}
                               {u.replacementBatteryAmount > 0 ? ` (₹${formatRs(u.replacementBatteryAmount)})` : ''}
@@ -4195,7 +4338,7 @@ export default function BatteryTracker({
                               <div className="bg-zinc-900 text-white rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
                                 <div className="flex flex-wrap items-center gap-4 font-mono">
                                   <div>
-                                    <span className="text-[9px] text-zinc-400 uppercase block">Usage / Stage</span>
+                                    <span className="text-[11px] text-zinc-400 uppercase block">Usage / Stage</span>
                                     <span className="font-bold text-xs">
                                       Mo {ev.runningMonth} ({ev.daysUsed}d) •{' '}
                                       {inlineProrata.freeMonths === '' && inlineProrata.prorataMonths === '' ? (
@@ -4208,23 +4351,25 @@ export default function BatteryTracker({
                                     </span>
                                   </div>
                                   <div>
-                                    <span className="text-[9px] text-zinc-400 uppercase block">Credit Disc.</span>
+                                    <span className="text-[11px] text-zinc-400 uppercase block">Credit Disc.</span>
                                     <span className="font-black text-amber-300 text-sm">-₹{formatRs(ev.discountAmount)}</span>
                                   </div>
                                   <div>
-                                    <span className="text-[9px] text-zinc-400 uppercase block">Customer Payable</span>
+                                    <span className="text-[11px] text-zinc-400 uppercase block">Customer Payable</span>
                                     <span className="font-black text-emerald-400 text-base">₹{formatRs(ev.customerPayable)}</span>
                                   </div>
                                 </div>
 
-                                <button
-                                  type="button"
-                                  onClick={() => openClaimStatusModal(detailModalSale, u, summaryNote)}
-                                  className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-zinc-950 font-black rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shrink-0 shadow-xs"
-                                >
-                                  <ShieldCheck className="w-3.5 h-3.5" />
-                                  <span>{u.status === 'CLAIMED' ? 'Update Claim Status' : 'Claim Battery Now'}</span>
-                                </button>
+                                {!detailModalSale._archiveFy && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openClaimStatusModal(detailModalSale, u, summaryNote)}
+                                    className="px-3.5 py-2 bg-amber-500 hover:bg-amber-600 text-zinc-950 font-black rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shrink-0 shadow-xs"
+                                  >
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    <span>{u.status === 'CLAIMED' ? 'Update Claim Status' : 'Claim Battery Now'}</span>
+                                  </button>
+                                )}
                               </div>
 
                               {inlineProrata.showSlabEditor && (
@@ -4267,8 +4412,8 @@ export default function BatteryTracker({
                               <div className="text-[11px] font-mono text-zinc-600">
                                 {o.category ? `${o.category} • ` : ''}{o.qty || 1} × ₹{formatRs(o.rate)}
                               </div>
-                              {o.serialNumber && <div className="text-[10px] font-mono text-zinc-700">S/N: {o.serialNumber}</div>}
-                              {o.warranty && <div className="text-[10px] font-mono text-purple-800">Warranty: {o.warranty}</div>}
+                              {o.serialNumber && <div className="text-[11px] font-mono text-zinc-700">S/N: {o.serialNumber}</div>}
+                              {o.warranty && <div className="text-[11px] font-mono text-purple-800">Warranty: {o.warranty}</div>}
                             </div>
                             <span className="font-mono font-black text-emerald-800 shrink-0">₹{formatRs(o.amount)}</span>
                           </div>
@@ -4283,13 +4428,15 @@ export default function BatteryTracker({
                       <div className="text-blue-950 font-semibold">
                         Multiple comma-separated serial numbers found. Split into individual batteries inside this chalan so pro-rata &amp; claims run separately!
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleSplitCommaSerials(detailModalSale)}
-                        className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl cursor-pointer shrink-0"
-                      >
-                        Split Into Separate Batteries
-                      </button>
+                      {!detailModalSale._archiveFy && (
+                        <button
+                          type="button"
+                          onClick={() => handleSplitCommaSerials(detailModalSale)}
+                          className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl cursor-pointer shrink-0"
+                        >
+                          Split Into Separate Batteries
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -4552,7 +4699,7 @@ export default function BatteryTracker({
 
       {/* FIELD ORDER & SELECTION MODAL */}
       {showFieldsConfigModal && (
-        <div {...backdropCloseProps(() => setShowFieldsConfigModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setShowFieldsConfigModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
           <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200 w-full max-w-md overflow-hidden flex flex-col max-h-[88vh]">
             <div className="px-5 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
               <div>
@@ -4602,7 +4749,7 @@ export default function BatteryTracker({
 
               {CHALAN_FIELDS.filter(f => !selectedFieldsOrder.includes(f.key)).length > 0 && (
                 <div className="pt-2 border-t border-zinc-100 space-y-1.5">
-                  <span className="text-[10px] font-bold uppercase text-zinc-400 block">Add Hidden Fields Back:</span>
+                  <span className="text-[11px] font-bold uppercase text-zinc-400 block">Add Hidden Fields Back:</span>
                   <div className="flex flex-wrap gap-1.5">
                     {CHALAN_FIELDS.filter(f => !selectedFieldsOrder.includes(f.key)).map(f => (
                       <button
@@ -4632,7 +4779,7 @@ export default function BatteryTracker({
 
       {/* Quick Claim & Claim Status Update Modal */}
       {claimTarget && (
-        <div {...backdropCloseProps(() => setClaimTarget(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setClaimTarget(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
           <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200/90 w-full max-w-md overflow-hidden p-6 space-y-4">
             <div className="flex items-center justify-between">
               <div>
@@ -4794,7 +4941,7 @@ export default function BatteryTracker({
 
       {/* Popup Prompt: Register New Battery Model(s) Not Found in Catalog */}
       {newBatteryPrompt && (
-        <div {...backdropCloseProps(() => setNewBatteryPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setNewBatteryPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
           <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-lg overflow-hidden flex flex-col max-h-[88vh]">
             <div className="px-5 py-4 bg-zinc-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">

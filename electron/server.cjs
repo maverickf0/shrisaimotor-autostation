@@ -2,8 +2,18 @@ const http = require('http');
 const url = require('url');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const { parseSupplierPDF, getDemoFiles } = require('./pdfEngine.cjs');
 const updater = require('./updater.cjs');
+const {
+  ensureGeminiState,
+  buildPublicStatus,
+  testGeminiKey,
+  scanBillImageWithGemini,
+  saveProductAlias,
+  deleteProductAlias,
+  listProductAliases
+} = require('./geminiScanner.cjs');
 const {
   loadData,
   saveData,
@@ -84,6 +94,76 @@ const {
 
 const PORT = 4321;
 const DIST_DIR = path.join(__dirname, '..', 'dist');
+const MAX_BODY_BYTES = 50 * 1024 * 1024; // 50 MB safety cap
+const PREVIEW_ALLOWED_EXTS = new Set(['.pdf', '.xlsx', '.xls', '.csv', '.png', '.jpg', '.jpeg', '.webp']);
+
+function isLoopbackReq(req) {
+  const addr = String(req?.socket?.remoteAddress || '');
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function redactSettings(settings) {
+  if (!settings || typeof settings !== 'object') return settings;
+  const copy = { ...settings };
+  const hasOwnerPin = Boolean(copy.ownerPin && String(copy.ownerPin).trim());
+  const hasWorkerPin = Boolean(copy.workerPin && String(copy.workerPin).trim());
+  const hasMasterBackupPassword = Boolean(copy.masterBackupPassword && String(copy.masterBackupPassword).trim());
+  delete copy.ownerPin;
+  delete copy.workerPin;
+  delete copy.masterBackupPassword;
+  copy.hasOwnerPin = hasOwnerPin;
+  copy.hasWorkerPin = hasWorkerPin;
+  copy.hasMasterBackupPassword = hasMasterBackupPassword;
+  if (copy.gemini && typeof copy.gemini === 'object') {
+    const rawKey = String(copy.gemini.apiKey || '').trim();
+    const { apiKey, ...restGemini } = copy.gemini;
+    copy.gemini = {
+      ...restGemini,
+      configured: Boolean(rawKey),
+      apiKeyMasked: rawKey ? (rawKey.length > 8 ? `${rawKey.slice(0, 4)}••••${rawKey.slice(-4)}` : '••••') : ''
+    };
+  }
+  return copy;
+}
+
+function sanitizePayload(val, depth = 0) {
+  if (!val || typeof val !== 'object' || depth > 4) return val;
+  if (Array.isArray(val)) return val;
+  const out = { ...val };
+  if (out.settings && typeof out.settings === 'object') {
+    out.settings = redactSettings(out.settings);
+  }
+  if (out.data && typeof out.data === 'object' && out.data.settings) {
+    out.data = { ...out.data, settings: redactSettings(out.data.settings) };
+  }
+  // Never leak raw PINs from updateAuthPins responses
+  if ('ownerPin' in out && !('storeName' in out)) {
+    out.hasOwnerPin = Boolean(out.ownerPin);
+    delete out.ownerPin;
+  }
+  if ('workerPin' in out && !('storeName' in out)) {
+    out.hasWorkerPin = Boolean(out.workerPin);
+    delete out.workerPin;
+  }
+  if ('masterBackupPassword' in out && !('storeName' in out)) {
+    out.hasMasterBackupPassword = Boolean(out.masterBackupPassword);
+    delete out.masterBackupPassword;
+  }
+  return out;
+}
+
+function stripProtectedSettings(rawSettings) {
+  if (!rawSettings || typeof rawSettings !== 'object') return {};
+  const clean = { ...rawSettings };
+  delete clean.ownerPin;
+  delete clean.workerPin;
+  delete clean.masterBackupPassword;
+  delete clean.gemini;
+  delete clean.hasOwnerPin;
+  delete clean.hasWorkerPin;
+  delete clean.hasMasterBackupPassword;
+  return clean;
+}
 
 function sendJSON(res, statusCode, data) {
   res.writeHead(statusCode, {
@@ -92,7 +172,7 @@ function sendJSON(res, statusCode, data) {
     'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, Authorization'
   });
-  res.end(JSON.stringify(data));
+  res.end(JSON.stringify(sanitizePayload(data)));
 }
 
 function handleCORS(req, res) {
@@ -111,13 +191,45 @@ function handleCORS(req, res) {
 function parseBody(req) {
   return new Promise((resolve, reject) => {
     const body = [];
-    req.on('data', chunk => body.push(chunk));
-    req.on('end', () => {
-      const buffer = Buffer.concat(body);
-      resolve(buffer);
+    let totalBytes = 0;
+    let aborted = false;
+    req.on('data', chunk => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        aborted = true;
+        const err = new Error('Request payload too large (max 50 MB).');
+        err.statusCode = 413;
+        reject(err);
+        req.destroy();
+        return;
+      }
+      body.push(chunk);
     });
-    req.on('error', reject);
+    req.on('end', () => {
+      if (aborted) return;
+      resolve(Buffer.concat(body));
+    });
+    req.on('error', err => {
+      if (!aborted) reject(err);
+    });
   });
+}
+
+function parseJsonBody(raw, allowEmpty = false) {
+  if (!raw || raw.length === 0) {
+    if (allowEmpty) return {};
+    const err = new Error('Request body is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  try {
+    return JSON.parse(raw.toString('utf8'));
+  } catch (_) {
+    const err = new Error('Invalid JSON in request body');
+    err.statusCode = 400;
+    throw err;
+  }
 }
 
 const server = http.createServer(async (req, res) => {
@@ -141,7 +253,7 @@ const server = http.createServer(async (req, res) => {
 
       const contentType = req.headers['content-type'] || '';
       if (contentType.includes('application/json')) {
-        const json = JSON.parse(raw.toString('utf8'));
+        const json = parseJsonBody(raw);
         if (json.pastedText) {
           parsedResult = await parseSupplierPDF(Buffer.alloc(0), { ...(json.customMapping || {}), pastedText: json.pastedText });
         } else if (json.fileBase64) {
@@ -149,6 +261,13 @@ const server = http.createServer(async (req, res) => {
           const mappingWithFilename = { ...(json.customMapping || {}), filename: json.filename || '' };
           parsedResult = await parseSupplierPDF(buf, mappingWithFilename);
         } else if (json.filePath) {
+          if (!isLoopbackReq(req)) {
+            return sendJSON(res, 403, { success: false, error: 'Direct filePath parsing is restricted to the host PC.' });
+          }
+          const ext = path.extname(String(json.filePath)).toLowerCase();
+          if (!PREVIEW_ALLOWED_EXTS.has(ext)) {
+            return sendJSON(res, 400, { success: false, error: 'Unsupported file type for parsing.' });
+          }
           parsedResult = await parseSupplierPDF(json.filePath, json.customMapping || null);
         } else {
           return sendJSON(res, 400, { success: false, error: 'filePath, fileBase64, or pastedText is required' });
@@ -163,8 +282,9 @@ const server = http.createServer(async (req, res) => {
     // 2a. Compare uploaded items against current active price list
     if (pathname === '/api/compare-upload' && method === 'POST') {
       const raw = await parseBody(req);
-      const { items, brand, syncFields } = JSON.parse(raw.toString('utf8'));
-      const comparison = comparePriceLists(items || [], null, brand || null, { syncFields });
+      const { items, brand, syncFields, ndpAlreadyInclGst, ndpIncludesGst } = parseJsonBody(raw);
+      const inclFlag = ndpIncludesGst !== undefined ? Boolean(ndpIncludesGst) : Boolean(ndpAlreadyInclGst);
+      const comparison = comparePriceLists(items || [], null, brand || null, { syncFields, ndpIncludesGst: inclFlag });
       return sendJSON(res, 200, comparison);
     }
 
@@ -219,9 +339,20 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/preview-source' && method === 'GET') {
       const demoName = parsedUrl.query.demo;
       const rawPath = parsedUrl.query.filePath;
-      const targetPath = demoName
-        ? path.join(__dirname, '..', 'demo_lists', path.basename(demoName))
-        : rawPath;
+      let targetPath = null;
+      if (demoName) {
+        targetPath = path.join(__dirname, '..', 'demo_lists', path.basename(String(demoName)));
+      } else if (rawPath) {
+        if (!isLoopbackReq(req)) {
+          return sendJSON(res, 403, { success: false, error: 'Local file preview is restricted to the host PC.' });
+        }
+        const resolved = path.resolve(String(rawPath));
+        const extCheck = path.extname(resolved).toLowerCase();
+        if (!PREVIEW_ALLOWED_EXTS.has(extCheck)) {
+          return sendJSON(res, 403, { success: false, error: 'Only PDF, Excel, CSV, or image previews are permitted.' });
+        }
+        targetPath = resolved;
+      }
       if (!targetPath || !fs.existsSync(targetPath)) {
         return sendJSON(res, 404, { success: false, error: 'Preview file not found' });
       }
@@ -238,10 +369,17 @@ const server = http.createServer(async (req, res) => {
     // 3. Ingest parsed PDF (commit to database)
     if (pathname === '/api/ingest-pdf' && method === 'POST') {
       const raw = await parseBody(req);
-      const json = JSON.parse(raw.toString('utf8'));
+      const json = parseJsonBody(raw);
       let parsedResult = json.parsedResult;
 
       if (!parsedResult && json.filePath) {
+        if (!isLoopbackReq(req)) {
+          return sendJSON(res, 403, { success: false, error: 'Direct filePath ingest is restricted to the host PC.' });
+        }
+        const ext = path.extname(String(json.filePath)).toLowerCase();
+        if (!PREVIEW_ALLOWED_EXTS.has(ext)) {
+          return sendJSON(res, 400, { success: false, error: 'Unsupported file type.' });
+        }
         parsedResult = await parseSupplierPDF(json.filePath, json.customMapping || null);
       }
 
@@ -249,14 +387,15 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 400, { success: false, error: 'No parsed data provided' });
       }
 
-      const result = ingestParsedPDF(parsedResult, json.customSettings, json.options || {});
+      const safeSettings = json.customSettings ? stripProtectedSettings(json.customSettings) : null;
+      const result = ingestParsedPDF(parsedResult, safeSettings, json.options || {});
       return sendJSON(res, 200, { success: true, result });
     }
 
     // 4. Update global settings & recalculate all
     if (pathname === '/api/settings' && method === 'POST') {
       const raw = await parseBody(req);
-      const newSettings = JSON.parse(raw.toString('utf8'));
+      const newSettings = stripProtectedSettings(parseJsonBody(raw));
       const db = recalculateAll(newSettings);
       return sendJSON(res, 200, { success: true, settings: db.settings });
     }
@@ -312,8 +451,8 @@ const server = http.createServer(async (req, res) => {
     // 5g. Add products to Store Regular List with Brand & Profit Bracket
     if (pathname === '/api/apply-bracket-to-regular' && method === 'POST') {
       const raw = await parseBody(req);
-      const { partCodes, brand, override } = JSON.parse(raw.toString('utf8'));
-      const result = applyBracketToRegular({ partCodes, brand, override });
+      const { partCodes, brand, override, saveBrandRule } = JSON.parse(raw.toString('utf8'));
+      const result = applyBracketToRegular({ partCodes, brand, override, saveBrandRule });
       return sendJSON(res, 200, result);
     }
 
@@ -382,9 +521,9 @@ const server = http.createServer(async (req, res) => {
     // 10. Update Owner or Worker PIN
     if ((pathname === '/api/auth-pin' || pathname === '/api/update-auth') && method === 'POST') {
       const raw = await parseBody(req);
-      const body = JSON.parse(raw.toString('utf8'));
-      if (body.currentOwnerPin !== undefined && !verifyPin('OWNER', body.currentOwnerPin)) {
-        return sendJSON(res, 403, { success: false, error: 'Current Owner PIN is incorrect' });
+      const body = parseJsonBody(raw);
+      if (!body.currentOwnerPin || !verifyPin('OWNER', body.currentOwnerPin)) {
+        return sendJSON(res, 403, { success: false, error: 'Current Owner PIN is required and must be correct.' });
       }
       const nextOwner = body.newOwnerPin !== undefined ? body.newOwnerPin : body.ownerPin;
       const nextWorker = body.newWorkerPin !== undefined ? body.newWorkerPin : body.workerPin;
@@ -440,15 +579,19 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/backup' && method === 'POST') {
-      const filename = createBackup('manual_backup');
-      return sendJSON(res, 200, { success: true, filename });
+      const info = createBackup(loadData(), 'manual_backup');
+      return sendJSON(res, 200, { success: true, filename: info.filename, backupPath: info.path });
     }
 
     if ((pathname === '/api/restore' || pathname === '/api/restore-backup') && method === 'POST') {
       const raw = await parseBody(req);
-      const { filename } = JSON.parse(raw.toString('utf8'));
-      const db = restoreFromBackup(filename);
-      return sendJSON(res, 200, { success: true, data: db });
+      const { filename } = parseJsonBody(raw);
+      try {
+        const db = restoreFromBackup(filename);
+        return sendJSON(res, 200, { success: true, data: db });
+      } catch (err) {
+        return sendJSON(res, 400, { success: false, error: err.message });
+      }
     }
 
     if (pathname === '/api/history-record' && method === 'DELETE') {
@@ -496,7 +639,10 @@ const server = http.createServer(async (req, res) => {
     // 15. Export to Excel
     if (pathname === '/api/export-excel' && method === 'GET') {
       const isDownload = parsedUrl.query.download === 'true';
-      const result = exportToExcel();
+      const customPath = (isLoopbackReq(req) && parsedUrl.query.filePath && path.extname(String(parsedUrl.query.filePath)).toLowerCase() === '.xlsx')
+        ? String(parsedUrl.query.filePath)
+        : null;
+      const result = exportToExcel(customPath);
       const exportPath = result?.filePath || result;
 
       if (isDownload) {
@@ -569,39 +715,55 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/invoices' && method === 'POST') {
       const raw = await parseBody(req);
-      const invoiceData = JSON.parse(raw.toString('utf8'));
-      const result = createInvoice(invoiceData);
-      return sendJSON(res, 200, result);
+      const invoiceData = parseJsonBody(raw);
+      try {
+        const result = createInvoice(invoiceData);
+        return sendJSON(res, 200, result);
+      } catch (err) {
+        return sendJSON(res, err.statusCode || 400, { success: false, error: err.message });
+      }
     }
 
     if (pathname === '/api/invoices/import' && method === 'POST') {
       const raw = await parseBody(req);
-      const payload = JSON.parse(raw.toString('utf8'));
+      const payload = parseJsonBody(raw);
       const result = importInvoicesBulk(payload);
       return sendJSON(res, 200, result);
     }
 
     if ((pathname === '/api/invoices' && method === 'PUT') || (pathname === '/api/invoice-update' && method === 'POST')) {
       const raw = await parseBody(req);
-      const { targetInvoiceNumber, invoiceNumber, invoiceData, ...rest } = JSON.parse(raw.toString('utf8'));
+      const { targetInvoiceNumber, invoiceNumber, invoiceData, ...rest } = parseJsonBody(raw);
       const lookupNumber = targetInvoiceNumber || invoiceNumber;
       const updatesPayload = invoiceData || { invoiceNumber, ...rest };
-      const result = updateInvoice(lookupNumber, updatesPayload);
-      return sendJSON(res, 200, result);
+      try {
+        const result = updateInvoice(lookupNumber, updatesPayload);
+        return sendJSON(res, 200, result);
+      } catch (err) {
+        return sendJSON(res, err.statusCode || 400, { success: false, error: err.message });
+      }
     }
 
     if (pathname === '/api/convert-estimate' && method === 'POST') {
       const raw = await parseBody(req);
-      const { invoiceNumber } = JSON.parse(raw.toString('utf8'));
-      const result = convertEstimateToBill(invoiceNumber);
-      return sendJSON(res, 200, result);
+      const { invoiceNumber, forceDuplicate } = parseJsonBody(raw);
+      try {
+        const result = convertEstimateToBill(invoiceNumber, { forceDuplicate: Boolean(forceDuplicate) });
+        return sendJSON(res, 200, result);
+      } catch (err) {
+        return sendJSON(res, err.statusCode || 400, { success: false, error: err.message, existingBillNumber: err.existingBillNumber });
+      }
     }
 
     if (pathname === '/api/convert-chalan' && method === 'POST') {
       const raw = await parseBody(req);
-      const { saleId } = JSON.parse(raw.toString('utf8'));
-      const result = convertBatterySaleToBill(saleId);
-      return sendJSON(res, 200, result);
+      const { saleId, forceDuplicate } = parseJsonBody(raw);
+      try {
+        const result = convertBatterySaleToBill(saleId, { forceDuplicate: Boolean(forceDuplicate) });
+        return sendJSON(res, 200, result);
+      } catch (err) {
+        return sendJSON(res, err.statusCode || 400, { success: false, error: err.message, existingBillNumber: err.existingBillNumber });
+      }
     }
 
     if (pathname === '/api/invoice' && method === 'DELETE') {
@@ -858,6 +1020,224 @@ const server = http.createServer(async (req, res) => {
       return sendJSON(res, 200, { success: true, ...updater.getUpdateDownloadState() });
     }
 
+    // 23. Gemini 2.5 Flash Photo -> Bill & Free Plan Limit Reviewer
+    if (pathname === '/api/gemini/status' && method === 'GET') {
+      const db = loadData();
+      return sendJSON(res, 200, { success: true, ...buildPublicStatus(db) });
+    }
+
+    if (pathname === '/api/gemini/config' && method === 'POST') {
+      const raw = await parseBody(req);
+      const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+      const db = loadData();
+      const { config } = ensureGeminiState(db);
+      if (body.clearApiKey) {
+        config.apiKey = '';
+      } else if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+        config.apiKey = body.apiKey.trim();
+      }
+      if (typeof body.model === 'string' && body.model.trim()) {
+        config.model = body.model.trim();
+      }
+      if (body.freeDailyLimit !== undefined && Number(body.freeDailyLimit) > 0) {
+        config.freeDailyLimit = Math.round(Number(body.freeDailyLimit));
+      }
+      if (body.freeRpmLimit !== undefined && Number(body.freeRpmLimit) > 0) {
+        config.freeRpmLimit = Math.round(Number(body.freeRpmLimit));
+      }
+      if (typeof body.disableThinking === 'boolean') {
+        config.disableThinking = body.disableThinking;
+      }
+      saveData(db);
+      return sendJSON(res, 200, { success: true, ...buildPublicStatus(db) });
+    }
+
+    if (pathname === '/api/gemini/test-key' && method === 'POST') {
+      const db = loadData();
+      try {
+        const result = await testGeminiKey(db);
+        saveData(db);
+        return sendJSON(res, 200, { success: true, ...result, status: buildPublicStatus(db) });
+      } catch (err) {
+        saveData(db);
+        return sendJSON(res, err.statusCode || 400, { success: false, error: err.message, status: buildPublicStatus(db) });
+      }
+    }
+
+    if (pathname === '/api/gemini/scan' && method === 'POST') {
+      const raw = await parseBody(req);
+      const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+      const db = loadData();
+      try {
+        const extracted = await scanBillImageWithGemini(db, body);
+        saveData(db);
+        return sendJSON(res, 200, { success: true, extracted, status: buildPublicStatus(db) });
+      } catch (err) {
+        saveData(db);
+        return sendJSON(res, err.statusCode || 400, { success: false, error: err.message, status: buildPublicStatus(db) });
+      }
+    }
+
+    if (pathname === '/api/gemini/reset-usage' && method === 'POST') {
+      const db = loadData();
+      const { usage } = ensureGeminiState(db);
+      usage.requestsToday = 0;
+      usage.inputTokensToday = 0;
+      usage.outputTokensToday = 0;
+      usage.requestsThisMonth = 0;
+      usage.inputTokensThisMonth = 0;
+      usage.outputTokensThisMonth = 0;
+      usage.recentTimestamps = [];
+      usage.lastError = null;
+      saveData(db);
+      return sendJSON(res, 200, { success: true, ...buildPublicStatus(db) });
+    }
+
+    if (pathname === '/api/gemini/aliases' && method === 'GET') {
+      const db = loadData();
+      return sendJSON(res, 200, { success: true, aliases: listProductAliases(db) });
+    }
+
+    if (pathname === '/api/gemini/aliases' && method === 'POST') {
+      const raw = await parseBody(req);
+      const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+      const db = loadData();
+      try {
+        const result = saveProductAlias(db, {
+          alias: body.alias,
+          englishAlias: body.englishAlias,
+          partCode: body.partCode
+        });
+        saveData(db);
+        return sendJSON(res, 200, { success: true, ...result, status: buildPublicStatus(db) });
+      } catch (err) {
+        return sendJSON(res, 400, { success: false, error: err.message });
+      }
+    }
+
+    if (pathname === '/api/gemini/aliases' && method === 'DELETE') {
+      const raw = await parseBody(req);
+      const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+      const targetKey = body.key || (parsedUrl.query && parsedUrl.query.key) || '';
+      const db = loadData();
+      const result = deleteProductAlias(db, targetKey);
+      saveData(db);
+      return sendJSON(res, 200, { success: true, ...result, status: buildPublicStatus(db) });
+    }
+
+    // Reusable Brand / Supplier Upload Templates (persisted in db.settings.uploadTemplates)
+    if (pathname === '/api/upload-templates' && method === 'GET') {
+      const db = loadData();
+      const templates = Array.isArray(db.settings?.uploadTemplates) ? db.settings.uploadTemplates : [];
+      return sendJSON(res, 200, { success: true, templates });
+    }
+
+    if (pathname === '/api/upload-templates' && method === 'POST') {
+      const raw = await parseBody(req);
+      const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+      const name = String(body.name || '').trim();
+      if (!name) {
+        return sendJSON(res, 400, { success: false, error: 'Template name is required' });
+      }
+      const db = loadData();
+      if (!db.settings) db.settings = {};
+      if (!Array.isArray(db.settings.uploadTemplates)) db.settings.uploadTemplates = [];
+
+      const id = String(body.id || '').trim() || `tpl_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const entry = {
+        id,
+        name,
+        headerSignature: String(body.headerSignature || ''),
+        brand: String(body.brand || body.uploadBrand || 'Custom').trim(),
+        uploadBrand: String(body.uploadBrand || 'MG India'),
+        customUploadBrand: String(body.customUploadBrand || ''),
+        columnMap: body.columnMap && typeof body.columnMap === 'object' ? body.columnMap : {},
+        customFieldMap: body.customFieldMap && typeof body.customFieldMap === 'object' ? body.customFieldMap : {},
+        gstMode: String(body.gstMode || 'AUTO'),
+        ndpAlreadyInclGst: Boolean(body.ndpAlreadyInclGst),
+        autoNdpDiscountPct: body.autoNdpDiscountPct !== undefined ? String(body.autoNdpDiscountPct) : '',
+        extractionMode: String(body.extractionMode || 'AUTO'),
+        columnSplits: Array.isArray(body.columnSplits) ? body.columnSplits : [],
+        syncFields: body.syncFields && typeof body.syncFields === 'object' ? body.syncFields : null,
+        useCompositePartCode: Boolean(body.useCompositePartCode),
+        compositeCols: Array.isArray(body.compositeCols) ? body.compositeCols : [-1, -1, -1],
+        compositeSeparator: String(body.compositeSeparator ?? '-'),
+        compositePrefix: String(body.compositePrefix || ''),
+        savedAt: new Date().toISOString()
+      };
+
+      const nameMatchesOther = db.settings.uploadTemplates.findIndex(
+        t => String(t.name || '').trim().toLowerCase() === name.toLowerCase() && t.id !== id
+      );
+      if (nameMatchesOther >= 0 && !body.id) {
+        entry.id = db.settings.uploadTemplates[nameMatchesOther].id;
+        db.settings.uploadTemplates[nameMatchesOther] = entry;
+      } else if (nameMatchesOther >= 0 && body.id) {
+        return sendJSON(res, 400, { success: false, error: `A template named "${name}" already exists. Choose a different name.` });
+      } else {
+        const existingIdx = db.settings.uploadTemplates.findIndex(t => t.id === id);
+        if (existingIdx >= 0) {
+          entry.id = db.settings.uploadTemplates[existingIdx].id;
+          db.settings.uploadTemplates[existingIdx] = entry;
+        } else {
+          db.settings.uploadTemplates.unshift(entry);
+        }
+      }
+
+      saveData(db);
+      return sendJSON(res, 200, { success: true, template: entry, templates: db.settings.uploadTemplates });
+    }
+
+    if (pathname === '/api/upload-templates' && method === 'DELETE') {
+      const raw = await parseBody(req);
+      const body = raw.length ? JSON.parse(raw.toString('utf8')) : {};
+      const targetId = String(body.id || (parsedUrl.query && parsedUrl.query.id) || '').trim();
+      const db = loadData();
+      if (!db.settings) db.settings = {};
+      const list = Array.isArray(db.settings.uploadTemplates) ? db.settings.uploadTemplates : [];
+      db.settings.uploadTemplates = list.filter(t => t.id !== targetId);
+      saveData(db);
+      return sendJSON(res, 200, { success: true, templates: db.settings.uploadTemplates });
+    }
+
+    // Network Info for Tablet / Mobile Counter Mode (Wi-Fi LAN URLs)
+    if (pathname === '/api/network-info' && req.method === 'GET') {
+      const nets = os.networkInterfaces();
+      const ips = [];
+      for (const name of Object.keys(nets)) {
+        for (const net of nets[name] || []) {
+          const isV4 = net.family === 'IPv4' || net.family === 4;
+          if (!isV4 || net.internal) continue;
+          if (String(net.address).startsWith('169.254.')) continue;
+          ips.push(net.address);
+        }
+      }
+      const uniqueIps = Array.from(new Set(ips));
+      const actualPort = server.address()?.port || PORT;
+      return sendJSON(res, 200, {
+        success: true,
+        port: actualPort,
+        ips: uniqueIps,
+        urls: uniqueIps.map(ip => `http://${ip}:${actualPort}/tab`),
+        localUrl: `http://localhost:${actualPort}/tab`
+      });
+    }
+
+    // PWA Manifest for installable Tablet / Mobile Counter App (/tab)
+    if (pathname === '/manifest-tab.json' && req.method === 'GET') {
+      return sendJSON(res, 200, {
+        name: 'Shrisaimotor Counter Tab',
+        short_name: 'Shrisai Tab',
+        description: 'Fast tablet counter billing, price lookup, and slip scanner for Shrisaimotor AutoStation',
+        start_url: '/tab',
+        scope: '/',
+        display: 'standalone',
+        orientation: 'any',
+        background_color: '#F4F3EE',
+        theme_color: '#18181B'
+      });
+    }
+
     // Serve Frontend Static Files
     let filePath = path.join(DIST_DIR, pathname === '/' ? 'index.html' : pathname);
 
@@ -901,15 +1281,16 @@ const server = http.createServer(async (req, res) => {
 
   } catch (err) {
     console.error('Server Error:', err);
-    sendJSON(res, 500, { success: false, error: err.message });
+    const code = err && err.statusCode ? err.statusCode : (err instanceof SyntaxError ? 400 : 500);
+    sendJSON(res, code, { success: false, error: err instanceof SyntaxError ? 'Invalid JSON request body' : err.message });
   }
 });
 
 function startServer(port = PORT) {
   return new Promise((resolve, reject) => {
     if (server.listening) return resolve(server);
-    server.listen(port, () => {
-      console.log(`Shrisaimotor API Server running at http://localhost:${port}`);
+    server.listen(port, '0.0.0.0', () => {
+      console.log(`Shrisaimotor API Server running at http://localhost:${port} (LAN enabled for /tab)`);
       // Background non-blocking daily encrypted mirror check
       setTimeout(() => {
         try {

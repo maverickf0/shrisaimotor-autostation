@@ -346,11 +346,11 @@ export default function PriceHistory({
                                   <span className="font-extrabold text-sm text-slate-900 truncate">
                                     {record.docTitle || record.filename}
                                   </span>
-                                  <span className={`text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full border ${versionBadge.cls}`}>
+                                  <span className={`text-[11px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded-full border ${versionBadge.cls}`}>
                                     {versionBadge.text}
                                   </span>
                                   {(record.effectiveFrom || record.validFrom) && (
-                                    <span className="text-[10px] font-mono font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full">
+                                    <span className="text-[11px] font-mono font-bold bg-indigo-50 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-full">
                                       Effective From: {formatValidDateLabel(record.effectiveFrom || record.validFrom)}
                                     </span>
                                   )}
@@ -514,7 +514,7 @@ export default function PriceHistory({
                       <div className="flex items-center gap-2">
                         <span className="font-mono font-bold text-slate-800 truncate">{b.filename}</span>
                         {idx < 3 && (
-                          <span className="text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full">
+                          <span className="text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full">
                             Recent #{idx + 1}
                           </span>
                         )}

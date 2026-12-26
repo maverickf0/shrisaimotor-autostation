@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Receipt, Plus, Printer, Trash2, Search, ArrowRightLeft, Edit3,
-  FileText, X, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive, UploadCloud
+  FileText, X, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive, UploadCloud, AlertTriangle, Star, Camera
 } from 'lucide-react';
 import {
   fetchInvoicesApi,
@@ -24,6 +24,8 @@ import ConfirmModal from './ConfirmModal';
 import AddProductModal from './AddProductModal';
 import CustomSelectField from './CustomSelectField';
 import ExcelImportModal from './ExcelImportModal';
+import ImportToRegularModal from './ImportToRegularModal';
+import PhotoToBillModal from './PhotoToBillModal';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps, advanceFormFocus } from '../utils/modalHelper';
 import { formatTypedDate } from '../utils/dateHelper';
@@ -68,6 +70,8 @@ const emptyLineItem = (defaultGst = '18%') => ({
   rate: 0,
   gst: defaultGst,
   total: 0,
+  isMasterOnly: false,
+  msp: 0,
   catalogOriginalRate: null,
   catalogMrp: null,
   catalogNdp: null,
@@ -102,7 +106,9 @@ export default function BillingManager({
   isOwner = false,
   onCatalogUpdated,
   incomingConvertedBill = null,
-  onClearIncomingBill
+  onClearIncomingBill,
+  incomingPhotoBill = null,
+  onClearIncomingPhotoBill
 }) {
   const taxSlabs = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0
     ? settings.taxSlabs
@@ -138,6 +144,11 @@ export default function BillingManager({
   const [docTypeFilter, setDocTypeFilter] = useState('ALL'); // 'ALL' | 'ESTIMATE' | 'BILL'
   const [showNewModal, setShowNewModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
+  const [showPhotoBillModal, setShowPhotoBillModal] = useState(false);
+  const [showMoreBillDetails, setShowMoreBillDetails] = useState(false);
+  const [includeMasterSearch, setIncludeMasterSearch] = useState(false);
+  const [mspError, setMspError] = useState('');
+  const [regularImportTarget, setRegularImportTarget] = useState(null);
   const [editingInvoiceNumber, setEditingInvoiceNumber] = useState(null); // null = create new, string = edit existing
   const [activePrintInvoice, setActivePrintInvoice] = useState(null);
   const [invoiceToDelete, setInvoiceToDelete] = useState(null);
@@ -179,6 +190,9 @@ export default function BillingManager({
         if (chalanInputRef.current) {
           chalanInputRef.current.focus();
           if (typeof chalanInputRef.current.select === 'function') chalanInputRef.current.select();
+        } else if (formRef.current) {
+          const firstInput = formRef.current.querySelector('input:not([disabled]):not([type="hidden"])');
+          if (firstInput) firstInput.focus();
         }
       }, 60);
       return () => clearTimeout(t);
@@ -195,6 +209,12 @@ export default function BillingManager({
     setActivePrintInvoice(incomingConvertedBill.invoice);
     if (onClearIncomingBill) onClearIncomingBill();
   }, [incomingConvertedBill]);
+
+  useEffect(() => {
+    if (!incomingPhotoBill?.extracted) return;
+    handleLoadPhotoExtractedIntoBill(incomingPhotoBill.extracted);
+    if (onClearIncomingPhotoBill) onClearIncomingPhotoBill();
+  }, [incomingPhotoBill]);
 
   useEffect(() => {
     const q = search.trim();
@@ -242,7 +262,11 @@ export default function BillingManager({
     branchDetails?.bankName || branchDetails?.bankAccountNumber || branchDetails?.bankIfsc || branchDetails?.bankUpiId
   );
 
-  const productsArr = Object.values(allProducts || {});
+  const productsArr = useMemo(() => Object.values(allProducts || {}), [allProducts]);
+  const regularProductsArr = useMemo(
+    () => productsArr.filter(p => Boolean(p?.isRegularlySold)),
+    [productsArr]
+  );
 
   const getSuggestedDocNumber = (type) => {
     const year = new Date().getFullYear();
@@ -278,6 +302,9 @@ export default function BillingManager({
     setNotes('');
     setLineItems([emptyLineItem()]);
     setActiveSuggestRowIdx(null);
+    setIncludeMasterSearch(false);
+    setShowMoreBillDetails(false);
+    setMspError('');
   };
 
   const openCreatorWithType = (type) => {
@@ -310,7 +337,9 @@ export default function BillingManager({
 
     const mappedItems = Array.isArray(inv.items) && inv.items.length > 0
       ? inv.items.map(it => {
-          const catProd = it.partCode ? allProducts?.[String(it.partCode).trim().toUpperCase()] : null;
+          const catProd = it.partCode ? findCatalogProduct(it.partCode) : null;
+          const isMasterOnly = Boolean(it.isMasterOnly || (catProd && !catProd.isRegularlySold));
+          const msp = Number(it.msp || catProd?.msp || catProd?.tip || 0);
           return {
             partCode: it.partCode || '',
             description: it.description || '',
@@ -319,7 +348,9 @@ export default function BillingManager({
             rate: Number(it.rate) || 0,
             gst: it.gst || '18%',
             total: Number(it.total ?? ((Number(it.qty) || 1) * (Number(it.rate) || 0))),
-            catalogOriginalRate: catProd ? (catProd.finalPriceWithTax || catProd.mrp || 0) : null,
+            isMasterOnly,
+            msp,
+            catalogOriginalRate: catProd && catProd.isRegularlySold ? (catProd.finalPriceWithTax || catProd.mrp || 0) : null,
             catalogMrp: catProd ? (catProd.mrp || 0) : null,
             catalogNdp: catProd ? (catProd.ndp || 0) : null,
             catalogBrand: catProd?.brand || ''
@@ -329,6 +360,50 @@ export default function BillingManager({
 
     setLineItems(mappedItems);
     setActiveSuggestRowIdx(null);
+    setIncludeMasterSearch(false);
+    setMspError('');
+    setShowMoreBillDetails(Boolean(inv?.chalanNumber || inv?.customerAddress || inv?.vehicleType || inv?.vehicleModel || inv?.vehicleNumber || inv?.billDescription));
+    setShowNewModal(true);
+  };
+
+  const handleLoadPhotoExtractedIntoBill = (extracted) => {
+    const nextType = extracted?.docType === 'ESTIMATE' ? 'ESTIMATE' : 'BILL';
+    resetForm();
+    setDocType(nextType);
+    setManualBillNumber(getSuggestedDocNumber(nextType));
+    setPaymentStatus(nextType === 'ESTIMATE' ? 'ESTIMATE' : 'PAID');
+    setCustomerName(extracted?.customerName || '');
+    setCustomerPhone(extracted?.customerPhone || '');
+    setCustomerAddress(extracted?.customerAddress || '');
+    setVehicleModel(extracted?.vehicleModel || '');
+    setVehicleNumber(extracted?.vehicleNumber || '');
+    const slipNote = extracted?.billNumber ? `Ref Slip #${extracted.billNumber}` : '';
+    const baseNote = extracted?.notes || 'Scanned from photo via Gemini 3.5 Flash-Lite';
+    setNotes(slipNote && !baseNote.includes(extracted.billNumber) ? `${slipNote} • ${baseNote}` : baseNote);
+
+    const rows = Array.isArray(extracted?.items) && extracted.items.length > 0
+      ? extracted.items.map((it) => {
+          const qty = Number(it.qty) > 0 ? Number(it.qty) : 1;
+          const rateRaw = it.rate === '' || it.rate === null || it.rate === undefined ? '' : Number(it.rate);
+          const total = rateRaw === '' || Number.isNaN(rateRaw) ? 0 : Number((qty * rateRaw).toFixed(2));
+          return {
+            partCode: it.partCode || '',
+            description: it.description || it.partCode || '',
+            subDescription: it.subDescription || '',
+            qty,
+            rate: rateRaw,
+            gst: it.gst || '18%',
+            total,
+            isMasterOnly: Boolean(it.isMasterOnly),
+            msp: Number(it.msp || 0),
+            catalogOriginalRate: !it.isMasterOnly && it.catalogRate ? Number(it.catalogRate) : null
+          };
+        })
+      : [emptyLineItem()];
+
+    setLineItems(rows);
+    setMspError('');
+    setShowMoreBillDetails(Boolean(extracted?.customerAddress || extracted?.vehicleModel || extracted?.vehicleNumber || extracted?.billNumber));
     setShowNewModal(true);
   };
 
@@ -350,11 +425,14 @@ export default function BillingManager({
   };
 
   const handleSelectCatalogForRow = (idx, prod) => {
-    const rate = Number(prod.finalPriceWithTax || prod.mrp || 0);
+    const isMasterOnly = !Boolean(prod.isRegularlySold);
+    const effectiveMsp = Number(prod.msp ?? prod.tip ?? prod.ndp ?? 0);
+    const rate = isMasterOnly ? '' : Number(prod.finalPriceWithTax || prod.mrp || 0);
     const brandRule = resolveBrandRule(settings, prod.brand || 'MG India');
     const effMode = normalizePricingMode(prod.pricingOverride?.mode || brandRule?.mode || settings?.calculationMode || 'TIP_MARKUP');
     const effPct = prod.pricingOverride ? Number(prod.pricingOverride.value || 0) : (brandRule ? Number(brandRule.profitPercent || 0) : Number(settings?.defaultProfitPercent ?? 15));
 
+    setMspError('');
     setLineItems(prev => {
       const updated = [...prev];
       const existingSub = updated[idx]?.subDescription || '';
@@ -366,8 +444,10 @@ export default function BillingManager({
         qty: existingQty,
         rate,
         gst: prod.gst || '18%',
-        total: Number((existingQty * rate).toFixed(2)),
-        catalogOriginalRate: rate,
+        total: isMasterOnly ? 0 : Number((existingQty * rate).toFixed(2)),
+        isMasterOnly,
+        msp: effectiveMsp,
+        catalogOriginalRate: isMasterOnly ? null : rate,
         catalogMrp: Number(prod.mrp || 0),
         catalogNdp: Number(prod.ndp || 0),
         catalogBrand: prod.brand || 'MG India',
@@ -377,18 +457,34 @@ export default function BillingManager({
       return updated;
     });
     setActiveSuggestRowIdx(null);
+    if (isMasterOnly) {
+      setTimeout(() => {
+        const rateEl = formRef.current?.querySelector(`[data-row-rate="${idx}"]`);
+        if (rateEl) rateEl.focus();
+      }, 30);
+    }
   };
 
   const getRowCatalogMatches = (queryStr) => {
     const q = String(queryStr || '').trim().toLowerCase();
-    if (!q) return productsArr.slice(0, 25);
+    const pool = includeMasterSearch ? productsArr : regularProductsArr;
+    if (!q) return pool.slice(0, 25);
     const tokens = q.split(/\s+/).filter(Boolean);
-    return productsArr
+    const matches = pool
       .filter(p => {
         const hay = `${p.partCode || ''} ${p.description || ''} ${p.brand || ''} ${(p.previousPartCodes || []).join(' ')}`.toLowerCase();
         return tokens.every(t => hay.includes(t));
       })
       .slice(0, 25);
+
+    // If Regular-only search didn't find anything, check exact Part Code / Old SKU in Master Catalog
+    if (!includeMasterSearch) {
+      const exactMaster = findCatalogProduct(queryStr);
+      if (exactMaster && !exactMaster.isRegularlySold && !matches.some(m => m.partCode === exactMaster.partCode)) {
+        matches.push(exactMaster);
+      }
+    }
+    return matches;
   };
 
   const handleAddLine = (focusNewRow = false) => {
@@ -431,6 +527,7 @@ export default function BillingManager({
     if (!code) return null;
     if (allProducts?.[code]) return allProducts[code];
     return productsArr.find(p =>
+      String(p?.partCode || '').trim().toUpperCase() === code ||
       (p.previousPartCodes || []).some(old => String(old || '').trim().toUpperCase() === code)
     ) || null;
   };
@@ -482,7 +579,7 @@ export default function BillingManager({
       targetLines.forEach((it, idx) => {
         if (!it.partCode) return;
         const catProd = findCatalogProduct(it.partCode);
-        if (!catProd) return;
+        if (!catProd || !catProd.isRegularlySold) return;
         const baseCatalogRate = Number(catProd.finalPriceWithTax || catProd.mrp || 0);
         const newRate = Number(it.rate) || 0;
         if (Math.abs(newRate - baseCatalogRate) > 0.01 && newRate > 0) {
@@ -517,17 +614,54 @@ export default function BillingManager({
 
   const handleSubmitBillForm = async (e) => {
     e.preventDefault();
+    setMspError('');
+
+    // Strictly block saving if any item has qty <= 0, rate < 0, or Rate below its MSP (Cost + GST)
+    for (let idx = 0; idx < lineItems.length; idx++) {
+      const it = lineItems[idx];
+      const hasContent = (it.partCode && it.partCode.trim()) || (it.description && it.description.trim());
+      if (!hasContent) continue;
+      const qtyNum = Number(it.qty);
+      if (Number.isNaN(qtyNum) || qtyNum <= 0) {
+        const label = (it.partCode || it.description || `Row ${idx + 1}`).trim();
+        setMspError(`Blocked: Quantity for "${label}" must be greater than 0.`);
+        return;
+      }
+      const catProd = findCatalogProduct(it.partCode);
+      const effectiveMsp = Number(it.msp || catProd?.msp || catProd?.tip || 0);
+      const rateNum = it.rate === '' || it.rate === null || it.rate === undefined ? NaN : Number(it.rate);
+      if (!Number.isNaN(rateNum) && rateNum < 0) {
+        const label = (it.partCode || it.description || `Row ${idx + 1}`).trim();
+        setMspError(`Blocked: Rate for "${label}" cannot be negative.`);
+        return;
+      }
+      if (effectiveMsp > 0 && (Number.isNaN(rateNum) || rateNum < effectiveMsp)) {
+        const label = (it.partCode || it.description || `Row ${idx + 1}`).trim();
+        setMspError(`Blocked: Rate for "${label}" (${Number.isNaN(rateNum) ? 'Empty' : `₹${formatExactCurrency(rateNum)}`}) is below Minimum Selling Price (MSP = Cost + GST: ₹${formatExactCurrency(effectiveMsp)}). Enter at least ₹${formatExactCurrency(effectiveMsp)} to continue.`);
+        const rateEl = formRef.current?.querySelector(`[data-row-rate="${idx}"]`);
+        if (rateEl) rateEl.focus();
+        return;
+      }
+    }
+
     const cleanedItems = lineItems
       .filter(it => (it.partCode && it.partCode.trim()) || (it.description && it.description.trim()))
-      .map(it => ({
-        partCode: (it.partCode || '').trim(),
-        description: (it.description || it.partCode || '').trim(),
-        subDescription: (it.subDescription || '').trim(),
-        qty: Number(it.qty) || 1,
-        rate: Number(it.rate) || 0,
-        gst: it.gst || '18%',
-        total: Number(it.total) || 0
-      }));
+      .map(it => {
+        const catProd = findCatalogProduct(it.partCode);
+        const isMasterOnly = Boolean(it.isMasterOnly || (catProd && !catProd.isRegularlySold));
+        const msp = Number(it.msp || catProd?.msp || catProd?.tip || 0);
+        return {
+          partCode: (it.partCode || '').trim(),
+          description: (it.description || it.partCode || '').trim(),
+          subDescription: (it.subDescription || '').trim(),
+          qty: Number(it.qty) || 1,
+          rate: Number(it.rate) || 0,
+          gst: it.gst || '18%',
+          total: Number(it.total) || 0,
+          isMasterOnly,
+          msp
+        };
+      });
 
     if (cleanedItems.length === 0) {
       alert('Please add at least one item');
@@ -627,15 +761,20 @@ export default function BillingManager({
       const remaining = newPartPrompt.items.filter(x => x.idx !== rowIdx);
       const rebuiltItems = updatedLinesSnapshot
         .filter(it => (it.partCode && it.partCode.trim()) || (it.description && it.description.trim()))
-        .map(it => ({
-          partCode: (it.partCode || '').trim(),
-          description: (it.description || it.partCode || '').trim(),
-          subDescription: (it.subDescription || '').trim(),
-          qty: Number(it.qty) || 1,
-          rate: Number(it.rate) || 0,
-          gst: it.gst || '18%',
-          total: Number(it.total) || 0
-        }));
+        .map(it => {
+          const catProd = findCatalogProduct(it.partCode);
+          return {
+            partCode: (it.partCode || '').trim(),
+            description: (it.description || it.partCode || '').trim(),
+            subDescription: (it.subDescription || '').trim(),
+            qty: Number(it.qty) || 1,
+            rate: Number(it.rate) || 0,
+            gst: it.gst || '18%',
+            total: Number(it.total) || 0,
+            isMasterOnly: catProd ? !catProd.isRegularlySold : Boolean(it.isMasterOnly),
+            msp: Number(catProd?.msp ?? catProd?.tip ?? it.msp ?? 0)
+          };
+        });
       const nextPayload = {
         ...newPartPrompt.pendingPayload,
         items: rebuiltItems,
@@ -732,9 +871,13 @@ export default function BillingManager({
   const isDocEstimate = (doc) =>
     doc?.docType === 'ESTIMATE' || String(doc?.invoiceNumber || '').startsWith('EST-');
 
+  const isInvMasterTracked = (inv) =>
+    Boolean(inv?.hasMasterOnlyItems || (inv?.items || []).some(it => Boolean(it?.isMasterOnly)));
+
   const filteredInvoices = invoices.filter(inv => {
     if (docTypeFilter === 'ESTIMATE' && !isDocEstimate(inv)) return false;
     if (docTypeFilter === 'BILL' && isDocEstimate(inv)) return false;
+    if (docTypeFilter === 'MASTER_ITEMS' && !isInvMasterTracked(inv)) return false;
     const q = search.trim().toLowerCase();
     if (!q) return true;
     const itemsText = (inv.items || [])
@@ -767,12 +910,14 @@ export default function BillingManager({
     if (activeNumbers.has(inv.invoiceNumber)) return false;
     if (docTypeFilter === 'ESTIMATE' && !isDocEstimate(inv)) return false;
     if (docTypeFilter === 'BILL' && isDocEstimate(inv)) return false;
+    if (docTypeFilter === 'MASTER_ITEMS' && !isInvMasterTracked(inv)) return false;
     return true;
   });
   const displayedInvoices = [...filteredInvoices, ...filteredArchivedInvoices];
 
   const estimateCount = invoices.filter(isDocEstimate).length;
   const billCount = invoices.length - estimateCount;
+  const masterTrackedCount = invoices.filter(isInvMasterTracked).length;
 
   return (
     <div className="space-y-5 pb-16 print:pb-0">
@@ -804,6 +949,15 @@ export default function BillingManager({
           </button>
           <button
             type="button"
+            onClick={() => setShowPhotoBillModal(true)}
+            className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
+            title="Scan handwritten or printed bill photo using Gemini 3.5 Flash-Lite (Free Tier)"
+          >
+            <Camera className="w-3.5 h-3.5 text-blue-600" />
+            <span>Photo → Bill</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setShowImportModal(true)}
             className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
           >
@@ -830,11 +984,12 @@ export default function BillingManager({
       {/* Filter & Search Strip */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 print:hidden">
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto flex-1">
-          <div className="bg-zinc-100 p-1 rounded-xl inline-flex items-center gap-1 text-xs font-bold">
+          <div className="bg-zinc-100 p-1 rounded-xl inline-flex items-center gap-1 text-xs font-bold flex-wrap">
             {[
               { id: 'ALL', label: `All (${invoices.length})` },
               { id: 'ESTIMATE', label: `Estimates (${estimateCount})` },
-              { id: 'BILL', label: `Tax Bills (${billCount})` }
+              { id: 'BILL', label: `Tax Bills (${billCount})` },
+              ...(masterTrackedCount > 0 ? [{ id: 'MASTER_ITEMS', label: `⚠ Master Items (${masterTrackedCount})` }] : [])
             ].map(tab => (
               <button
                 key={tab.id}
@@ -924,7 +1079,7 @@ export default function BillingManager({
                     >
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-1.5">
-                          <span className={`text-[9px] font-black px-1.5 py-0.5 rounded uppercase ${
+                          <span className={`text-[11px] font-black px-1.5 py-0.5 rounded uppercase ${
                             est ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                           }`}>
                             {est ? 'ESTIMATE' : 'BILL'}
@@ -933,14 +1088,14 @@ export default function BillingManager({
                         </div>
                         {inv.chalanNumber && (
                           <div className="mt-1">
-                            <span className="inline-block text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
+                            <span className="inline-block text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200">
                               Chalan: {inv.chalanNumber}
                             </span>
                           </div>
                         )}
                         {isArchived && (
                           <div className="mt-1">
-                            <span className="inline-block text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                            <span className="inline-block text-[11px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
                               Archive: {inv._archiveLabel}
                             </span>
                           </div>
@@ -951,7 +1106,7 @@ export default function BillingManager({
                       </td>
                       <td className="py-3 px-4">
                         <div className="font-semibold text-zinc-900">{inv.customerName}</div>
-                        <div className="text-[10px] text-zinc-500 flex flex-wrap items-center gap-2 mt-0.5">
+                        <div className="text-[11px] text-zinc-500 flex flex-wrap items-center gap-2 mt-0.5">
                           {inv.customerPhone && <span className="font-mono">📞 {inv.customerPhone}</span>}
                           {inv.customerAddress && <span>📍 {inv.customerAddress}</span>}
                           {(inv.vehicleType || inv.vehicleModel || inv.vehicleNumber) && (
@@ -965,6 +1120,33 @@ export default function BillingManager({
                             {inv.billDescription}
                           </div>
                         )}
+                        {isInvMasterTracked(inv) && (() => {
+                          const trackedCodes = (inv.items || [])
+                            .filter(it => it.isMasterOnly && it.partCode)
+                            .map(it => String(it.partCode).trim().toUpperCase())
+                            .filter(c => {
+                              const p = findCatalogProduct(c);
+                              return p && !p.isRegularlySold;
+                            });
+                          return (
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+                              <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
+                                <AlertTriangle className="w-3 h-3 text-amber-700" />
+                                <span>Non-Regular Master Item Sold</span>
+                              </span>
+                              {!isArchived && isOwner && trackedCodes.length > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() => setRegularImportTarget({ partCodes: trackedCodes, initialBrand: '' })}
+                                  className="px-2 py-0.5 rounded bg-white hover:bg-amber-50 text-amber-900 border border-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  title="Import these items to Store Regular List"
+                                >
+                                  <Star className="w-2.5 h-2.5 text-amber-500 fill-amber-400" /> Move to Regular
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })()}
                         {(inv.items || []).some(it => it.subDescription) && (
                           <div className="flex flex-wrap gap-1 mt-1">
                             {(inv.items || [])
@@ -972,7 +1154,7 @@ export default function BillingManager({
                               .map((it, noteIdx) => (
                                 <span
                                   key={noteIdx}
-                                  className="text-[10px] text-zinc-700 bg-zinc-100 border border-zinc-200 px-1.5 py-0.5 rounded"
+                                  className="text-[11px] text-zinc-700 bg-zinc-100 border border-zinc-200 px-1.5 py-0.5 rounded"
                                 >
                                   {it.subDescription}
                                 </span>
@@ -984,7 +1166,7 @@ export default function BillingManager({
                         {inv.items?.length || 0} items
                       </td>
                       <td className="py-3 px-4">
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded border bg-zinc-100 text-zinc-700 border-zinc-200">
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded border bg-zinc-100 text-zinc-700 border-zinc-200">
                           {inv.paymentMode} • {est ? 'ESTIMATE' : inv.paymentStatus}
                         </span>
                       </td>
@@ -1012,7 +1194,7 @@ export default function BillingManager({
                           {!isArchived && est && (
                             <button
                               onClick={() => handleConvertEstimateToBill(inv.invoiceNumber)}
-                              className="px-2 py-1 text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer flex items-center gap-1"
+                              className="px-2 py-1 text-[11px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg transition cursor-pointer flex items-center gap-1"
                               title="Convert this Estimate into a Tax Bill"
                             >
                               <ArrowRightLeft className="w-3 h-3" /> Bill
@@ -1040,7 +1222,7 @@ export default function BillingManager({
 
       {/* Create / Edit Estimate or Bill Modal */}
       {showNewModal && (
-        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 backdrop-blur-xs p-3 sm:p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 p-3 sm:p-4 animate-pop print:hidden">
           <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[94vh]">
             <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50 shrink-0">
               <div className="flex items-center gap-2.5">
@@ -1054,7 +1236,7 @@ export default function BillingManager({
                       : (docType === 'ESTIMATE' ? 'Create Bill-Format Customer ESTIMATE' : 'Create Counter Tax Bill / Invoice')}
                   </h3>
                   <p className="text-[11px] text-zinc-500">
-                    Press <kbd className="px-1 bg-zinc-200 rounded font-mono text-[10px]">Enter</kbd> to jump to next field • Search &amp; add parts directly inside each row
+                    Press <kbd className="px-1 bg-zinc-200 rounded font-mono text-[11px]">Enter</kbd> to jump to next field • Search &amp; add parts directly inside each row
                   </p>
                 </div>
               </div>
@@ -1118,23 +1300,6 @@ export default function BillingManager({
                     />
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <label
-                      className="font-semibold text-zinc-600 whitespace-nowrap"
-                      title="Internal manual chalan reference (not printed on bill)"
-                    >
-                      Chalan #:
-                    </label>
-                    <input
-                      ref={chalanInputRef}
-                      type="text"
-                      placeholder="Optional Chalan #"
-                      value={chalanNumber}
-                      onChange={(e) => setChalanNumber(e.target.value)}
-                      title="Optional manual chalan number for internal lookup (not printed on bill)"
-                      className="w-32 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold uppercase text-zinc-900 focus:border-blue-600 focus:outline-none"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
                     <Calendar className="w-3.5 h-3.5 text-zinc-400" />
                     <label className="font-semibold text-zinc-600">Date:</label>
                     <input
@@ -1148,13 +1313,13 @@ export default function BillingManager({
                 </div>
               </div>
 
-              {/* Customer Details + Vehicle Type / Model / Reg # */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              {/* Essential Customer Details (fast 2-field entry) + Collapsible More Details */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                   <label className="font-semibold text-zinc-700 block mb-1">Customer Name *</label>
                   <input
                     type="text"
-                    placeholder="e.g. Ramesh Patel"
+                    placeholder="e.g. Ramesh Patel (or Walk-in)"
                     value={customerName}
                     onChange={(e) => setCustomerName(e.target.value)}
                     className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900"
@@ -1171,84 +1336,138 @@ export default function BillingManager({
                     className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900 font-mono"
                   />
                 </div>
-                <div>
-                  <label className="font-semibold text-zinc-700 block mb-1">Customer Address</label>
-                  <input
-                    type="text"
-                    placeholder="Village / Area / City"
-                    value={customerAddress}
-                    onChange={(e) => setCustomerAddress(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900"
-                  />
-                </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div>
-                  <label className="font-semibold text-zinc-700 block mb-1">Vehicle Type</label>
-                  <CustomSelectField
-                    value={vehicleType}
-                    onChange={setVehicleType}
-                    options={vehicleTypeOptions}
-                    placeholder="-- Select Vehicle Type --"
-                    customOptionLabel="+ Add Custom Vehicle Type..."
-                    customInputPlaceholder="e.g. Harvester, Combine, JCB..."
-                    onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-zinc-700 block mb-1">Vehicle Model (Make)</label>
-                  <CustomSelectField
-                    value={vehicleModel}
-                    onChange={setVehicleModel}
-                    options={vehicleModelOptions}
-                    placeholder="-- Select Vehicle Model --"
-                    customOptionLabel="+ Add Custom Vehicle Model..."
-                    customInputPlaceholder="e.g. Mahindra Novo 605, Swaraj 963..."
-                    onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
-                  />
-                </div>
-                <div>
-                  <label className="font-semibold text-zinc-700 block mb-1">Vehicle Reg #</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. MP 12 AB 1234"
-                    value={vehicleNumber}
-                    onChange={(e) => setVehicleNumber(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900 font-mono uppercase"
-                  />
-                </div>
-              </div>
+              {/* Progressive Disclosure Toggle — keeps 100% of fields, zero clutter */}
+              <button
+                type="button"
+                onClick={() => setShowMoreBillDetails(v => !v)}
+                aria-expanded={showMoreBillDetails}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-xs font-bold text-zinc-700 cursor-pointer transition-colors"
+              >
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showMoreBillDetails ? 'rotate-180' : ''}`} aria-hidden="true" />
+                <span>
+                  {showMoreBillDetails ? 'Hide Extra Details' : '+ More Details (Chalan #, Address, Vehicle, Tyre/Serial Note)'}
+                </span>
+                {!showMoreBillDetails && (chalanNumber || customerAddress || vehicleNumber || vehicleModel || billDescription) && (
+                  <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">Filled</span>
+                )}
+              </button>
 
-              <div>
-                <label className="font-semibold text-purple-950 block mb-1">
-                  Bill Description / Tyre Number / Serials (Searchable in Bills List)
-                </label>
-                <input
-                  type="text"
-                  placeholder="e.g. Rear Tyre 13.6-28 S/N MRF-99412, Fitted on right side..."
-                  value={billDescription}
-                  onChange={(e) => setBillDescription(e.target.value)}
-                  className="w-full px-3 py-1.5 bg-purple-50/40 border border-purple-200 rounded-xl focus:bg-white focus:border-purple-600 font-medium"
-                />
-              </div>
+              {showMoreBillDetails && (
+                <div className="space-y-3 p-3.5 bg-zinc-50/70 border border-zinc-200 rounded-xl">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1" title="Internal manual chalan reference (not printed on bill)">
+                        Chalan # (Internal)
+                      </label>
+                      <input
+                        ref={chalanInputRef}
+                        type="text"
+                        placeholder="Optional Chalan #"
+                        value={chalanNumber}
+                        onChange={(e) => setChalanNumber(e.target.value)}
+                        title="Optional manual chalan number for internal lookup (not printed on bill)"
+                        className="w-full px-3 py-1.5 bg-white border border-zinc-300 rounded-xl font-mono font-bold uppercase text-zinc-900 focus:border-blue-600 focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">Customer Address</label>
+                      <input
+                        type="text"
+                        placeholder="Village / Area / City"
+                        value={customerAddress}
+                        onChange={(e) => setCustomerAddress(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-white border border-zinc-200 rounded-xl focus:border-zinc-900"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">Vehicle Type</label>
+                      <CustomSelectField
+                        value={vehicleType}
+                        onChange={setVehicleType}
+                        options={vehicleTypeOptions}
+                        placeholder="-- Select Vehicle Type --"
+                        customOptionLabel="+ Add Custom Vehicle Type..."
+                        customInputPlaceholder="e.g. Harvester, Combine, JCB..."
+                        onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">Vehicle Model (Make)</label>
+                      <CustomSelectField
+                        value={vehicleModel}
+                        onChange={setVehicleModel}
+                        options={vehicleModelOptions}
+                        placeholder="-- Select Vehicle Model --"
+                        customOptionLabel="+ Add Custom Vehicle Model..."
+                        customInputPlaceholder="e.g. Mahindra Novo 605, Swaraj 963..."
+                        onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
+                      />
+                    </div>
+                    <div>
+                      <label className="font-semibold text-zinc-700 block mb-1">Vehicle Reg #</label>
+                      <input
+                        type="text"
+                        placeholder="e.g. MP 12 AB 1234"
+                        value={vehicleNumber}
+                        onChange={(e) => setVehicleNumber(e.target.value)}
+                        className="w-full px-3 py-1.5 bg-white border border-zinc-200 rounded-xl focus:border-zinc-900 font-mono uppercase"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="font-semibold text-purple-950 block mb-1">
+                      Bill Description / Tyre Number / Serials (Searchable in Bills List)
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. Rear Tyre 13.6-28 S/N MRF-99412, Fitted on right side..."
+                      value={billDescription}
+                      onChange={(e) => setBillDescription(e.target.value)}
+                      className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl focus:border-purple-600 font-medium"
+                    />
+                  </div>
+                </div>
+              )}
 
               {/* Merged Inline Catalog Search + Part # + Description + Sub-Description Line Items */}
               <div className="space-y-2 pt-2 border-t border-zinc-100">
-                <div className="flex items-center justify-between">
-                  <span className="font-bold text-zinc-900">Line Items (Type or Search Catalog Inside Row)</span>
-                  <button
-                    type="button"
-                    onClick={() => handleAddLine(true)}
-                    className="px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200 rounded-lg text-xs font-bold text-zinc-800 flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add Row
-                  </button>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-zinc-900">
+                    Line Items ({includeMasterSearch ? 'Regular + Master Catalog' : 'Store Regular List Only'})
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setIncludeMasterSearch(v => !v)}
+                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 cursor-pointer transition ${
+                        includeMasterSearch
+                          ? 'bg-amber-100 border-amber-300 text-amber-950'
+                          : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                      }`}
+                      title="Include non-regular items from Master Catalog (enforces Minimum Selling Price = Cost + GST)"
+                    >
+                      <AlertTriangle className="w-3 h-3" />
+                      <span>{includeMasterSearch ? 'Showing Master Catalog ✓' : 'Search Master Catalog'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleAddLine(true)}
+                      className="px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200 rounded-lg text-xs font-bold text-zinc-800 flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Row
+                    </button>
+                  </div>
                 </div>
 
                 <div ref={suggestWrapRef} className="border border-zinc-200 rounded-xl overflow-visible">
                   <table className="w-full text-left border-collapse text-xs">
-                    <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 font-semibold uppercase text-[10px]">
+                    <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 font-semibold uppercase text-[11px]">
                       <tr>
                         <th className="py-2 px-3">Part #, Title &amp; Small Description</th>
                         <th className="py-2 px-2 w-16 text-center">Qty</th>
@@ -1262,7 +1481,13 @@ export default function BillingManager({
                       {lineItems.map((item, idx) => {
                         const rowQuery = item.partCode || item.description;
                         const rowMatches = activeSuggestRowIdx === idx ? getRowCatalogMatches(rowQuery) : [];
+                        const matchedCat = item.partCode ? findCatalogProduct(item.partCode) : null;
+                        const effectiveIsMasterOnly = Boolean(item.isMasterOnly || (matchedCat && !matchedCat.isRegularlySold));
+                        const effectiveMsp = Number(item.msp || matchedCat?.msp || matchedCat?.tip || 0);
+                        const rateValNum = item.rate === '' || item.rate === null || item.rate === undefined ? NaN : Number(item.rate);
+                        const isBelowMsp = effectiveMsp > 0 && (Number.isNaN(rateValNum) || rateValNum < effectiveMsp);
                         const isRateChangedByOwner = isOwner &&
+                          !effectiveIsMasterOnly &&
                           item.catalogOriginalRate !== null &&
                           Math.abs((Number(item.rate) || 0) - Number(item.catalogOriginalRate)) > 0.01;
 
@@ -1362,12 +1587,31 @@ export default function BillingManager({
                                   className="w-full px-2 py-0.5 bg-zinc-50/70 border border-dashed border-zinc-200 rounded text-[11px] text-zinc-600 focus:bg-white focus:border-zinc-400 focus:outline-none"
                                 />
 
+                                {/* Non-Regular (Master Catalog) Warning + Minimum Selling Price (MSP = Cost+GST) */}
+                                {effectiveIsMasterOnly && (
+                                  <div className="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-[11px] font-bold">
+                                    <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                    <span>
+                                      Not in Regular Store (Master List) • Min MSP (Cost+GST): ₹{formatExactCurrency(effectiveMsp)}
+                                    </span>
+                                    {isOwner && matchedCat && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setRegularImportTarget({ partCodes: [matchedCat.partCode], initialBrand: matchedCat.brand || '' })}
+                                        className="ml-auto px-1.5 py-0.5 bg-white hover:bg-amber-100 border border-amber-400 rounded text-[11px] text-amber-900 cursor-pointer"
+                                      >
+                                        + Move to Regular
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+
                                 {/* Inline Quick Register trigger whenever an unrecognized Part # is entered */}
                                 {String(item.partCode || '').trim().length >= 2 && !findCatalogProduct(item.partCode) && (
                                   <button
                                     type="button"
                                     onClick={() => openRegisterProductForRow(idx, false)}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10px] font-bold cursor-pointer"
+                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold cursor-pointer"
                                   >
                                     <Plus className="w-3 h-3" />
                                     <span>&quot;{String(item.partCode).trim().toUpperCase()}&quot; not in catalog — Add as New Product</span>
@@ -1378,11 +1622,25 @@ export default function BillingManager({
                               {/* Inline Catalog Dropdown */}
                               {activeSuggestRowIdx === idx && (
                                 <div className="absolute left-3 right-3 top-10 bg-white border border-blue-200 rounded-xl shadow-xl z-40 max-h-52 overflow-y-auto divide-y divide-slate-100">
-                                  <div className="px-2.5 py-1 bg-slate-50 text-[10px] font-bold uppercase text-slate-500 flex items-center justify-between sticky top-0">
-                                    <span>Catalog Matches ({rowMatches.length}) — ↑/↓ Select • Enter Close</span>
-                                    <button type="button" onClick={() => setActiveSuggestRowIdx(null)} className="text-slate-400 hover:text-slate-800 cursor-pointer">
-                                      Close
-                                    </button>
+                                  <div className="px-2.5 py-1 bg-slate-50 text-[11px] font-bold uppercase text-slate-500 flex items-center justify-between gap-2 sticky top-0">
+                                    <span>
+                                      {includeMasterSearch ? `Master + Regular (${rowMatches.length})` : `Store Regular Matches (${rowMatches.length})`} — ↑/↓ Select
+                                    </span>
+                                    <div className="flex items-center gap-2">
+                                      <button
+                                        type="button"
+                                        onMouseDown={(e) => {
+                                          e.preventDefault();
+                                          setIncludeMasterSearch(v => !v);
+                                        }}
+                                        className="text-amber-700 hover:underline cursor-pointer normal-case font-bold"
+                                      >
+                                        {includeMasterSearch ? 'Regular Only' : 'Search Master Catalog'}
+                                      </button>
+                                      <button type="button" onClick={() => setActiveSuggestRowIdx(null)} className="text-slate-400 hover:text-slate-800 cursor-pointer">
+                                        Close
+                                      </button>
+                                    </div>
                                   </div>
                                   {String(item.partCode || '').trim().length >= 2 && !findCatalogProduct(item.partCode) && (
                                     <button
@@ -1398,7 +1656,7 @@ export default function BillingManager({
                                         <Plus className="w-3.5 h-3.5" />
                                         <span>Register &quot;{String(item.partCode).trim().toUpperCase()}&quot; as New Product in Catalog</span>
                                       </span>
-                                      <span className="text-[10px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold">Open Modal</span>
+                                      <span className="text-[11px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold">Open Modal</span>
                                     </button>
                                   )}
                                   {rowMatches.length === 0 ? (
@@ -1406,33 +1664,48 @@ export default function BillingManager({
                                       No catalog match. Click above to register in Catalog, or keep typing for this bill only.
                                     </div>
                                   ) : (
-                                    rowMatches.map((prod, mIdx) => (
-                                      <button
-                                        key={prod.partCode}
-                                        type="button"
-                                        onMouseDown={(e) => {
-                                          e.preventDefault();
-                                          handleSelectCatalogForRow(idx, prod);
-                                          setSuggestHighlightIdx(-1);
-                                        }}
-                                        className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 cursor-pointer ${
-                                          suggestHighlightIdx === mIdx ? 'bg-blue-100' : 'hover:bg-blue-50'
-                                        }`}
-                                      >
-                                        <div className="min-w-0">
-                                          <span className="font-mono font-bold text-blue-700 mr-2">{prod.partCode}</span>
-                                          {prod.previousPartCodes?.length > 0 && (
-                                            <span className="text-[10px] bg-amber-100 text-amber-800 px-1 rounded font-mono mr-1.5">
-                                              Old: {prod.previousPartCodes.join(', ')}
+                                    rowMatches.map((prod, mIdx) => {
+                                      const prodMasterOnly = !Boolean(prod.isRegularlySold);
+                                      const prodMsp = Number(prod.msp ?? prod.tip ?? prod.ndp ?? 0);
+                                      return (
+                                        <button
+                                          key={prod.partCode}
+                                          type="button"
+                                          onMouseDown={(e) => {
+                                            e.preventDefault();
+                                            handleSelectCatalogForRow(idx, prod);
+                                            setSuggestHighlightIdx(-1);
+                                          }}
+                                          className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 cursor-pointer ${
+                                            suggestHighlightIdx === mIdx ? 'bg-blue-100' : prodMasterOnly ? 'bg-amber-50/40 hover:bg-amber-50' : 'hover:bg-blue-50'
+                                          }`}
+                                        >
+                                          <div className="min-w-0">
+                                            <span className="font-mono font-bold text-blue-700 mr-2">{prod.partCode}</span>
+                                            {prodMasterOnly && (
+                                              <span className="text-[11px] bg-amber-100 text-amber-900 border border-amber-300 px-1 rounded font-bold mr-1.5">
+                                                Master Only
+                                              </span>
+                                            )}
+                                            {prod.previousPartCodes?.length > 0 && (
+                                              <span className="text-[11px] bg-amber-100 text-amber-800 px-1 rounded font-mono mr-1.5">
+                                                Old: {prod.previousPartCodes.join(', ')}
+                                              </span>
+                                            )}
+                                            <span className="text-slate-700 font-medium truncate">{prod.description}</span>
+                                          </div>
+                                          {prodMasterOnly ? (
+                                            <span className="font-mono font-bold text-amber-800 shrink-0">
+                                              MSP: ₹{formatExactCurrency(prodMsp)} ({prod.gst})
+                                            </span>
+                                          ) : (
+                                            <span className="font-mono font-bold text-emerald-700 shrink-0">
+                                              ₹{formatExactCurrency(prod.finalPriceWithTax || prod.mrp || 0)} ({prod.gst})
                                             </span>
                                           )}
-                                          <span className="text-slate-700 font-medium truncate">{prod.description}</span>
-                                        </div>
-                                        <span className="font-mono font-bold text-emerald-700 shrink-0">
-                                          ₹{formatExactCurrency(prod.finalPriceWithTax || prod.mrp || 0)} ({prod.gst})
-                                        </span>
-                                      </button>
-                                    ))
+                                        </button>
+                                      );
+                                    })
                                   )}
                                 </div>
                               )}
@@ -1453,14 +1726,28 @@ export default function BillingManager({
                               <input
                                 type="number"
                                 step="0.01"
+                                data-row-rate={idx}
+                                placeholder={effectiveMsp > 0 ? `≥ ₹${formatExactCurrency(effectiveMsp)}` : '0'}
                                 value={item.rate}
-                                onChange={(e) => handleLineItemChange(idx, 'rate', e.target.value)}
+                                onChange={(e) => {
+                                  setMspError('');
+                                  handleLineItemChange(idx, 'rate', e.target.value);
+                                }}
                                 className={`w-full px-1.5 py-1.5 text-right font-mono font-bold bg-transparent border rounded-lg ${
-                                  isRateChangedByOwner ? 'border-amber-400 bg-amber-50/50 text-amber-950' : 'border-zinc-200'
+                                  isBelowMsp
+                                    ? 'border-red-500 bg-red-50 text-red-900'
+                                    : isRateChangedByOwner
+                                      ? 'border-amber-400 bg-amber-50/50 text-amber-950'
+                                      : 'border-zinc-200'
                                 }`}
                               />
-                              {isRateChangedByOwner && (
-                                <span className="text-[9px] text-amber-700 font-bold block mt-0.5">
+                              {isBelowMsp && (
+                                <span className="text-[11px] text-red-700 font-extrabold block mt-0.5">
+                                  Min MSP: ₹{formatExactCurrency(effectiveMsp)}
+                                </span>
+                              )}
+                              {!isBelowMsp && isRateChangedByOwner && (
+                                <span className="text-[11px] text-amber-700 font-bold block mt-0.5">
                                   Catalog: ₹{formatExactCurrency(item.catalogOriginalRate)}
                                 </span>
                               )}
@@ -1569,6 +1856,13 @@ export default function BillingManager({
                 </div>
               </div>
 
+              {mspError && (
+                <div className="p-3 bg-red-50 border border-red-300 rounded-xl text-red-900 font-bold text-xs flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                  <span>{mspError}</span>
+                </div>
+              )}
+
               {/* Submit Buttons */}
               <div className="pt-3 border-t border-zinc-100 flex items-center justify-end gap-2">
                 <button
@@ -1597,7 +1891,7 @@ export default function BillingManager({
 
       {/* Popup Prompt: Register New Part Number(s) Found in Estimate / Bill */}
       {newPartPrompt && (
-        <div {...backdropCloseProps(() => setNewPartPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setNewPartPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
           <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-lg overflow-hidden flex flex-col max-h-[88vh]">
             <div className="px-5 py-4 bg-zinc-900 text-white flex items-center justify-between">
               <div className="flex items-center gap-2.5">
@@ -1661,7 +1955,7 @@ export default function BillingManager({
 
       {/* Owner-Only Catalog MRP / NDP Sync Prompt (#14) */}
       {catalogSyncPrompt && (
-        <div {...backdropCloseProps(() => setCatalogSyncPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print:hidden">
+        <div {...backdropCloseProps(() => setCatalogSyncPrompt(null))} className="fixed inset-0 z-[60] flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
           <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-xl overflow-hidden flex flex-col max-h-[90vh]">
             <div className="px-5 py-4 bg-blue-950 text-white flex items-center justify-between">
               <div className="flex items-center gap-2">
@@ -1791,11 +2085,11 @@ export default function BillingManager({
         const isEst = isDocEstimate(activePrintInvoice);
         const showBank = (activePrintInvoice.includeBankDetails !== false) && hasBankConfigured;
         return (
-          <div {...backdropCloseProps(() => setActivePrintInvoice(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print-modal-root">
+          <div {...backdropCloseProps(() => setActivePrintInvoice(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print-modal-root">
             <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh] print-modal-card">
               <div className="no-print px-6 py-3 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
                 <span className="font-bold text-zinc-900 text-xs flex items-center gap-2">
-                  <span className={`px-2 py-0.5 rounded text-[10px] font-black uppercase ${
+                  <span className={`px-2 py-0.5 rounded text-[11px] font-black uppercase ${
                     isEst ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-zinc-900 text-white'
                   }`}>
                     {isEst ? 'ESTIMATE' : 'TAX INVOICE / BILL'}
@@ -1859,9 +2153,9 @@ export default function BillingManager({
                       Date: {activePrintInvoice.documentDate || new Date(activePrintInvoice.createdAt).toLocaleDateString('en-IN')}
                     </div>
                     {isEst && activePrintInvoice.validityText && (
-                      <div className="text-zinc-500 print:text-black font-mono text-[10px] mt-0.5">{activePrintInvoice.validityText}</div>
+                      <div className="text-zinc-500 print:text-black font-mono text-[11px] mt-0.5">{activePrintInvoice.validityText}</div>
                     )}
-                    <span className="inline-block mt-1 px-2 py-0.5 rounded border border-zinc-200 print:border-black text-[10px] font-bold uppercase text-zinc-600 print:text-black">
+                    <span className="inline-block mt-1 px-2 py-0.5 rounded border border-zinc-200 print:border-black text-[11px] font-bold uppercase text-zinc-600 print:text-black">
                       {activePrintInvoice.paymentMode}{!isEst && activePrintInvoice.paymentStatus ? ` • ${activePrintInvoice.paymentStatus}` : ''}
                     </span>
                   </div>
@@ -1870,7 +2164,7 @@ export default function BillingManager({
                 {/* Customer Box with Name, Address, Phone & Vehicle Info */}
                 <div className="bg-zinc-50 print:bg-white border border-zinc-300 print:border-black rounded-xl p-3 flex justify-between gap-4">
                   <div className="space-y-0.5">
-                    <span className="text-[10px] text-zinc-500 print:text-black uppercase font-bold block">
+                    <span className="text-[11px] text-zinc-500 print:text-black uppercase font-bold block">
                       {isEst ? 'Estimate For:' : 'Billed To:'}
                     </span>
                     <div className="font-bold text-zinc-900 print:text-black text-sm">{activePrintInvoice.customerName}</div>
@@ -1886,7 +2180,7 @@ export default function BillingManager({
                   </div>
                   {(activePrintInvoice.vehicleNumber || activePrintInvoice.vehicleType || activePrintInvoice.vehicleModel) && (
                     <div className="text-right shrink-0 space-y-0.5">
-                      <span className="text-[10px] text-zinc-500 print:text-black uppercase font-bold block">Vehicle Details:</span>
+                      <span className="text-[11px] text-zinc-500 print:text-black uppercase font-bold block">Vehicle Details:</span>
                       {(activePrintInvoice.vehicleType || activePrintInvoice.vehicleModel) && (
                         <div className="font-semibold text-zinc-800 print:text-black">
                           {[activePrintInvoice.vehicleType, activePrintInvoice.vehicleModel].filter(Boolean).join(' • ')}
@@ -1902,7 +2196,7 @@ export default function BillingManager({
                 {/* Items Table */}
                 <table className="w-full text-left border-collapse border border-zinc-300 print:border-black">
                   <thead>
-                    <tr className="bg-zinc-100 print:bg-white border-b border-zinc-300 print:border-black font-bold text-zinc-700 print:text-black uppercase text-[10px] print:text-[11px]">
+                    <tr className="bg-zinc-100 print:bg-white border-b border-zinc-300 print:border-black font-bold text-zinc-700 print:text-black uppercase text-[11px] print:text-[11px]">
                       <th className="py-2 px-2.5 border-r border-zinc-200 print:border-black w-8 text-center">#</th>
                       <th className="py-2 px-2.5 border-r border-zinc-200 print:border-black">Part Code / Description</th>
                       <th className="py-2 px-2.5 border-r border-zinc-200 print:border-black text-center w-12">Qty</th>
@@ -1938,7 +2232,7 @@ export default function BillingManager({
                   <div className="space-y-2">
                     {showBank && (
                       <div className="border border-zinc-300 print:border-black rounded-xl p-2.5 bg-zinc-50/70 print:bg-white space-y-0.5 text-[11px]">
-                        <div className="font-extrabold text-zinc-900 print:text-black uppercase text-[10px]">Bank Details for Payment:</div>
+                        <div className="font-extrabold text-zinc-900 print:text-black uppercase text-[11px]">Bank Details for Payment:</div>
                         {branchDetails.bankAccountName && <div><strong>A/c Name:</strong> {branchDetails.bankAccountName}</div>}
                         {branchDetails.bankName && <div><strong>Bank:</strong> {branchDetails.bankName}{branchDetails.bankBranch ? ` (${branchDetails.bankBranch})` : ''}</div>}
                         {branchDetails.bankAccountNumber && <div className="font-mono"><strong>A/c No:</strong> {branchDetails.bankAccountNumber}</div>}
@@ -1946,7 +2240,7 @@ export default function BillingManager({
                         {branchDetails.bankUpiId && <div className="font-mono"><strong>UPI:</strong> {branchDetails.bankUpiId}</div>}
                       </div>
                     )}
-                    <div className="text-[10px] text-zinc-400 print:text-black print:font-medium">
+                    <div className="text-[11px] text-zinc-400 print:text-black print:font-medium">
                       <p>
                         {isEst ? 'Computer generated estimate.' : 'Computer generated invoice.'}{' '}
                         Goods once sold will be exchanged as per store policy.
@@ -1965,7 +2259,7 @@ export default function BillingManager({
                     <div className="text-lg font-black text-zinc-900 print:text-black pt-1 border-t border-zinc-300 print:border-black">
                       Grand Total: ₹{Number(activePrintInvoice.grandTotal || 0).toFixed(2)}
                     </div>
-                    <div className="pt-4 font-sans text-[10px] font-bold text-zinc-700 print:text-black">
+                    <div className="pt-4 font-sans text-[11px] font-bold text-zinc-700 print:text-black">
                       For {branchDetails?.storeName || 'SHRISAIMOTOR'} (Authorized Signatory)
                     </div>
                   </div>
@@ -1992,6 +2286,26 @@ export default function BillingManager({
         onImportSuccess={() => {
           loadInvoices();
           if (onCatalogUpdated) onCatalogUpdated();
+        }}
+      />
+
+      <PhotoToBillModal
+        isOpen={showPhotoBillModal}
+        onClose={() => setShowPhotoBillModal(false)}
+        onLoadIntoBill={handleLoadPhotoExtractedIntoBill}
+        allProducts={allProducts}
+      />
+
+      <ImportToRegularModal
+        isOpen={Boolean(regularImportTarget)}
+        partCodes={regularImportTarget?.partCodes || []}
+        initialBrand={regularImportTarget?.initialBrand || ''}
+        existingBrands={allUniqueBrands}
+        products={allProducts}
+        settings={settings}
+        onClose={() => setRegularImportTarget(null)}
+        onSuccess={async () => {
+          if (onCatalogUpdated) await onCatalogUpdated();
         }}
       />
 

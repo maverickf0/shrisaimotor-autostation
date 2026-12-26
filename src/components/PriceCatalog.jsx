@@ -1,9 +1,9 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, Copy, Check, Edit3, Plus, FileSpreadsheet, 
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
   X, Star, Printer, Sliders, Trash2, Columns, ShieldCheck,
-  ArrowRight, CornerDownRight, Tag, Layers, MapPin, FolderKanban
+  ArrowRight, CornerDownRight, Tag, Layers, MapPin, FolderKanban, GitFork
 } from 'lucide-react';
 import BrandFilterBar from './BrandFilterBar';
 import AddProductModal from './AddProductModal';
@@ -41,10 +41,18 @@ export default function PriceCatalog({
   onBulkSetRegularlySold,
   onOpenPrintModal,
   searchInputRef,
-  onRefreshData
+  onRefreshData,
+  requestedViewMode = null
 }) {
   // Main view mode defaults to 'REGULAR' (Store Regular Items)
   const [viewMode, setViewMode] = useState('REGULAR'); // 'REGULAR' or 'ALL'
+
+  useEffect(() => {
+    if (!requestedViewMode?.mode) return;
+    setViewMode(requestedViewMode.mode);
+    setCurrentPage(1);
+    setSelectedCodes(new Set());
+  }, [requestedViewMode]);
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [selectedBrand, setSelectedBrand] = useState('ALL');
   const [locationFilter, setLocationFilter] = useState('ALL'); // 'ALL' | '__UNASSIGNED__' | location string
@@ -146,7 +154,8 @@ export default function PriceCatalog({
     const rule = item.pricingRule;
     if (!rule) return 'Default';
     if (rule.mode === 'FIXED_PRICE') return 'Fixed Price (₹)';
-    if (rule.mode === 'FIXED_PROFIT') return `Flat +₹${rule.fixedAmount ?? rule.percent}`;
+    if (rule.mode === 'FIXED_PROFIT') return `Cost +₹${rule.fixedAmount ?? rule.percent}`;
+    if (rule.mode === 'MRP_MARKUP_RS') return `MRP +₹${rule.fixedAmount ?? rule.percent}`;
     return `${rule.percent ?? 15}%`;
   };
 
@@ -378,8 +387,8 @@ export default function PriceCatalog({
       if (window.electronAPI?.saveFileDialog) {
         const filePath = await window.electronAPI.saveFileDialog(`Shrisaimotor_Price_List_${Date.now()}.xlsx`);
         if (filePath) {
-          await triggerExcelExport();
-          alert(`Excel price list exported successfully!`);
+          await triggerExcelExport(filePath);
+          alert(`Excel price list exported to:\n${filePath}`);
         }
       } else {
         window.open(getExcelDownloadUrl(), '_blank');
@@ -492,7 +501,7 @@ export default function PriceCatalog({
             }`}
           >
             <span>All Categories</span>
-            <span className={`font-mono text-[10px] px-1 rounded ${selectedCategory === 'ALL' ? 'bg-indigo-800 text-indigo-100' : 'bg-white text-slate-600'}`}>
+            <span className={`font-mono text-[11px] px-1 rounded ${selectedCategory === 'ALL' ? 'bg-indigo-800 text-indigo-100' : 'bg-white text-slate-600'}`}>
               {(viewMode === 'REGULAR' ? regularCount : allItems.length).toLocaleString('en-IN')}
             </span>
           </button>
@@ -514,7 +523,7 @@ export default function PriceCatalog({
               }`}
             >
               <span>{c.name}</span>
-              <span className={`font-mono text-[10px] px-1 rounded ${selectedCategory === c.name ? 'bg-indigo-800 text-indigo-100' : 'bg-white/80 text-indigo-800 font-bold'}`}>
+              <span className={`font-mono text-[11px] px-1 rounded ${selectedCategory === c.name ? 'bg-indigo-800 text-indigo-100' : 'bg-white/80 text-indigo-800 font-bold'}`}>
                 {c.count.toLocaleString('en-IN')}
               </span>
             </button>
@@ -567,7 +576,7 @@ export default function PriceCatalog({
                 }`}
               >
                 <span>{pb.label}</span>
-                <span className={`text-[10px] ${profitFilter === pb.label ? 'text-emerald-100' : 'text-emerald-700'}`}>
+                <span className={`text-[11px] ${profitFilter === pb.label ? 'text-emerald-100' : 'text-emerald-700'}`}>
                   ({pb.count})
                 </span>
               </button>
@@ -602,7 +611,7 @@ export default function PriceCatalog({
                   <X className="w-3.5 h-3.5" />
                 </button>
               )}
-              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono text-slate-500 bg-slate-200/60 rounded border border-slate-300/70" title="Press / anywhere to search">
+              <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[11px] font-mono text-slate-500 bg-slate-200/60 rounded border border-slate-300/70" title="Press / anywhere to search">
                 /
               </kbd>
             </div>
@@ -657,7 +666,7 @@ export default function PriceCatalog({
               }`}
             >
               <span>All Slabs</span>
-              <span className={`font-mono text-[10px] ${gstFilter === 'ALL' ? 'text-slate-300' : 'text-slate-500'}`}>
+              <span className={`font-mono text-[11px] ${gstFilter === 'ALL' ? 'text-slate-300' : 'text-slate-500'}`}>
                 ({(slabCounts.total || 0).toLocaleString('en-IN')})
               </span>
             </button>
@@ -675,7 +684,7 @@ export default function PriceCatalog({
                   }`}
                 >
                   <span>{slab} GST</span>
-                  <span className={`font-mono text-[10px] ${gstFilter === slab ? 'text-blue-100' : 'opacity-75'}`}>
+                  <span className={`font-mono text-[11px] ${gstFilter === slab ? 'text-blue-100' : 'opacity-75'}`}>
                     ({(slabCounts[slab] || 0).toLocaleString('en-IN')})
                   </span>
                 </button>
@@ -839,7 +848,7 @@ export default function PriceCatalog({
               </button>
             )}
             {isOwner && (
-              <span className="hidden md:inline text-[10px] text-slate-400">• Double-click any row to edit</span>
+              <span className="hidden md:inline text-[11px] text-slate-400">• Double-click any row to edit</span>
             )}
           </div>
 
@@ -931,7 +940,11 @@ export default function PriceCatalog({
                             : 'text-left'
                     }`}
                   >
-                    {col.label}
+                    {viewMode === 'ALL' && col.id === 'sellingPrice'
+                      ? 'Master MSP / Rate'
+                      : col.id === 'tip'
+                        ? 'MSP (Cost + GST)'
+                        : col.label}
                   </th>
                 ))}
                 <th className="py-3 px-3 text-center whitespace-nowrap">Action</th>
@@ -1014,7 +1027,7 @@ export default function PriceCatalog({
                                   </div>
 
                                   {item.previousPartCodes && item.previousPartCodes.length > 0 && (
-                                    <div className="inline-flex items-center gap-1 text-[10px] text-amber-900 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200 font-mono font-semibold">
+                                    <div className="inline-flex items-center gap-1 text-[11px] text-amber-900 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200 font-mono font-semibold">
                                       <GitFork className="w-2.5 h-2.5 shrink-0 text-amber-600" />
                                       <span>Old SKU: {item.previousPartCodes.join(', ')}</span>
                                     </div>
@@ -1032,7 +1045,7 @@ export default function PriceCatalog({
                                 <div className="flex items-center gap-1.5 mt-1 flex-wrap">
                                   <span 
                                     onClick={() => isOwner && setBrandAssignTarget({ mode: 'single', partCodes: [item.partCode], currentBrand: item.brand || 'MG India' })}
-                                    className={`text-[10px] font-semibold px-1.5 py-0.2 rounded border ${
+                                    className={`text-[11px] font-semibold px-1.5 py-0.2 rounded border ${
                                       isOwner 
                                         ? 'bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-200 cursor-pointer' 
                                         : 'bg-slate-100 text-slate-600 border-slate-200'
@@ -1043,35 +1056,35 @@ export default function PriceCatalog({
                                   </span>
 
                                   {item.hsn && (
-                                    <span className="text-[10px] text-slate-400 font-mono">
+                                    <span className="text-[11px] text-slate-400 font-mono">
                                       HSN:{item.hsn}
                                     </span>
                                   )}
 
-                                  <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${getGstBadgeClass(item.gst)}`}>
+                                  <span className={`text-[11px] font-bold px-1.5 py-0.2 rounded border ${getGstBadgeClass(item.gst)}`}>
                                     {item.gst} GST
                                   </span>
 
                                   {item.warranty && !activeColumns.some(c => c.id === 'warranty') && (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-purple-50 text-purple-800 border border-purple-200">
+                                    <span className="text-[11px] font-bold px-1.5 py-0.2 rounded bg-purple-50 text-purple-800 border border-purple-200">
                                       Warr: {item.warranty}
                                     </span>
                                   )}
 
                                   {item.location && !activeColumns.some(c => c.id === 'location') && (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-rose-50 text-rose-800 border border-rose-200 inline-flex items-center gap-0.5">
+                                    <span className="text-[11px] font-bold px-1.5 py-0.2 rounded bg-rose-50 text-rose-800 border border-rose-200 inline-flex items-center gap-0.5">
                                       <MapPin className="w-2.5 h-2.5" /> {item.location}
                                     </span>
                                   )}
 
                                   {viewMode === 'ALL' && isRegular && (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-900 border border-amber-200 flex items-center gap-0.5">
+                                    <span className="text-[11px] font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-900 border border-amber-200 flex items-center gap-0.5">
                                       <Star className="w-2.5 h-2.5 fill-amber-500 text-amber-500" /> Regular
                                     </span>
                                   )}
 
                                   {item.pricingOverride && (
-                                    <span className={`text-[10px] font-bold px-1.5 py-0.2 rounded border ${
+                                    <span className={`text-[11px] font-bold px-1.5 py-0.2 rounded border ${
                                       item.pricingRule?.mode === 'FIXED_PRICE' || item.pricingRule?.mode === 'FIXED_PROFIT'
                                         ? 'bg-amber-50 text-amber-900 border-amber-300'
                                         : 'bg-indigo-50 text-indigo-800 border-indigo-200'
@@ -1080,8 +1093,8 @@ export default function PriceCatalog({
                                     </span>
                                   )}
 
-                                  {isOwner && item.profitAmount <= 0 && (
-                                    <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-red-100 text-red-800 border border-red-300">
+                                  {isOwner && isRegular && item.profitAmount !== null && item.profitAmount !== undefined && item.profitAmount <= 0 && (
+                                    <span className="text-[11px] font-bold px-1.5 py-0.2 rounded bg-red-100 text-red-800 border border-red-300">
                                       ⚠ Check Margin
                                     </span>
                                   )}
@@ -1100,7 +1113,7 @@ export default function PriceCatalog({
                                       {w.raw}
                                     </span>
                                     {w.sublabel && (
-                                      <span className="text-[10px] text-slate-500 mt-0.5">{w.sublabel}</span>
+                                      <span className="text-[11px] text-slate-500 mt-0.5">{w.sublabel}</span>
                                     )}
                                   </div>
                                 ) : (
@@ -1160,7 +1173,7 @@ export default function PriceCatalog({
                           case 'gst':
                             return (
                               <td key={col.id} className="py-2.5 px-3 text-center whitespace-nowrap">
-                                <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${getGstBadgeClass(item.gst)}`}>
+                                <span className={`text-[11px] font-bold px-2 py-0.5 rounded border ${getGstBadgeClass(item.gst)}`}>
                                   {item.gst}
                                 </span>
                               </td>
@@ -1174,14 +1187,29 @@ export default function PriceCatalog({
                             );
 
                           case 'sellingPrice':
+                            if (!isRegular) {
+                              const itemMsp = item.msp !== undefined ? item.msp : (item.tip !== undefined ? item.tip : item.ndp);
+                              return (
+                                <td key={col.id} className="py-2.5 px-4 text-right whitespace-nowrap bg-amber-50/35">
+                                  <div className="inline-flex flex-col items-end">
+                                    <span className="font-mono text-xs font-extrabold text-amber-900 bg-amber-100/80 border border-amber-300 px-2 py-0.5 rounded-lg">
+                                      MSP: ₹{formatExactCurrency(itemMsp)}
+                                    </span>
+                                    <span className="text-[11px] text-slate-400 font-medium mt-0.5">
+                                      No Selling Price (Master Only)
+                                    </span>
+                                  </div>
+                                </td>
+                              );
+                            }
                             return (
                               <td key={col.id} className="py-2.5 px-4 text-right whitespace-nowrap bg-emerald-50/35">
                                 <div className="inline-flex flex-col items-end">
                                   <span className="font-mono text-sm font-black text-emerald-950 tracking-tight">
                                     ₹{formatExactCurrency(item.finalPriceWithTax)}
                                   </span>
-                                  <span className="text-[10px] text-emerald-700 font-medium">
-                                    {item.pricingRule?.mode === 'MRP_MARKUP'
+                                  <span className="text-[11px] text-emerald-700 font-medium">
+                                    {item.pricingRule?.mode === 'MRP_MARKUP' || item.pricingRule?.mode === 'MRP_MARKUP_RS'
                                       ? 'MRP + Profit (Incl GST)'
                                       : `Incl. ${item.gst} GST`}
                                   </span>
@@ -1208,12 +1236,26 @@ export default function PriceCatalog({
                               <td key={col.id} className="py-2.5 px-3 text-right font-mono text-xs whitespace-nowrap">
                                 <div className="text-slate-700 font-semibold">₹{formatExactCurrency(item.ndp)}</div>
                                 {item.tip !== undefined && item.tip !== item.ndp && (
-                                  <div className="text-[10px] text-slate-400">Incl. GST: ₹{formatExactCurrency(item.tip)}</div>
+                                  <div className="text-[11px] text-slate-400">Incl. GST: ₹{formatExactCurrency(item.tip)}</div>
                                 )}
                               </td>
                             );
 
                           case 'profit':
+                            if (!isRegular) {
+                              return (
+                                <td key={col.id} className="py-2.5 px-3 text-right whitespace-nowrap">
+                                  <span className="text-[11px] font-semibold text-slate-400 italic">Set on Import</span>
+                                </td>
+                              );
+                            }
+                            if (item.profitAmount === null || item.profitAmount === undefined) {
+                              return (
+                                <td key={col.id} className="py-2.5 px-3 text-right whitespace-nowrap">
+                                  <span className="text-[11px] font-semibold text-slate-400 italic">N/A (No Cost)</span>
+                                </td>
+                              );
+                            }
                             return (
                               <td key={col.id} className="py-2.5 px-3 text-right whitespace-nowrap">
                                 <div className="inline-flex flex-col items-end">
@@ -1222,7 +1264,7 @@ export default function PriceCatalog({
                                   }`}>
                                     ₹{formatExactCurrency(item.profitAmount)}
                                   </span>
-                                  <span className="text-[10px] text-slate-400 font-mono">
+                                  <span className="text-[11px] text-slate-400 font-mono">
                                     {item.profitPercentOnCost}%
                                   </span>
                                 </div>
@@ -1346,10 +1388,13 @@ export default function PriceCatalog({
                   <div className="truncate">
                     <span className="font-mono font-bold text-slate-900 text-xs mr-1">{m.partCode}</span>
                     {m.previousPartCodes?.length > 0 && (
-                      <span className="text-[10px] text-amber-700 font-mono block">Old: {m.previousPartCodes.join(', ')}</span>
+                      <span className="text-[11px] text-amber-700 font-mono block">Old: {m.previousPartCodes.join(', ')}</span>
                     )}
                     <span className="text-slate-600 text-xs truncate block">{m.description}</span>
-                    <span className="text-[10px] text-emerald-700 font-mono font-bold">₹{formatExactCurrency(m.finalPriceWithTax)}</span>
+                    <span className="text-[11px] text-amber-800 font-mono font-bold">
+                      MSP: ₹{formatExactCurrency(m.msp ?? m.tip)}
+                      {Number(m.mrp) > 0 ? ` • MRP ₹${formatExactCurrency(m.mrp)}` : ''}
+                    </span>
                   </div>
                   {isOwner && (
                     <button
@@ -1427,7 +1472,7 @@ export default function PriceCatalog({
 
       {/* Brand Assignment Modal */}
       {brandAssignTarget && (
-        <div {...backdropCloseProps(() => setBrandAssignTarget(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 backdrop-blur-xs p-4 animate-pop">
+        <div {...backdropCloseProps(() => setBrandAssignTarget(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4 animate-pop">
           <div className="bg-white rounded-2xl shadow-xl border border-slate-200 p-5 w-full max-w-sm space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="text-sm font-bold text-slate-900 flex items-center gap-2">
@@ -1498,6 +1543,7 @@ export default function PriceCatalog({
         partCodes={importRegularTarget?.partCodes || []}
         initialBrand={importRegularTarget?.initialBrand || ''}
         existingBrands={allUniqueBrands}
+        products={products}
         settings={settings}
         onClose={() => setImportRegularTarget(null)}
         onSuccess={() => {

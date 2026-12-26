@@ -168,7 +168,7 @@ export default function LocationField({
               >
                 <span>{opt}</span>
                 {opt.toLowerCase() === trimmed.toLowerCase() && (
-                  <span className="text-[10px] text-emerald-700 font-bold">Selected</span>
+                  <span className="text-[11px] text-emerald-700 font-bold">Selected</span>
                 )}
               </button>
             ))}

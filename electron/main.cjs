@@ -7,7 +7,61 @@ const http = require('http');
 const { startServer } = require('./server.cjs');
 
 let mainWindow = null;
+let splashWindow = null;
 const API_PORT = 4321;
+
+function createSplashWindow() {
+  const iconPath = path.join(__dirname, '..', 'assets', 'icon.png');
+  splashWindow = new BrowserWindow({
+    width: 640,
+    height: 360,
+    frame: false,
+    transparent: true,
+    resizable: false,
+    movable: true,
+    center: true,
+    alwaysOnTop: true,
+    skipTaskbar: false,
+    show: false,
+    icon: iconPath,
+    backgroundColor: '#00000000',
+    webPreferences: {
+      nodeIntegration: false,
+      contextIsolation: true
+    }
+  });
+  splashWindow.loadFile(path.join(__dirname, 'splash.html'));
+  splashWindow.once('ready-to-show', () => {
+    if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.show();
+    }
+  });
+  splashWindow.on('page-title-updated', (_e, title) => {
+    if (title === 'SKIP_SPLASH' && mainWindow && !mainWindow.isDestroyed()) {
+      closeSplashAndShowMain();
+    }
+  });
+  splashWindow.on('closed', () => {
+    splashWindow = null;
+  });
+}
+
+function updateSplashStatus(text) {
+  if (!splashWindow || splashWindow.isDestroyed()) return;
+  const safe = JSON.stringify(String(text || ''));
+  splashWindow.webContents.executeJavaScript(`window.setSplashStatus && window.setSplashStatus(${safe});`).catch(() => {});
+}
+
+function closeSplashAndShowMain() {
+  if (splashWindow && !splashWindow.isDestroyed()) {
+    splashWindow.close();
+    splashWindow = null;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isVisible()) mainWindow.show();
+    mainWindow.focus();
+  }
+}
 
 // Single instance lock: prevent duplicate ghost processes
 const gotTheLock = app.requestSingleInstanceLock();
@@ -45,6 +99,17 @@ function checkServerReady(port, retries = 20) {
 
 async function createWindow() {
   const iconPath = path.join(__dirname, '..', 'assets', 'icon.png');
+  const splashStartedAt = Date.now();
+  const MIN_SPLASH_MS = 3100;
+  let revealed = false;
+
+  const revealMain = () => {
+    if (revealed) return;
+    revealed = true;
+    updateSplashStatus('Ready!');
+    const waitMs = Math.max(0, MIN_SPLASH_MS - (Date.now() - splashStartedAt));
+    setTimeout(closeSplashAndShowMain, waitMs);
+  };
 
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -53,7 +118,7 @@ async function createWindow() {
     minHeight: 720,
     title: 'Shrisaimotor AutoStation — Shop Operating System',
     icon: iconPath,
-    show: true,
+    show: false,
     autoHideMenuBar: true,
     backgroundColor: '#09090b',
     webPreferences: {
@@ -63,21 +128,23 @@ async function createWindow() {
     }
   });
 
-  // Ensure window is shown and focused
-  mainWindow.once('ready-to-show', () => {
-    mainWindow.show();
-    mainWindow.focus();
-  });
+  // Reveal main window & dismiss splash once first paint is ready
+  mainWindow.once('ready-to-show', revealMain);
+  // Safety net: never leave user stuck on splash if ready-to-show is slow
+  setTimeout(revealMain, 9000);
 
   // Load from local server (which serves dist and API)
   const appUrl = `http://localhost:${API_PORT}`;
   try {
+    updateSplashStatus('Connecting to local database…');
     await checkServerReady(API_PORT, 25);
+    updateSplashStatus('Loading price book & billing…');
     await mainWindow.loadURL(appUrl);
   } catch (e) {
     console.log('Falling back to direct dist/index.html file:', e.message);
+    updateSplashStatus('Opening offline view…');
     const indexPath = path.join(__dirname, '..', 'dist', 'index.html');
-    mainWindow.loadFile(indexPath);
+    await mainWindow.loadFile(indexPath);
   }
 
   mainWindow.on('closed', () => {
@@ -259,6 +326,9 @@ function registerIpcHandlers() {
 }
 
 app.whenReady().then(async () => {
+  createSplashWindow();
+  updateSplashStatus('Starting local shop server…');
+
   if (typeof startServer === 'function') {
     try {
       await startServer(API_PORT);

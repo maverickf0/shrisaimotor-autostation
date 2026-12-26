@@ -54,7 +54,7 @@ export default function QuickRuleModal({ isOpen, onClose, currentSettings, onSet
   const presetPercentages = [5, 10, 12, 15, 18, 20, 25];
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 animate-pop">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4 animate-pop">
       <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh]">
         
         {/* Header */}
@@ -89,7 +89,7 @@ export default function QuickRuleModal({ isOpen, onClose, currentSettings, onSet
           {/* Active Global Rule Summary */}
           <div className="bg-zinc-900 text-white rounded-2xl p-4 text-xs flex items-center justify-between">
             <div>
-              <span className="text-[10px] uppercase tracking-wider text-zinc-400 font-bold block">Currently Saved Rule</span>
+              <span className="text-[11px] uppercase tracking-wider text-zinc-400 font-bold block">Currently Saved Rule</span>
               <span className="font-bold text-sm">
                 {PRICING_MODES.find(m => m.id === normalizePricingMode(currentSettings?.calculationMode))?.label || 'TIP + Profit %'} @ {currentSettings?.defaultProfitPercent ?? 15}%
               </span>
@@ -179,7 +179,7 @@ export default function QuickRuleModal({ isOpen, onClose, currentSettings, onSet
           {/* Live Preview Box */}
           <div className="bg-emerald-50/70 border border-emerald-200 rounded-2xl p-4 text-xs text-emerald-950 flex flex-col sm:flex-row items-center justify-between gap-3">
             <div>
-              <span className="font-extrabold uppercase tracking-wider text-[10px] text-emerald-800 block">
+              <span className="font-extrabold uppercase tracking-wider text-[11px] text-emerald-800 block">
                 Live Example (NDP ₹100 • MRP ₹150 • GST 18%)
               </span>
               <p className="text-xs font-semibold mt-0.5">
@@ -190,7 +190,7 @@ export default function QuickRuleModal({ isOpen, onClose, currentSettings, onSet
               <div className="text-lg font-black text-emerald-800 font-mono">
                 ₹{formatExactCurrency(sim.finalPriceWithTax)}
               </div>
-              <div className="text-[10px] text-slate-500">
+              <div className="text-[11px] text-slate-500">
                 Profit: +₹{formatExactCurrency(sim.profitAmount)} ({sim.profitPercentOnCost}%)
               </div>
             </div>

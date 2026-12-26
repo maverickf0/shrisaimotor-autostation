@@ -102,7 +102,7 @@ export default function BrandFilterBar({
           }`}
         >
           <span>All Brands</span>
-          <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded ${
+          <span className={`font-mono text-[11px] px-1.5 py-0.2 rounded ${
             selectedBrand === 'ALL' ? 'bg-slate-700 text-slate-100' : 'bg-white text-slate-600'
           }`}>
             {totalPartsCount.toLocaleString('en-IN')}
@@ -124,7 +124,7 @@ export default function BrandFilterBar({
               }`}
             >
               <span>{b.name}</span>
-              <span className={`font-mono text-[10px] px-1.5 py-0.2 rounded ${
+              <span className={`font-mono text-[11px] px-1.5 py-0.2 rounded ${
                 isSelected ? 'bg-blue-700 text-white' : 'bg-white/80 text-slate-700 font-bold'
               }`}>
                 {b.count.toLocaleString('en-IN')}
@@ -154,7 +154,7 @@ export default function BrandFilterBar({
       </button>
 
       {showAddModal && (
-        <div {...backdropCloseProps(() => setShowAddModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 backdrop-blur-xs p-4 animate-pop">
+        <div {...backdropCloseProps(() => setShowAddModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/40 p-4 animate-pop">
           <div className="bg-white rounded-2xl shadow-xl border border-zinc-200 p-5 w-full max-w-sm space-y-4">
             <div>
               <h4 className="text-sm font-bold text-zinc-900">Add Brand to Category</h4>

@@ -132,8 +132,16 @@ const DEFAULT_SETTINGS = {
 
 function normalizeMode(mode) {
   if (!mode || mode === 'NDP_MARKUP' || mode === 'TARGET_MARGIN') return 'TIP_MARKUP';
-  if (mode === 'MRP_DISCOUNT') return 'MRP_MARKUP';
+  if (mode === 'MRP_DISCOUNT' || mode === 'MRP_DISCOUNT_RS') return 'MRP_MARKUP';
   return mode;
+}
+
+function normalizeGstNumber(gst) {
+  return parseFloat(String(gst || '0').replace('%', '')) || 0;
+}
+
+function normalizeGstLabel(gst) {
+  return `${normalizeGstNumber(gst)}%`;
 }
 
 function roundPrice(val, method) {
@@ -176,18 +184,18 @@ function calculateItemPricing(item, settings) {
   // Priority: 1. Item custom override -> 2. Brand default rule -> 3. Fallback default
   const brandRule = resolveBrandRule(settings, item.brand || 'MG India');
   let mode = normalizeMode(brandRule?.mode || settings.calculationMode);
-  let percent = brandRule ? (Number(brandRule.profitPercent) || 0) : (Number(settings.defaultProfitPercent) || 0);
+  let percent = brandRule ? (Number(brandRule.profitPercent) || 0) : Number(settings?.defaultProfitPercent ?? 15);
   let isOverride = false;
   let fixedAmount = null;
   let bracketName = null;
   let ruleSource = brandRule ? 'BRAND' : 'DEFAULT';
 
-  // Check if item has custom override
-  if (item.pricingOverride && item.pricingOverride.mode) {
+  // Check if item has custom override (ignore 'GLOBAL' so it inherits brand/default rule)
+  if (item.pricingOverride && item.pricingOverride.mode && item.pricingOverride.mode !== 'GLOBAL') {
     mode = normalizeMode(item.pricingOverride.mode);
     percent = Number(item.pricingOverride.value) || 0;
     bracketName = item.pricingOverride.bracketName || null;
-    if (mode === 'FIXED_PRICE' || mode === 'FIXED_PROFIT') {
+    if (mode === 'FIXED_PRICE' || mode === 'FIXED_PROFIT' || mode === 'MRP_MARKUP_RS') {
       fixedAmount = Number(item.pricingOverride.value) || 0;
     }
     isOverride = true;
@@ -222,6 +230,15 @@ function calculateItemPricing(item, settings) {
         : tip * (1 + (percent / 100));
       break;
 
+    case 'MRP_MARKUP_RS': {
+      // Fixed ₹ added on top of printed MRP (e.g. Tyre MRP + ₹500); falls back to MSP + ₹ if MRP is 0
+      const addRs = fixedAmount !== null ? fixedAmount : percent;
+      rawFinalPrice = mrp > 0
+        ? mrp + addRs
+        : tip + addRs;
+      break;
+    }
+
     case 'FIXED_PRICE':
       // Exact fixed selling price (inclusive of tax)
       rawFinalPrice = fixedAmount !== null
@@ -248,21 +265,27 @@ function calculateItemPricing(item, settings) {
   const taxAmount = Number((finalPriceWithTax - sellingPriceExclTax).toFixed(2));
 
   // Net profit compared against effective landed purchase cost (TIP / tax-incl. NDP)
-  const profitAmount = Number((finalPriceWithTax - tip).toFixed(2));
-  const profitPercentOnCost = tip > 0 ? Number(((profitAmount / tip) * 100).toFixed(2)) : 0;
+  const hasCost = tip > 0;
+  const profitAmount = hasCost ? Number((finalPriceWithTax - tip).toFixed(2)) : null;
+  const profitPercentOnCost = hasCost && profitAmount !== null ? Number(((profitAmount / tip) * 100).toFixed(2)) : 0;
   const profitPercentOnMRP = mrp > 0 ? Number((((finalPriceWithTax - mrp) / mrp) * 100).toFixed(2)) : 0;
+  const marginWarning = hasCost && finalPriceWithTax < tip;
 
-  let label = `Cost + GST +${percent}%`;
-  if (mode === 'NDP_INCL_GST') label = `Cost (GST Incl) +${percent}%`;
+  let label = `Cost +${percent}%`;
+  if (mode === 'NDP_INCL_GST') label = `Cost (Incl. GST) +${percent}%`;
   else if (mode === 'MRP_MARKUP') label = `MRP +${percent}%`;
+  else if (mode === 'MRP_MARKUP_RS') label = `MRP +₹${fixedAmount !== null ? fixedAmount : percent}`;
   else if (mode === 'FIXED_PRICE') label = `Fixed ₹${fixedAmount}`;
-  else if (mode === 'FIXED_PROFIT') label = `+₹${fixedAmount} Profit`;
-  if (bracketName) label = `${bracketName} (${label})`;
+  else if (mode === 'FIXED_PROFIT') label = `Cost +₹${fixedAmount}`;
+  if (bracketName) label = `${bracketName}`;
 
   return {
     ...item,
     tip,
+    msp: tip,
+    hasCost,
     ndpIncludesGst,
+    marginWarning,
     pricingRule: {
       mode,
       percent,
@@ -279,6 +302,36 @@ function calculateItemPricing(item, settings) {
     profitPercentOnCost,
     profitPercentOnMRP
   };
+}
+
+function calculateMasterItemMsp(item) {
+  const ndp = Number(item.ndp) || 0;
+  const gstRate = parseFloat(String(item.gst || '0').replace('%', '')) || 0;
+  const ndpIncludesGst = Boolean(item.ndpIncludesGst);
+  const tip = ndpIncludesGst
+    ? Number(ndp.toFixed(2))
+    : Number((ndp * (1 + gstRate / 100)).toFixed(2));
+  return {
+    ...item,
+    tip,
+    msp: tip,
+    hasCost: tip > 0,
+    ndpIncludesGst,
+    marginWarning: false,
+    pricingRule: null,
+    sellingPriceExclTax: null,
+    taxAmount: 0,
+    finalPriceWithTax: null,
+    profitAmount: null,
+    profitPercentOnCost: 0,
+    profitPercentOnMRP: 0
+  };
+}
+
+function calculateMasterOrRegular(item, settings) {
+  return item && item.isRegularlySold
+    ? calculateItemPricing(item, settings)
+    : calculateMasterItemMsp(item);
 }
 
 /**
@@ -324,8 +377,8 @@ function loadData() {
     if (!Array.isArray(db.settings.profitBrackets) || db.settings.profitBrackets.length === 0) {
       db.settings.profitBrackets = [...DEFAULT_SETTINGS.profitBrackets];
     }
-    // Exact price default: do not round off values
-    if (!db.settings.rounding || db.settings.rounding === 'round_1') {
+    // Exact price default: do not round off values when unset (preserve explicit round_1 if chosen)
+    if (!db.settings.rounding) {
       db.settings.rounding = 'none';
     }
     db.partReplacements = db.partReplacements || {};
@@ -700,30 +753,51 @@ function resolveSyncFields(syncFields) {
  */
 function ingestParsedPDF(parsedResult, customSettings, options = {}) {
   const db = loadData();
-  const settings = customSettings || db.settings;
+  // Never overwrite entire db.settings with a potentially stale frontend snapshot
+  const settings = { ...(db.settings || DEFAULT_SETTINGS) };
+  if (customSettings && typeof customSettings === 'object') {
+    if (customSettings.calculationMode) settings.calculationMode = normalizeMode(customSettings.calculationMode);
+    if (customSettings.defaultProfitPercent !== undefined && !Number.isNaN(Number(customSettings.defaultProfitPercent))) {
+      settings.defaultProfitPercent = Number(customSettings.defaultProfitPercent);
+    }
+    if (customSettings.rounding) settings.rounding = customSettings.rounding;
+  }
   settings.calculationMode = normalizeMode(settings.calculationMode);
 
   // Create automatic backup before modification
   const backupInfo = createBackup(db, 'pre_import');
 
   const existingProducts = db.products || {};
-  const existingLookup = buildSkuLookupIndex(existingProducts);
+  const targetBrand = (options.brand && String(options.brand).trim()) || 'MG India';
+  // Scope matching to targetBrand (matching comparePriceLists) so another brand's identical SKU is never silently overwritten/rebranded
+  const brandExistingProducts = {};
+  for (const [k, v] of Object.entries(existingProducts)) {
+    if ((v?.brand || 'MG India').toLowerCase() === targetBrand.toLowerCase()) {
+      brandExistingProducts[k] = v;
+    }
+  }
+  const existingLookup = buildSkuLookupIndex(brandExistingProducts);
   const syncFields = resolveSyncFields(options.syncFields);
   const newProducts = {};
   let newCount = 0;
   let priceChangeCount = 0;
   let unchangedCount = 0;
   let keptOldCount = 0;
+  let duplicateRowsSkipped = 0;
 
   const now = new Date().toISOString();
   const processedExistingKeys = new Set();
   const newCodesSet = new Set();
+  const seenUploadCodes = new Set();
   const keepExistingPriceSet = new Set((options.keepExistingPriceCodes || []).map(c => normalizeSkuKey(c)));
   const resetFixedOverrideSet = new Set((options.resetFixedPriceCodes || []).map(c => normalizeSkuKey(c)));
   const mergedOldCodesToRemove = new Set();
 
-  // Determine brand for this import batch
-  const targetBrand = (options.brand && String(options.brand).trim()) || 'MG India';
+  // Determine explicit batch ndpIncludesGst override if supplied under either option name
+  const batchNdpInclOverride = options.ndpIncludesGst !== undefined
+    ? Boolean(options.ndpIncludesGst)
+    : (options.ndpAlreadyInclGst !== undefined ? Boolean(options.ndpAlreadyInclGst) : undefined);
+
   db.settings = settings;
   db.settings.brandRules = db.settings.brandRules || {};
   if (options.brandRule && options.brandRule.mode) {
@@ -778,9 +852,21 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
   const removeDiscontinuedFromRegular = Boolean(options.removeDiscontinuedFromRegular);
   const uploadBracketOverride = options.regularBracketOverride || null;
 
-  for (const rawItem of parsedResult.items) {
+  // Deduplicate duplicate part codes within the same uploaded file (keep latest occurrence)
+  const dedupedItemsMap = new Map();
+  for (const rawItem of (parsedResult.items || [])) {
     const rawCodeNorm = normalizeSkuKey(rawItem.partCode);
     if (!rawCodeNorm) continue;
+    if (dedupedItemsMap.has(rawCodeNorm)) duplicateRowsSkipped++;
+    dedupedItemsMap.set(rawCodeNorm, rawItem);
+  }
+  const dedupedItems = Array.from(dedupedItemsMap.values());
+
+  for (const rawItem of dedupedItems) {
+    const rawCodeNorm = normalizeSkuKey(rawItem.partCode);
+    if (!rawCodeNorm) continue;
+    if (seenUploadCodes.has(rawCodeNorm)) continue;
+    seenUploadCodes.add(rawCodeNorm);
 
     // Check if this uploaded item maps from an Old SKU or matches existing SKU (case-insensitive / space-insensitive)
     const itemOldSku = rawItem.oldSku ? normalizeSkuKey(rawItem.oldSku) : null;
@@ -789,7 +875,7 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
     const code = matchedEntry ? matchedEntry.key : rawCodeNorm;
     let matchedOldProduct = null;
 
-    if (itemOldSku && itemOldSku !== code) {
+    if (syncFields.oldSku && itemOldSku && itemOldSku !== code) {
       const oldHit = lookupProductEntry(existingLookup, itemOldSku);
       if (oldHit) {
         matchedOldProduct = oldHit.item;
@@ -823,6 +909,7 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
       preservedOverride = null; // User opted to reset fixed price back to brand rule
     }
     let preservedRegularlySold = existing ? Boolean(existing.isRegularlySold) : false;
+    let keptOldThisItem = false;
 
     if (!existing) {
       newCount++;
@@ -838,6 +925,7 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
       if (keepOldPrice) {
         // User explicitly chose to keep existing price instead of updating to new file's price
         keptOldCount++;
+        keptOldThisItem = true;
         item.ndp = existing.ndp;
         item.mrp = existing.mrp;
         item.gst = existing.gst || item.gst;
@@ -846,8 +934,9 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
       } else {
         const ndpChanged = existing.ndp !== item.ndp;
         const mrpChanged = existing.mrp !== item.mrp;
+        const gstChanged = syncFields.gst && normalizeGstLabel(existing.gst) !== normalizeGstLabel(item.gst);
 
-        if (ndpChanged || mrpChanged) {
+        if (ndpChanged || mrpChanged || gstChanged) {
           priceChangeCount++;
           const ndpDiff = item.ndp - existing.ndp;
           const ndpPct = existing.ndp > 0 ? Number(((ndpDiff / existing.ndp) * 100).toFixed(1)) : 0;
@@ -863,6 +952,9 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
             newMrp: item.mrp,
             mrpDiff,
             mrpPct,
+            oldGst: existing.gst,
+            newGst: item.gst,
+            gstChanged,
             changedAt: now
           };
 
@@ -872,6 +964,7 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
             sourceFile: parsedResult.metadata?.filename || 'Supplier Update',
             ndp: existing.ndp,
             mrp: existing.mrp,
+            gst: existing.gst,
             sellingPrice: existing.finalPriceWithTax || existing.sellingPriceExclTax
           });
           item.priceHistory = historyTimeline.slice(0, 20);
@@ -924,9 +1017,11 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
             ...(item.customFields || {})
           }
         : { ...(existing?.customFields || {}) },
-      ndpIncludesGst: !syncFields.ndp
+      ndpIncludesGst: (keptOldThisItem || (existing && !syncFields.ndp))
         ? Boolean(existing?.ndpIncludesGst)
-        : (options.ndpIncludesGst !== undefined ? Boolean(options.ndpIncludesGst) : Boolean(existing?.ndpIncludesGst)),
+        : (batchNdpInclOverride !== undefined
+            ? batchNdpInclOverride
+            : (rawItem.ndpIncludesGst !== undefined ? Boolean(rawItem.ndpIncludesGst) : Boolean(existing?.ndpIncludesGst))),
       isRegularlySold: preservedRegularlySold,
       pricingOverride: preservedOverride,
       previousPartCodes,
@@ -938,7 +1033,7 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
       delete merged.customFields;
     }
 
-    const calculated = calculateItemPricing(merged, settings);
+    const calculated = calculateMasterOrRegular(merged, settings);
     newProducts[code] = calculated;
   }
 
@@ -954,12 +1049,12 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
         if (removeDiscontinuedFromRegular) {
           isRegular = false;
         }
-        newProducts[code] = {
+        newProducts[code] = calculateMasterOrRegular({
           ...item,
           isRegularlySold: isRegular,
-          isDiscontinued: Boolean(options.keepDiscontinuedInCatalog),
+          isDiscontinued: true,
           updatedAt: now
-        };
+        }, settings);
       }
     }
   }
@@ -1053,6 +1148,7 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
 
   const newProducts = [];
   const priceChangedProducts = [];
+  const gstChangedProducts = [];
   const fixedPriceAlerts = [];
   const discontinuedProducts = [];
   const unchangedProducts = [];
@@ -1065,6 +1161,10 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
     const code = matchedEntry ? matchedEntry.key : rawCodeNorm;
     if (matchedEntry) matchedExistingKeys.add(matchedEntry.key);
 
+    const batchNdpIncl = options?.ndpIncludesGst !== undefined
+      ? Boolean(options.ndpIncludesGst)
+      : (options?.ndpAlreadyInclGst !== undefined ? Boolean(options.ndpAlreadyInclGst) : undefined);
+
     const item = {
       ...rawItem,
       partCode: code,
@@ -1073,13 +1173,23 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
       description: existing && !syncFields.description ? existing.description : rawItem.description,
       gst: existing && !syncFields.gst ? existing.gst : rawItem.gst,
       hsn: existing && !syncFields.hsn ? existing.hsn : rawItem.hsn,
-      warranty: existing && !syncFields.warranty ? existing.warranty : rawItem.warranty
+      warranty: existing && !syncFields.warranty ? existing.warranty : rawItem.warranty,
+      ndpIncludesGst: existing && !syncFields.ndp
+        ? Boolean(existing.ndpIncludesGst)
+        : (batchNdpIncl !== undefined
+            ? batchNdpIncl
+            : (rawItem.ndpIncludesGst !== undefined ? Boolean(rawItem.ndpIncludesGst) : Boolean(existing?.ndpIncludesGst))),
+      isRegularlySold: existing ? Boolean(existing.isRegularlySold) : false,
+      pricingOverride: existing ? (existing.pricingOverride || null) : null
     };
 
     const itemSettings = targetBrand
       ? { ...settings, brandRules: settings.brandRules }
       : settings;
-    const calculated = calculateItemPricing({ ...item, brand: item.brand || targetBrand || 'MG India' }, itemSettings);
+    const itemWithBrand = { ...item, brand: item.brand || existing?.brand || targetBrand || 'MG India' };
+    const calculated = itemWithBrand.isRegularlySold
+      ? calculateItemPricing(itemWithBrand, itemSettings)
+      : calculateMasterItemMsp(itemWithBrand);
 
     if (!existing) {
       newProducts.push({
@@ -1090,28 +1200,82 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
     } else {
       const ndpChanged = syncFields.ndp && existing.ndp !== item.ndp;
       const mrpChanged = syncFields.mrp && existing.mrp !== item.mrp;
+      const oldGstNorm = normalizeGstLabel(existing.gst);
+      const newGstNorm = normalizeGstLabel(item.gst);
+      const gstChanged = syncFields.gst && oldGstNorm !== newGstNorm;
+
+      const oldMsp = Number(existing.msp ?? existing.tip ?? (
+        existing.ndpIncludesGst
+          ? Number(existing.ndp || 0)
+          : Number(((Number(existing.ndp || 0)) * (1 + normalizeGstNumber(existing.gst) / 100)).toFixed(2))
+      ));
+      const newMsp = Number(calculated.msp ?? calculated.tip ?? 0);
+      const previousFinal = Number(existing.finalPriceWithTax ?? 0);
       const isFixedOverride = Boolean(
         existing.pricingOverride &&
         (existing.pricingOverride.mode === 'FIXED_PRICE' || existing.pricingOverride.mode === 'FIXED_PROFIT')
       );
+
+      // Preserve existing fixed selling price when computing profit impact unless user overrides
+      const effectiveNewSell = !existing.isRegularlySold
+        ? 0
+        : isFixedOverride && existing.pricingOverride.mode === 'FIXED_PRICE'
+          ? previousFinal
+          : Number(calculated.finalPriceWithTax ?? 0);
+      const previousProfit = (existing.isRegularlySold && previousFinal > 0 && oldMsp > 0) ? Number((previousFinal - oldMsp).toFixed(2)) : 0;
+      const newProfit = (existing.isRegularlySold && effectiveNewSell > 0 && newMsp > 0) ? Number((effectiveNewSell - newMsp).toFixed(2)) : 0;
+      const profitDiff = Number((newProfit - previousProfit).toFixed(2));
+      const marginDropped = Boolean(existing.isRegularlySold && previousFinal > 0 && newProfit < previousProfit - 0.01);
+      const belowMspAlert = Boolean(existing.isRegularlySold && effectiveNewSell > 0 && newMsp > 0 && effectiveNewSell < newMsp);
 
       if (isFixedOverride) {
         fixedPriceAlerts.push({
           partCode: code,
           description: existing.description || item.description,
           brand: existing.brand || targetBrand || 'MG India',
+          isRegularlySold: Boolean(existing.isRegularlySold),
           fixedMode: existing.pricingOverride.mode,
           fixedValue: existing.pricingOverride.value,
+          previousGst: oldGstNorm,
+          newGst: newGstNorm,
+          gstChanged,
           previousNdp: existing.ndp,
           newNdp: item.ndp,
+          oldMsp,
+          newMsp,
           previousMrp: existing.mrp,
           newMrp: item.mrp,
           previousFinalPrice: existing.finalPriceWithTax,
-          wouldBecomeWithBrandRule: calculated.finalPriceWithTax
+          wouldBecomeWithBrandRule: calculated.finalPriceWithTax,
+          previousProfit,
+          newProfit,
+          profitDiff,
+          marginDropped,
+          belowMspAlert
         });
       }
 
-      if (ndpChanged || mrpChanged || isFixedOverride) {
+      if (gstChanged) {
+        gstChangedProducts.push({
+          partCode: code,
+          description: existing.description || item.description,
+          brand: existing.brand || targetBrand || 'MG India',
+          isRegularlySold: Boolean(existing.isRegularlySold),
+          previousGst: oldGstNorm,
+          newGst: newGstNorm,
+          oldMsp,
+          newMsp,
+          previousFinalPrice: existing.finalPriceWithTax,
+          newFinalPrice: effectiveNewSell,
+          previousProfit,
+          newProfit,
+          profitDiff,
+          marginDropped,
+          belowMspAlert
+        });
+      }
+
+      if (ndpChanged || mrpChanged || gstChanged || isFixedOverride) {
         const ndpDiff = item.ndp - existing.ndp;
         const ndpPct = existing.ndp > 0 ? Number(((ndpDiff / existing.ndp) * 100).toFixed(1)) : 0;
         const mrpDiff = item.mrp - existing.mrp;
@@ -1124,6 +1288,11 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
           isFixedOverride,
           fixedMode: isFixedOverride ? existing.pricingOverride.mode : null,
           fixedValue: isFixedOverride ? existing.pricingOverride.value : null,
+          previousGst: oldGstNorm,
+          newGst: newGstNorm,
+          gstChanged,
+          oldMsp,
+          newMsp,
           previousNdp: existing.ndp,
           oldNdp: existing.ndp,
           newNdp: item.ndp,
@@ -1131,6 +1300,12 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
           oldMrp: existing.mrp,
           newMrp: item.mrp,
           previousFinalPrice: existing.finalPriceWithTax,
+          newFinalPrice: effectiveNewSell,
+          previousProfit,
+          newProfit,
+          profitDiff,
+          marginDropped,
+          belowMspAlert,
           existingOverride: existing.pricingOverride || null,
           ndpDiff,
           ndpPct,
@@ -1163,18 +1338,21 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
     success: true,
     totalNewCount: newProducts.length,
     totalPriceChangedCount: priceChangedProducts.length,
+    totalGstChangedCount: gstChangedProducts.length,
     fixedPriceAlertsCount: fixedPriceAlerts.length,
     totalDiscontinuedCount: discontinuedProducts.length,
     unchangedCount,
     summary: {
       newCount: newProducts.length,
       changedCount: priceChangedProducts.length,
+      gstChangedCount: gstChangedProducts.length,
       fixedPriceAlertsCount: fixedPriceAlerts.length,
       discontinuedCount: discontinuedProducts.length,
       unchangedCount
     },
     newProducts,
     priceChangedProducts,
+    gstChangedProducts,
     fixedPriceAlerts,
     discontinuedProducts,
     unchangedProducts
@@ -1215,11 +1393,19 @@ function compareBackups(filenameA, filenameB = null) {
  */
 function recalculateAll(newSettings) {
   const db = loadData();
-  db.settings = { ...db.settings, ...newSettings };
+  const safeUpdates = { ...(newSettings || {}) };
+  delete safeUpdates.ownerPin;
+  delete safeUpdates.workerPin;
+  delete safeUpdates.masterBackupPassword;
+  delete safeUpdates.gemini;
+  delete safeUpdates.hasOwnerPin;
+  delete safeUpdates.hasWorkerPin;
+  delete safeUpdates.hasMasterBackupPassword;
+  db.settings = { ...db.settings, ...safeUpdates };
 
   const updatedProducts = {};
   for (const [code, item] of Object.entries(db.products)) {
-    updatedProducts[code] = calculateItemPricing(item, db.settings);
+    updatedProducts[code] = calculateMasterOrRegular(item, db.settings);
   }
 
   db.products = updatedProducts;
@@ -1232,16 +1418,18 @@ function recalculateAll(newSettings) {
  */
 function updateItemOverride(partCode, overrideConfig) {
   const db = loadData();
-  if (!db.products[partCode]) {
+  const idx = buildSkuLookupIndex(db.products || {});
+  const hit = lookupProductEntry(idx, normalizeSkuKey(partCode));
+  if (!hit) {
     throw new Error(`Product ${partCode} not found`);
   }
 
-  db.products[partCode].pricingOverride = overrideConfig; // null to reset
-  db.products[partCode] = calculateItemPricing(db.products[partCode], db.settings);
-  db.products[partCode].updatedAt = new Date().toISOString();
+  db.products[hit.key].pricingOverride = overrideConfig; // null to reset
+  db.products[hit.key] = calculateMasterOrRegular(db.products[hit.key], db.settings);
+  db.products[hit.key].updatedAt = new Date().toISOString();
 
   saveData(db);
-  return db.products[partCode];
+  return db.products[hit.key];
 }
 
 /**
@@ -1250,10 +1438,12 @@ function updateItemOverride(partCode, overrideConfig) {
  */
 function updateItemDetails(partCode, updates) {
   const db = loadData();
-  const code = String(partCode || '').trim().toUpperCase();
-  if (!db.products[code]) {
-    throw new Error(`Product ${code} not found`);
+  const idx = buildSkuLookupIndex(db.products || {});
+  const hit = lookupProductEntry(idx, normalizeSkuKey(partCode));
+  if (!hit) {
+    throw new Error(`Product ${partCode} not found`);
   }
+  const code = hit.key;
 
   const now = new Date().toISOString();
   const originalBrand = db.products[code].brand || 'MG India';
@@ -1306,10 +1496,10 @@ function updateItemDetails(partCode, updates) {
     else delete item.customFields;
   }
   if (updates.ndp !== undefined && !isNaN(Number(updates.ndp))) {
-    item.ndp = Number(updates.ndp);
+    item.ndp = Math.max(0, Number(updates.ndp));
   }
   if (updates.mrp !== undefined && !isNaN(Number(updates.mrp))) {
-    item.mrp = Number(updates.mrp);
+    item.mrp = Math.max(0, Number(updates.mrp));
   }
   if (updates.ndpIncludesGst !== undefined) {
     item.ndpIncludesGst = Boolean(updates.ndpIncludesGst);
@@ -1325,16 +1515,22 @@ function updateItemDetails(partCode, updates) {
 
   // Handle SKU Rename -> Merge into single product with Old SKU tag
   let targetCode = code;
-  const requestedNewCode = updates.newPartCode ? String(updates.newPartCode).trim().toUpperCase() : code;
+  const requestedNewCode = updates.newPartCode ? normalizeSkuKey(updates.newPartCode) : code;
   if (requestedNewCode && requestedNewCode !== code) {
     targetCode = requestedNewCode;
     const prevTarget = db.products[targetCode];
+    if (prevTarget && !updates.allowMerge) {
+      const err = new Error(`Part Code "${targetCode}" already exists. Confirm merge before renaming.`);
+      err.statusCode = 409;
+      throw err;
+    }
     item.partCode = targetCode;
     item.previousPartCodes = Array.from(new Set([
       ...(prevTarget?.previousPartCodes || []),
       ...(item.previousPartCodes || []),
       code
     ])).filter(c => c !== targetCode);
+    if (prevTarget && prevTarget.isRegularlySold) item.isRegularlySold = true;
 
     // Record supersession mapping
     db.partReplacements = db.partReplacements || {};
@@ -1362,7 +1558,7 @@ function updateItemDetails(partCode, updates) {
   }
 
   item.updatedAt = now;
-  const calculated = calculateItemPricing(item, db.settings);
+  const calculated = calculateMasterOrRegular(item, db.settings);
   db.products[targetCode] = calculated;
 
   // Carry changes to similar items if requested ('BRAND_HSN' or 'BRAND')
@@ -1384,7 +1580,7 @@ function updateItemDetails(partCode, updates) {
         if (carryFields.includes('brand')) otherItem.brand = calculated.brand;
         if (carryFields.includes('ndpIncludesGst')) otherItem.ndpIncludesGst = calculated.ndpIncludesGst;
         otherItem.updatedAt = now;
-        db.products[otherCode] = calculateItemPricing(otherItem, db.settings);
+        db.products[otherCode] = calculateMasterOrRegular(otherItem, db.settings);
         carriedCount++;
       }
     }
@@ -1399,23 +1595,31 @@ function updateItemDetails(partCode, updates) {
  */
 function addProductManual(productData) {
   const db = loadData();
-  const code = String(productData.partCode || '').trim().toUpperCase();
+  const code = normalizeSkuKey(productData.partCode);
   if (!code) throw new Error('Part Code is required');
+  if (db.products && db.products[code] && !productData.allowOverwrite) {
+    const err = new Error(`Part Code "${code}" already exists in the catalog. Use Edit to modify it.`);
+    err.statusCode = 409;
+    throw err;
+  }
 
   const now = new Date().toISOString();
   const rawGst = String(productData.gst || '18%').trim();
   const formattedGst = rawGst.endsWith('%') ? rawGst : `${rawGst}%`;
   const previousPartCodes = Array.isArray(productData.previousPartCodes)
-    ? Array.from(new Set(productData.previousPartCodes.map(c => String(c).trim().toUpperCase()).filter(c => c && c !== code)))
-    : (productData.oldSku ? [String(productData.oldSku).trim().toUpperCase()].filter(c => c && c !== code) : []);
+    ? Array.from(new Set(productData.previousPartCodes.map(c => normalizeSkuKey(c)).filter(c => c && c !== code)))
+    : (productData.oldSku ? [normalizeSkuKey(productData.oldSku)].filter(c => c && c !== code) : []);
+
+  const ndpVal = Math.max(0, Number(productData.ndp) || 0);
+  const mrpVal = Math.max(0, Number(productData.mrp) || 0);
 
   const rawItem = {
     partCode: code,
     description: String(productData.description || 'Automotive Spare Part').trim(),
     hsn: String(productData.hsn || '84329090').trim(),
     gst: formattedGst,
-    ndp: Number(productData.ndp) || 0,
-    mrp: Number(productData.mrp) || 0,
+    ndp: ndpVal,
+    mrp: mrpVal,
     warranty: productData.warranty ? String(productData.warranty).trim() : undefined,
     location: productData.location ? String(productData.location).trim() : undefined,
     category: productData.category ? String(productData.category).trim() : undefined,
@@ -1437,16 +1641,18 @@ function addProductManual(productData) {
     db.customBrands.push(rawItem.brand);
   }
 
-  let calculated = calculateItemPricing(rawItem, db.settings);
-  if (!(rawItem.mrp > 0) && calculated.finalPriceWithTax > 0) {
+  let calculated = calculateMasterOrRegular(rawItem, db.settings);
+  if (rawItem.isRegularlySold && !(rawItem.mrp > 0) && calculated.finalPriceWithTax > 0) {
     const derivedMrp = calculated.finalPriceWithTax;
     const nextItem = {
       ...rawItem,
       mrp: derivedMrp,
-      // Avoid double-marking up the auto-derived Cost+GST+Profit MRP if active rule was MRP_MARKUP
+      // Avoid double-marking up the auto-derived Cost+GST+Profit MRP if active rule was MRP_MARKUP / MRP_MARKUP_RS
       pricingOverride: calculated.pricingRule?.mode === 'MRP_MARKUP'
         ? { mode: 'TIP_MARKUP', value: Number(calculated.pricingRule.percent) || 0 }
-        : rawItem.pricingOverride
+        : calculated.pricingRule?.mode === 'MRP_MARKUP_RS'
+          ? { mode: 'FIXED_PROFIT', value: Number(calculated.pricingRule.fixedAmount) || 0 }
+          : rawItem.pricingOverride
     };
     calculated = calculateItemPricing(nextItem, db.settings);
   }
@@ -1490,17 +1696,27 @@ function addBrand(brandName, category = '') {
  */
 function deleteProduct(partCode) {
   const db = loadData();
-  const code = String(partCode || '').trim().toUpperCase();
-  if (!db.products[code]) {
-    throw new Error(`Product ${code} not found`);
+  const idx = buildSkuLookupIndex(db.products || {});
+  const hit = lookupProductEntry(idx, normalizeSkuKey(partCode));
+  if (!hit) {
+    throw new Error(`Product ${partCode} not found`);
   }
+  const code = hit.key;
   delete db.products[code];
+  if (db.partReplacements) {
+    for (const [oldK, info] of Object.entries(db.partReplacements)) {
+      if (oldK === code || info?.newPartCode === code) delete db.partReplacements[oldK];
+    }
+  }
+  if (Array.isArray(db.partHistoryRecords)) {
+    db.partHistoryRecords = db.partHistoryRecords.filter(r => r.oldPartCode !== code && r.newPartCode !== code);
+  }
   saveData(db);
   return { success: true, partCode: code };
 }
 
 /**
- * Deletes multiple products (or the entire Master Catalog when clearAll=true).
+ * Deletes multiple products (or the entire Master Catalog when clearAll = true).
  */
 function deleteProductsBulk(partCodes = [], clearAll = false) {
   const db = loadData();
@@ -1509,12 +1725,26 @@ function deleteProductsBulk(partCodes = [], clearAll = false) {
     deletedCount = Object.keys(db.products || {}).length;
     db.products = {};
     db.partReplacements = {};
+    db.partHistoryRecords = [];
   } else {
+    const deletedSet = new Set();
+    const idx = buildSkuLookupIndex(db.products || {});
     for (const rawCode of partCodes) {
-      const code = String(rawCode || '').trim().toUpperCase();
-      if (db.products[code]) {
-        delete db.products[code];
+      const hit = lookupProductEntry(idx, normalizeSkuKey(rawCode));
+      if (hit && db.products[hit.key]) {
+        delete db.products[hit.key];
+        deletedSet.add(hit.key);
         deletedCount++;
+      }
+    }
+    if (deletedSet.size > 0) {
+      if (db.partReplacements) {
+        for (const [oldK, info] of Object.entries(db.partReplacements)) {
+          if (deletedSet.has(oldK) || deletedSet.has(info?.newPartCode)) delete db.partReplacements[oldK];
+        }
+      }
+      if (Array.isArray(db.partHistoryRecords)) {
+        db.partHistoryRecords = db.partHistoryRecords.filter(r => !deletedSet.has(r.oldPartCode) && !deletedSet.has(r.newPartCode));
       }
     }
   }
@@ -1553,30 +1783,67 @@ function deleteBrand(brandName, action = 'REASSIGN', targetBrand = 'MG India') {
 /**
  * Moves selected items into Store Regular List ("main list") with chosen Brand and Profit Bracket/Rule.
  */
-function applyBracketToRegular({ partCodes = [], brand = null, override = null }) {
+function applyBracketToRegular({ partCodes = [], brand = null, override = null, saveBrandRule = false }) {
   const db = loadData();
+  db.settings = db.settings || { ...DEFAULT_SETTINGS };
+  db.settings.brandRules = db.settings.brandRules || {};
+  db.customBrands = db.customBrands || [];
   const now = new Date().toISOString();
   let updatedCount = 0;
+  const updatedBrands = new Set();
 
+  const canSaveAsBrandRule = Boolean(
+    saveBrandRule &&
+    override &&
+    override.mode &&
+    !['FIXED_PRICE', 'FIXED_PROFIT', 'MRP_MARKUP_RS'].includes(normalizeMode(override.mode))
+  );
+
+  const idx = buildSkuLookupIndex(db.products || {});
   for (const rawCode of partCodes) {
-    const code = String(rawCode || '').trim().toUpperCase();
-    if (db.products[code]) {
+    const hit = lookupProductEntry(idx, normalizeSkuKey(rawCode));
+    if (hit && db.products[hit.key]) {
+      const code = hit.key;
       const item = db.products[code];
       item.isRegularlySold = true;
       if (brand && String(brand).trim()) {
         item.brand = String(brand).trim();
       }
-      if (override !== undefined) {
-        item.pricingOverride = override; // null resets to Store Global Rule
+      const effBrand = String(item.brand || 'MG India').trim();
+      if (!db.customBrands.some(b => b.toLowerCase() === effBrand.toLowerCase())) {
+        db.customBrands.push(effBrand);
       }
+
+      if (canSaveAsBrandRule) {
+        db.settings.brandRules[effBrand] = {
+          mode: normalizeMode(override.mode),
+          profitPercent: Number(override.value) || 0
+        };
+        item.pricingOverride = null; // Inherit brand-wise rule dynamically
+        updatedBrands.add(effBrand.toLowerCase());
+      } else if (override !== undefined) {
+        item.pricingOverride = override; // null resets to Store/Brand Rule
+      }
+
       item.updatedAt = now;
       db.products[code] = calculateItemPricing(item, db.settings);
       updatedCount++;
     }
   }
 
+  // Re-evaluate only other Regular Store items that INHERIT the brand rule (never wipe custom overrides!)
+  if (canSaveAsBrandRule && updatedBrands.size > 0) {
+    for (const [pCode, prod] of Object.entries(db.products)) {
+      if (!prod?.isRegularlySold) continue;
+      const pBrand = String(prod.brand || 'MG India').trim().toLowerCase();
+      if (!updatedBrands.has(pBrand)) continue;
+      if (prod.pricingOverride && prod.pricingOverride.mode && prod.pricingOverride.mode !== 'GLOBAL') continue;
+      db.products[pCode] = calculateItemPricing(prod, db.settings);
+    }
+  }
+
   saveData(db);
-  return { success: true, updatedCount };
+  return { success: true, updatedCount, settings: db.settings };
 }
 
 /**
@@ -1584,11 +1851,13 @@ function applyBracketToRegular({ partCodes = [], brand = null, override = null }
  */
 function bulkUpdateOverrides(partCodes, overrideConfig) {
   const db = loadData();
-  for (const code of partCodes) {
-    if (db.products[code]) {
-      db.products[code].pricingOverride = overrideConfig;
-      db.products[code] = calculateItemPricing(db.products[code], db.settings);
-      db.products[code].updatedAt = new Date().toISOString();
+  const idx = buildSkuLookupIndex(db.products || {});
+  for (const rawCode of partCodes) {
+    const hit = lookupProductEntry(idx, normalizeSkuKey(rawCode));
+    if (hit && db.products[hit.key]) {
+      db.products[hit.key].pricingOverride = overrideConfig;
+      db.products[hit.key] = calculateMasterOrRegular(db.products[hit.key], db.settings);
+      db.products[hit.key].updatedAt = new Date().toISOString();
     }
   }
   saveData(db);
@@ -1646,7 +1915,7 @@ function bulkUpdateItems(partCodes = [], updates = {}) {
       if (cleanCategory && cleanCategory !== '__CLEAR__') db.products[target].category = cleanCategory;
       else delete db.products[target].category;
     }
-    db.products[target] = calculateItemPricing(db.products[target], db.settings);
+    db.products[target] = calculateMasterOrRegular(db.products[target], db.settings);
     db.products[target].updatedAt = now;
     updatedCount++;
   }
@@ -1702,7 +1971,7 @@ function renameBrand(oldBrand, newBrand) {
     if (b.toLowerCase() === oldClean.toLowerCase()) {
       item.brand = newClean;
       item.updatedAt = now;
-      db.products[code] = calculateItemPricing(item, db.settings);
+      db.products[code] = calculateMasterOrRegular(item, db.settings);
       updatedCount++;
     }
   }
@@ -1715,8 +1984,13 @@ function renameBrand(oldBrand, newBrand) {
  * Restores database from a backup file.
  */
 function restoreFromBackup(backupFilename) {
-  const backupPath = path.join(BACKUPS_DIR, backupFilename);
-  if (!fs.existsSync(backupPath)) {
+  const safeName = path.basename(String(backupFilename || '').trim());
+  if (!safeName || !safeName.toLowerCase().endsWith('.json')) {
+    throw new Error('Invalid backup filename');
+  }
+  const backupPath = path.resolve(BACKUPS_DIR, safeName);
+  const resolvedDir = path.resolve(BACKUPS_DIR);
+  if (!backupPath.startsWith(resolvedDir + path.sep) || !fs.existsSync(backupPath)) {
     throw new Error('Backup file does not exist');
   }
 
@@ -1726,6 +2000,9 @@ function restoreFromBackup(backupFilename) {
 
   const raw = fs.readFileSync(backupPath, 'utf8');
   const restoredDb = JSON.parse(raw);
+  if (!restoredDb || typeof restoredDb !== 'object' || Array.isArray(restoredDb)) {
+    throw new Error('Backup file is corrupted or not a valid database object');
+  }
   saveData(restoredDb);
   return restoredDb;
 }
@@ -1735,15 +2012,19 @@ function restoreFromBackup(backupFilename) {
  */
 function toggleRegularlySold(partCode, isRegularlySold) {
   const db = loadData();
-  if (!db.products[partCode]) {
+  const idx = buildSkuLookupIndex(db.products || {});
+  const hit = lookupProductEntry(idx, normalizeSkuKey(partCode));
+  if (!hit) {
     throw new Error(`Product ${partCode} not found`);
   }
-  db.products[partCode].isRegularlySold = typeof isRegularlySold === 'boolean'
+  const code = hit.key;
+  db.products[code].isRegularlySold = typeof isRegularlySold === 'boolean'
     ? isRegularlySold
-    : !db.products[partCode].isRegularlySold;
-  db.products[partCode].updatedAt = new Date().toISOString();
+    : !db.products[code].isRegularlySold;
+  db.products[code] = calculateMasterOrRegular(db.products[code], db.settings);
+  db.products[code].updatedAt = new Date().toISOString();
   saveData(db);
-  return db.products[partCode];
+  return db.products[code];
 }
 
 /**
@@ -1751,11 +2032,14 @@ function toggleRegularlySold(partCode, isRegularlySold) {
  */
 function bulkSetRegularlySold(partCodes, isRegularlySold = true) {
   const db = loadData();
+  const idx = buildSkuLookupIndex(db.products || {});
   let updatedCount = 0;
-  for (const code of partCodes) {
-    if (db.products[code]) {
-      db.products[code].isRegularlySold = Boolean(isRegularlySold);
-      db.products[code].updatedAt = new Date().toISOString();
+  for (const rawCode of partCodes) {
+    const hit = lookupProductEntry(idx, normalizeSkuKey(rawCode));
+    if (hit && db.products[hit.key]) {
+      db.products[hit.key].isRegularlySold = Boolean(isRegularlySold);
+      db.products[hit.key] = calculateMasterOrRegular(db.products[hit.key], db.settings);
+      db.products[hit.key].updatedAt = new Date().toISOString();
       updatedCount++;
     }
   }
@@ -1789,7 +2073,11 @@ function updateAuthPins(ownerPin, workerPin) {
   if (ownerPin) db.settings.ownerPin = String(ownerPin).trim();
   if (typeof workerPin === 'string') db.settings.workerPin = String(workerPin).trim();
   saveData(db);
-  return { success: true, ownerPin: db.settings.ownerPin, workerPin: db.settings.workerPin };
+  return {
+    success: true,
+    hasOwnerPin: Boolean(db.settings.ownerPin),
+    hasWorkerPin: Boolean(db.settings.workerPin)
+  };
 }
 
 /**
@@ -2044,16 +2332,19 @@ function getBrands() {
  */
 function updateItemBrand(partCode, brand) {
   const db = loadData();
-  if (db.products && db.products[partCode]) {
+  const idx = buildSkuLookupIndex(db.products || {});
+  const hit = lookupProductEntry(idx, normalizeSkuKey(partCode));
+  if (hit && db.products[hit.key]) {
+    const code = hit.key;
     const targetBrand = String(brand).trim();
-    db.products[partCode].brand = targetBrand;
+    db.products[code].brand = targetBrand;
     db.customBrands = db.customBrands || [];
     if (!db.customBrands.some(b => b.toLowerCase() === targetBrand.toLowerCase())) {
       db.customBrands.push(targetBrand);
     }
-    db.products[partCode] = calculateItemPricing(db.products[partCode], db.settings);
+    db.products[code] = calculateMasterOrRegular(db.products[code], db.settings);
     saveData(db);
-    return { success: true, item: db.products[partCode] };
+    return { success: true, item: db.products[code] };
   }
   return { success: false, error: 'Product not found' };
 }
@@ -2068,11 +2359,13 @@ function bulkUpdateBrands(partCodes, brand) {
   if (!db.customBrands.some(b => b.toLowerCase() === targetBrand.toLowerCase())) {
     db.customBrands.push(targetBrand);
   }
+  const idx = buildSkuLookupIndex(db.products || {});
   let updatedCount = 0;
-  for (const code of partCodes) {
-    if (db.products && db.products[code]) {
-      db.products[code].brand = targetBrand;
-      db.products[code] = calculateItemPricing(db.products[code], db.settings);
+  for (const rawCode of partCodes) {
+    const hit = lookupProductEntry(idx, normalizeSkuKey(rawCode));
+    if (hit && db.products[hit.key]) {
+      db.products[hit.key].brand = targetBrand;
+      db.products[hit.key] = calculateMasterOrRegular(db.products[hit.key], db.settings);
       updatedCount++;
     }
   }
@@ -2110,7 +2403,7 @@ function updateBrandRule(brandName, ruleConfig) {
   for (const [code, item] of Object.entries(db.products || {})) {
     const itemBrand = (item.brand || 'MG India').trim();
     if (itemBrand.toLowerCase() === cleanBrand.toLowerCase()) {
-      db.products[code] = calculateItemPricing(item, db.settings);
+      db.products[code] = calculateMasterOrRegular(item, db.settings);
       recalculatedCount++;
     }
   }
@@ -2152,6 +2445,88 @@ function ensureSettingListValue(db, settingKey, rawValue) {
   }
 }
 
+function findCatalogProductForInvoice(products, rawCode) {
+  const code = normalizeSkuKey(rawCode);
+  if (!code || !products) return null;
+  if (products[code]) return products[code];
+  const exactRaw = Object.values(products).find(p => normalizeSkuKey(p?.partCode) === code);
+  if (exactRaw) return exactRaw;
+  return Object.values(products).find(p =>
+    Array.isArray(p?.previousPartCodes) && p.previousPartCodes.some(old => normalizeSkuKey(old) === code)
+  ) || null;
+}
+
+function validateAndComputeInvoice(rawItems, products, { enforceMsp = true } = {}) {
+  const list = Array.isArray(rawItems) ? rawItems : [];
+  const normalizedItems = [];
+  const masterOnlySet = new Set();
+
+  for (const it of list) {
+    if (!it || typeof it !== 'object') continue;
+    const qty = Number(it.qty);
+    const rate = Number(it.rate);
+    if (Number.isNaN(qty) || qty <= 0) {
+      const err = new Error(`Invalid quantity (${it.qty}) for "${it.description || it.partCode || 'item'}". Quantity must be greater than 0.`);
+      err.statusCode = 400;
+      throw err;
+    }
+    if (Number.isNaN(rate) || rate < 0) {
+      const err = new Error(`Invalid rate (₹${it.rate}) for "${it.description || it.partCode || 'item'}". Rate cannot be negative.`);
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const catProd = findCatalogProductForInvoice(products, it.partCode);
+    const isMasterOnly = catProd ? !catProd.isRegularlySold : false;
+    const catMsp = catProd ? Number(catProd.msp ?? catProd.tip ?? 0) : 0;
+
+    if (enforceMsp && catMsp > 0 && rate < catMsp - 0.01) {
+      const err = new Error(
+        `Rate ₹${rate.toFixed(2)} for "${catProd.partCode || it.partCode}" is below MSP (₹${catMsp.toFixed(2)}). Increase rate to at least MSP.`
+      );
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const lineTotal = Number((qty * rate).toFixed(2));
+    const partCodeClean = String(it.partCode || '').trim().toUpperCase();
+    if (isMasterOnly && partCodeClean) masterOnlySet.add(partCodeClean);
+
+    const gstLabel = String(it.gst !== undefined && it.gst !== '' ? it.gst : (catProd?.gst || '18%')).trim();
+    const formattedGst = gstLabel.endsWith('%') ? gstLabel : `${gstLabel}%`;
+
+    normalizedItems.push({
+      ...it,
+      partCode: String(it.partCode || '').trim(),
+      qty,
+      rate: Number(rate.toFixed(2)),
+      gst: formattedGst,
+      total: lineTotal,
+      msp: catMsp > 0 ? catMsp : (Number(it.msp) || 0),
+      isMasterOnly
+    });
+  }
+
+  const grandTotal = Number(normalizedItems.reduce((acc, it) => acc + it.total, 0).toFixed(2));
+  const subtotal = Number(
+    normalizedItems.reduce((acc, it) => {
+      const pct = parseFloat(String(it.gst || '0').replace('%', '')) || 0;
+      return acc + (pct > 0 ? it.total / (1 + pct / 100) : it.total);
+    }, 0).toFixed(2)
+  );
+  const totalTax = Number((grandTotal - subtotal).toFixed(2));
+  const masterOnlyPartCodes = Array.from(masterOnlySet);
+
+  return {
+    items: normalizedItems,
+    subtotal,
+    totalTax,
+    grandTotal,
+    hasMasterOnlyItems: masterOnlyPartCodes.length > 0,
+    masterOnlyPartCodes
+  };
+}
+
 function createInvoice(invoiceData) {
   const db = loadData();
   db.invoices = db.invoices || [];
@@ -2159,7 +2534,9 @@ function createInvoice(invoiceData) {
   const docType = String(invoiceData.docType || 'BILL').toUpperCase() === 'ESTIMATE' ? 'ESTIMATE' : 'BILL';
   const requestedNum = String(invoiceData.invoiceNumber || '').trim().toUpperCase();
   if (requestedNum && db.invoices.some(inv => String(inv.invoiceNumber || '').trim().toUpperCase() === requestedNum)) {
-    throw new Error(`Bill / Estimate number "${requestedNum}" already exists.`);
+    const err = new Error(`Bill / Estimate number "${requestedNum}" already exists.`);
+    err.statusCode = 409;
+    throw err;
   }
   const invoiceNumber = requestedNum || nextDocNumber(db.invoices, docType);
   const now = new Date().toISOString();
@@ -2171,6 +2548,10 @@ function createInvoice(invoiceData) {
   const vehicleModel = (invoiceData.vehicleModel || '').trim();
   ensureSettingListValue(db, 'vehicleTypes', vehicleType);
   ensureSettingListValue(db, 'vehicleModels', vehicleModel);
+
+  const computed = validateAndComputeInvoice(invoiceData.items, db.products, {
+    enforceMsp: !Boolean(invoiceData.skipMspCheck)
+  });
 
   const newInvoice = {
     invoiceNumber,
@@ -2189,10 +2570,12 @@ function createInvoice(invoiceData) {
     paymentStatus: invoiceData.paymentStatus || (docType === 'ESTIMATE' ? 'ESTIMATE' : 'PAID'),
     validityText: (invoiceData.validityText || '').trim(),
     includeBankDetails: invoiceData.includeBankDetails !== undefined ? Boolean(invoiceData.includeBankDetails) : true,
-    items: invoiceData.items || [],
-    subtotal: Number(invoiceData.subtotal || 0),
-    totalTax: Number(invoiceData.totalTax || 0),
-    grandTotal: Number(invoiceData.grandTotal || 0),
+    items: computed.items,
+    hasMasterOnlyItems: computed.hasMasterOnlyItems,
+    masterOnlyPartCodes: computed.masterOnlyPartCodes,
+    subtotal: computed.subtotal,
+    totalTax: computed.totalTax,
+    grandTotal: computed.grandTotal,
     notes: invoiceData.notes || ''
   };
 
@@ -2218,7 +2601,9 @@ function updateInvoice(invoiceNumber, invoiceData) {
     requestedNum !== String(cur.invoiceNumber || '').trim().toUpperCase() &&
     db.invoices.some((inv, i) => i !== idx && String(inv.invoiceNumber || '').trim().toUpperCase() === requestedNum)
   ) {
-    throw new Error(`Bill / Estimate number "${requestedNum}" already exists.`);
+    const err = new Error(`Bill / Estimate number "${requestedNum}" already exists.`);
+    err.statusCode = 409;
+    throw err;
   }
   const nextInvoiceNum = requestedNum || cur.invoiceNumber;
 
@@ -2226,6 +2611,11 @@ function updateInvoice(invoiceNumber, invoiceData) {
   const vehicleModel = (invoiceData.vehicleModel ?? cur.vehicleModel ?? '').trim();
   ensureSettingListValue(db, 'vehicleTypes', vehicleType);
   ensureSettingListValue(db, 'vehicleModels', vehicleModel);
+
+  const nextItems = Array.isArray(invoiceData.items) ? invoiceData.items : (cur.items || []);
+  const computed = validateAndComputeInvoice(nextItems, db.products, {
+    enforceMsp: !Boolean(invoiceData.skipMspCheck)
+  });
 
   const updatedInvoice = {
     ...cur,
@@ -2244,10 +2634,12 @@ function updateInvoice(invoiceNumber, invoiceData) {
     paymentStatus: invoiceData.paymentStatus || (docType === 'ESTIMATE' ? 'ESTIMATE' : (cur.paymentStatus || 'PAID')),
     validityText: (invoiceData.validityText ?? cur.validityText ?? '').trim(),
     includeBankDetails: invoiceData.includeBankDetails !== undefined ? Boolean(invoiceData.includeBankDetails) : (cur.includeBankDetails !== false),
-    items: Array.isArray(invoiceData.items) ? invoiceData.items : (cur.items || []),
-    subtotal: Number(invoiceData.subtotal ?? cur.subtotal ?? 0),
-    totalTax: Number(invoiceData.totalTax ?? cur.totalTax ?? 0),
-    grandTotal: Number(invoiceData.grandTotal ?? cur.grandTotal ?? 0),
+    items: computed.items,
+    hasMasterOnlyItems: computed.hasMasterOnlyItems,
+    masterOnlyPartCodes: computed.masterOnlyPartCodes,
+    subtotal: computed.subtotal,
+    totalTax: computed.totalTax,
+    grandTotal: computed.grandTotal,
     notes: invoiceData.notes !== undefined ? invoiceData.notes : (cur.notes || ''),
     updatedAt: new Date().toISOString()
   };
@@ -2257,11 +2649,22 @@ function updateInvoice(invoiceNumber, invoiceData) {
   return { success: true, invoice: updatedInvoice, settings: db.settings };
 }
 
-function convertEstimateToBill(estimateNumber) {
+function convertEstimateToBill(estimateNumber, options = {}) {
   const db = loadData();
   db.invoices = db.invoices || [];
-  const src = db.invoices.find(inv => inv.invoiceNumber === estimateNumber);
-  if (!src) throw new Error(`Estimate ${estimateNumber} not found`);
+  const srcIdx = db.invoices.findIndex(inv => inv.invoiceNumber === estimateNumber);
+  if (srcIdx === -1) throw new Error(`Estimate ${estimateNumber} not found`);
+  const src = db.invoices[srcIdx];
+
+  const existingBill = src.convertedToBill
+    ? db.invoices.find(inv => inv.invoiceNumber === src.convertedToBill)
+    : db.invoices.find(inv => inv.convertedFromEstimate === src.invoiceNumber);
+  if (existingBill && !options.forceDuplicate) {
+    const err = new Error(`Estimate ${src.invoiceNumber} was already converted to Tax Bill ${existingBill.invoiceNumber}.`);
+    err.statusCode = 409;
+    err.existingBillNumber = existingBill.invoiceNumber;
+    throw err;
+  }
 
   const newBillNumber = nextDocNumber(db.invoices, 'BILL');
   const now = new Date().toISOString();
@@ -2278,7 +2681,9 @@ function convertEstimateToBill(estimateNumber) {
     paymentStatus: src.paymentStatus === 'ESTIMATE' ? 'PAID' : (src.paymentStatus || 'PAID'),
     convertedFromEstimate: src.invoiceNumber
   };
+  delete convertedBill.convertedToBill;
 
+  db.invoices[srcIdx] = { ...src, convertedToBill: newBillNumber, updatedAt: now };
   db.invoices.unshift(convertedBill);
   saveData(db);
   return { success: true, invoice: convertedBill };
@@ -2422,7 +2827,7 @@ function importInvoicesBulk({ rows = [], defaultDocType = 'BILL', skipDuplicates
   };
 }
 
-function convertBatterySaleToBill(saleId) {
+function convertBatterySaleToBill(saleId, options = {}) {
   const db = loadData();
   db.batterySales = db.batterySales || [];
   db.invoices = db.invoices || [];
@@ -2431,13 +2836,18 @@ function convertBatterySaleToBill(saleId) {
   if (sIdx === -1) throw new Error(`Battery Chalan ${lookup} not found`);
 
   const sale = db.batterySales[sIdx];
+  const existingBill = sale.convertedToBill
+    ? db.invoices.find(inv => inv.invoiceNumber === sale.convertedToBill)
+    : db.invoices.find(inv => inv.convertedFromChalan === sale.saleId);
+  if (existingBill && !options.forceDuplicate) {
+    const err = new Error(`Chalan ${sale.chalanNumber || sale.saleId} was already converted to Tax Bill ${existingBill.invoiceNumber}.`);
+    err.statusCode = 409;
+    err.existingBillNumber = existingBill.invoiceNumber;
+    throw err;
+  }
+
   const products = db.products || {};
-  const findProductByCodeOrName = (codeOrName) => {
-    const clean = String(codeOrName || '').trim().toUpperCase();
-    if (!clean) return null;
-    if (products[clean]) return products[clean];
-    return Object.values(products).find(p => String(p?.partCode || '').trim().toUpperCase() === clean) || null;
-  };
+  const findProductByCodeOrName = (codeOrName) => findCatalogProductForInvoice(products, codeOrName);
 
   const rawUnits = Array.isArray(sale.batteries) && sale.batteries.length > 0 ? sale.batteries : [sale];
   const rawOthers = Array.isArray(sale.otherItems) ? sale.otherItems : [];
@@ -2446,7 +2856,12 @@ function convertBatterySaleToBill(saleId) {
   rawUnits.forEach((u) => {
     const modelName = String(u.batteryModel || 'BATTERY').trim();
     const catProd = findProductByCodeOrName(modelName);
-    const rate = Number(u.paidAmount) || Number(u.mrp) || Number(catProd?.finalPriceWithTax || catProd?.mrp) || 0;
+    const hasExplicitPaid = u.paidAmount !== undefined && u.paidAmount !== null && u.paidAmount !== '' && !Number.isNaN(Number(u.paidAmount));
+    const hasExplicitMrp = u.mrp !== undefined && u.mrp !== null && u.mrp !== '' && !Number.isNaN(Number(u.mrp)) && Number(u.mrp) > 0;
+    // Respect explicit ₹0 (e.g. free warranty replacement) — never substitute MRP when paidAmount is explicitly 0!
+    const rate = hasExplicitPaid
+      ? Number(u.paidAmount)
+      : (hasExplicitMrp ? Number(u.mrp) : (Number(catProd?.finalPriceWithTax || catProd?.mrp) || 0));
     const descParts = [
       modelName,
       u.capacityAh ? `(${u.capacityAh})` : '',
@@ -2458,9 +2873,9 @@ function convertBatterySaleToBill(saleId) {
       description: descParts.join(' • '),
       subDescription: [u.brand || '', sale.batteryFitment || ''].filter(Boolean).join(' • '),
       qty: 1,
-      rate: Number(rate.toFixed(2)),
+      rate: Number(Math.max(0, rate).toFixed(2)),
       gst: catProd?.gst || '28%',
-      total: Number(rate.toFixed(2))
+      total: Number(Math.max(0, rate).toFixed(2))
     });
   });
 
@@ -2468,8 +2883,10 @@ function convertBatterySaleToBill(saleId) {
     const itemName = String(o.name || o.partCode || 'ITEM').trim();
     const catProd = findProductByCodeOrName(o.partCode || itemName);
     const qty = Math.max(1, Number(o.qty) || 1);
-    const total = Number(o.amount) || Number((qty * (Number(o.rate) || 0)).toFixed(2));
-    const rate = Number(o.rate) || Number((total / qty).toFixed(2)) || 0;
+    const hasExplicitAmt = o.amount !== undefined && o.amount !== null && o.amount !== '' && !Number.isNaN(Number(o.amount));
+    const total = hasExplicitAmt ? Math.max(0, Number(o.amount)) : Number((qty * (Number(o.rate) || 0)).toFixed(2));
+    const hasExplicitRate = o.rate !== undefined && o.rate !== null && o.rate !== '' && !Number.isNaN(Number(o.rate));
+    const rate = hasExplicitRate ? Math.max(0, Number(o.rate)) : Number((total / qty).toFixed(2));
     const descParts = [
       itemName,
       o.category ? `(${o.category})` : '',
@@ -2533,12 +2950,14 @@ function convertBatterySaleToBill(saleId) {
 
   db.invoices.unshift(convertedBill);
 
-  // Update Chalan billNumber link cleanly so register reflects the generated Tax Bill #
+  // Update Chalan billNumber link & preserve original chalan reference
   const updatedUnits = Array.isArray(sale.batteries)
     ? sale.batteries.map(u => ({ ...u, billNumber: newBillNumber }))
     : sale.batteries;
   db.batterySales[sIdx] = {
     ...sale,
+    originalBillNumber: sale.originalBillNumber || sale.billNumber || '',
+    convertedToBill: newBillNumber,
     billNumber: newBillNumber,
     batteries: updatedUnits,
     updatedAt: now
@@ -2655,10 +3074,12 @@ function parseManualBatteryDate(input) {
   }
   const dmyMatch = raw.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
   if (dmyMatch) {
-    const day = Math.min(31, Math.max(1, Number(dmyMatch[1])));
+    const reqDay = Number(dmyMatch[1]);
     const month = Math.min(12, Math.max(1, Number(dmyMatch[2])));
     let year = Number(dmyMatch[3]);
     if (year < 100) year += 2000;
+    const maxDayInMonth = new Date(year, month, 0).getDate();
+    const day = Math.min(maxDayInMonth, Math.max(1, reqDay));
     const d = new Date(year, month - 1, day, 12, 0, 0);
     return {
       displayDate: `${pad(day)}/${pad(month)}/${year}`,
@@ -2688,30 +3109,51 @@ function parseManualBatteryDate(input) {
 
 function parseWarrantyMetrics(warrantyStr, explicitTotal, explicitProrata) {
   const str = String(warrantyStr || '').trim();
-  let totalMonths = Number(explicitTotal);
-  let prorataMonths = Number(explicitProrata);
-  if ((!totalMonths || Number.isNaN(totalMonths)) && str) {
+  const hasExplicitTotal = explicitTotal !== undefined && explicitTotal !== null && explicitTotal !== '' && !Number.isNaN(Number(explicitTotal));
+  const hasExplicitPro = explicitProrata !== undefined && explicitProrata !== null && explicitProrata !== '' && !Number.isNaN(Number(explicitProrata));
+  let totalMonths = hasExplicitTotal ? Number(explicitTotal) : NaN;
+  let prorataMonths = hasExplicitPro ? Number(explicitProrata) : NaN;
+
+  if (Number.isNaN(totalMonths) && str) {
+    const totalParen = str.match(/^(\d+)\s*M?\s*\(\s*(\d+)\s*[FG]\s*\+\s*(\d+)\s*P?\s*\)/i);
+    const fpWords = str.match(/(\d+)\s*M?(?:ONTHS?)?\s*FREE\s*\+\s*(\d+)\s*M?(?:ONTHS?)?\s*PRO/i);
     const fp = str.match(/(\d+)\s*[FM]\s*\+\s*(\d+)\s*P?/i);
     const gp = str.match(/(\d+)\s*G\s*\+\s*(\d+)\s*P?/i);
-    const combo = fp || gp || str.match(/(\d+)\s*\+\s*(\d+)/);
-    if (combo) {
-      totalMonths = gp ? Number(combo[1]) : (Number(combo[1]) + Number(combo[2]));
-      if (Number.isNaN(prorataMonths) || explicitProrata === undefined || explicitProrata === '') {
-        prorataMonths = Number(combo[2]);
-      }
+    if (totalParen) {
+      totalMonths = Number(totalParen[1]);
+      if (!hasExplicitPro) prorataMonths = Number(totalParen[3]);
+    } else if (fpWords) {
+      totalMonths = Number(fpWords[1]) + Number(fpWords[2]);
+      if (!hasExplicitPro) prorataMonths = Number(fpWords[2]);
     } else {
-      const single = str.match(/(\d+)/);
-      if (single) totalMonths = Number(single[1]);
+      const combo = fp || gp || str.match(/(\d+)\s*\+\s*(\d+)/);
+      if (combo) {
+        totalMonths = gp ? Number(combo[1]) : (Number(combo[1]) + Number(combo[2]));
+        if (!hasExplicitPro) prorataMonths = Number(combo[2]);
+      } else {
+        const single = str.match(/(\d+)/);
+        if (single) totalMonths = Number(single[1]);
+      }
     }
   }
-  if (!totalMonths || Number.isNaN(totalMonths)) totalMonths = 24;
+  if (Number.isNaN(totalMonths) || totalMonths < 0) totalMonths = str ? 24 : 0;
   if (Number.isNaN(prorataMonths) || prorataMonths < 0) prorataMonths = 0;
   const derivedFreeMonths = prorataMonths > 0 ? Math.max(0, totalMonths - prorataMonths) : totalMonths;
   return {
-    warrantyText: str || (prorataMonths > 0 ? `${derivedFreeMonths}F + ${prorataMonths}P` : `${totalMonths}M`),
+    warrantyText: str || (totalMonths === 0 ? '0M' : (prorataMonths > 0 ? `${derivedFreeMonths}F + ${prorataMonths}P` : `${totalMonths}M`)),
     warrantyMonths: totalMonths,
     proRataMonths: prorataMonths
   };
+}
+
+function addMonthsClamped(baseDate, months) {
+  const d = new Date(baseDate.getTime());
+  const origDay = d.getDate();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + months);
+  const maxDay = new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate();
+  d.setDate(Math.min(origDay, maxDay));
+  return d;
 }
 
 function getNextSequentialNumber(list = [], field = 'billNumber', prefix = 'E-') {
@@ -2740,14 +3182,13 @@ function normalizeBatteryUnitRecord(rawUnit = {}, saleDateObj, parentSaleId, idx
     Number(rawUnit.proRataMonths) > 0
   );
   const { warrantyText, warrantyMonths, proRataMonths } = (allowBlankWarranty && !hasWarrantyData)
-    ? { warrantyText: '', warrantyMonths: 0, prorataMonths: 0 }
+    ? { warrantyText: '', warrantyMonths: 0, proRataMonths: 0 }
     : parseWarrantyMetrics(
         rawUnit.warranty,
         rawUnit.warrantyMonths,
         rawUnit.proRataMonths
       );
-  const expiryDate = warrantyMonths > 0 ? new Date(saleDateObj) : null;
-  if (expiryDate) expiryDate.setMonth(expiryDate.getMonth() + warrantyMonths);
+  const expiryDate = warrantyMonths > 0 ? addMonthsClamped(saleDateObj, warrantyMonths) : null;
   const isExpired = expiryDate ? (expiryDate < nowDate) : false;
   const paidAmt = Number(rawUnit.paidAmount !== undefined ? rawUnit.paidAmount : (rawUnit.sellingPrice || rawUnit.salePrice || 0)) || 0;
   const modelName = String(rawUnit.batteryModel || rawUnit.model || 'Battery').trim() || 'Battery';
@@ -2870,7 +3311,11 @@ function recordBatterySale(saleData) {
     ? saleData.batteries
     : [saleData];
 
-  const normalizedUnits = rawUnits.map((u, idx) => normalizeBatteryUnitRecord(u, dateObj, saleId, idx, nowDate));
+  const normalizedUnits = rawUnits.map((u, idx) =>
+    normalizeBatteryUnitRecord(u, dateObj, saleId, idx, nowDate, {
+      allowBlankWarranty: Boolean(saleData.allowBlankWarranty) || (!String(u.warranty || '').trim() && !(Number(u.warrantyMonths) > 0))
+    })
+  );
 
   const rawOtherItems = Array.isArray(saleData.otherItems) ? saleData.otherItems : [];
   const normalizedOtherItems = rawOtherItems
@@ -2995,8 +3440,10 @@ function importBatteryChalansBulk({ rows = [], skipDuplicates = true, defaultWar
         skippedCount += 1;
         return;
       }
-      const firstSn = String(rawUnits[0]?.serialNumber || '').trim().toUpperCase();
-      if (firstSn && rawUnits.length === 1 && existingSerials.has(firstSn)) {
+      const unitSerials = rawUnits
+        .map(u => String(u?.serialNumber || '').trim().toUpperCase())
+        .filter(Boolean);
+      if (unitSerials.length > 0 && unitSerials.every(sn => existingSerials.has(sn))) {
         skippedCount += 1;
         return;
       }
@@ -3133,7 +3580,7 @@ function updateBatterySale(saleId, updates = {}) {
   const nowDate = new Date();
 
   const existingUnits = (Array.isArray(cur.batteries) && cur.batteries.length > 0 ? cur.batteries : [cur])
-    .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx, nowDate));
+    .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx, nowDate, { allowBlankWarranty: !String(u.warranty || '').trim() && !(Number(u.warrantyMonths) > 0) }));
 
   let nextUnits = existingUnits;
 
@@ -3141,31 +3588,26 @@ function updateBatterySale(saleId, updates = {}) {
     // Targeted update of ONE specific battery unit inside this multi-battery chalan
     nextUnits = existingUnits.map((u, uIdx) => {
       if (u.unitId !== updates.unitId) return u;
-      return normalizeBatteryUnitRecord({
-        ...u,
-        ...updates,
-        unitId: u.unitId
-      }, dateObj, saleId, uIdx, nowDate);
+      const mergedUnit = { ...u, ...updates, unitId: u.unitId };
+      return normalizeBatteryUnitRecord(mergedUnit, dateObj, saleId, uIdx, nowDate, { allowBlankWarranty: !String(mergedUnit.warranty || '').trim() && !(Number(mergedUnit.warrantyMonths) > 0) });
     });
   } else if (Array.isArray(updates.batteries) && updates.batteries.length > 0) {
     // Full chalan edit updating all battery items inside this chalan
     nextUnits = updates.batteries.map((u, uIdx) => {
       const existingMatch = u.unitId ? existingUnits.find(eu => eu.unitId === u.unitId) : null;
-      return normalizeBatteryUnitRecord({
+      const mergedUnit = {
         ...(existingMatch || {}),
         ...u,
         unitId: u.unitId || `${saleId}-U${Date.now().toString().slice(-4)}-${uIdx + 1}`
-      }, dateObj, saleId, uIdx, nowDate);
+      };
+      return normalizeBatteryUnitRecord(mergedUnit, dateObj, saleId, uIdx, nowDate, { allowBlankWarranty: !String(mergedUnit.warranty || '').trim() && !(Number(mergedUnit.warrantyMonths) > 0) });
     });
   } else {
     // Legacy single-battery field patch -> apply to primary unit
     nextUnits = existingUnits.map((u, uIdx) => {
       if (uIdx !== 0) return u;
-      return normalizeBatteryUnitRecord({
-        ...u,
-        ...updates,
-        unitId: u.unitId
-      }, dateObj, saleId, 0, nowDate);
+      const mergedUnit = { ...u, ...updates, unitId: u.unitId };
+      return normalizeBatteryUnitRecord(mergedUnit, dateObj, saleId, 0, nowDate, { allowBlankWarranty: !String(mergedUnit.warranty || '').trim() && !(Number(mergedUnit.warrantyMonths) > 0) });
     });
   }
 
@@ -3221,10 +3663,10 @@ function updateBatterySale(saleId, updates = {}) {
             (!r.unitId && r.saleId === saleId && nextUnits.length === 1);
           if (unitMatched) {
             if (u.claimStatus && u.claimStatus !== 'NONE') r.claimStatus = u.claimStatus;
-            if (u.exideTicketNo) r.ticketNo = u.exideTicketNo;
-            if (u.replacementBatterySerial) r.newBatterySerial = u.replacementBatterySerial;
-            if (u.replacementBatteryModel) r.newBatteryModel = u.replacementBatteryModel;
-            if (Number(u.replacementBatteryAmount) > 0) r.replacementPrice = Number(u.replacementBatteryAmount);
+            r.ticketNo = u.exideTicketNo || '';
+            r.newBatterySerial = u.replacementBatterySerial || '';
+            r.newBatteryModel = u.replacementBatteryModel || '';
+            r.replacementPrice = Number(u.replacementBatteryAmount) || 0;
           }
         }
       }
@@ -3250,7 +3692,7 @@ function updateBatteryClaim(saleId, claimNotes, unitId) {
   const cur = db.batterySales[idx];
   const { dateObj } = parseManualBatteryDate(cur.saleDate || cur.createdAt);
   const existingUnits = (Array.isArray(cur.batteries) && cur.batteries.length > 0 ? cur.batteries : [cur])
-    .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx));
+    .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx, new Date(), { allowBlankWarranty: !String(u.warranty || '').trim() && !(Number(u.warrantyMonths) > 0) }));
 
   const targetUnitId = unitId || existingUnits[0].unitId;
   const nowIso = new Date().toISOString();
@@ -3284,7 +3726,7 @@ function removeBatteryClaim({ saleId = null, unitId = null, sheetId = null, rowI
       const cur = db.batterySales[idx];
       const { dateObj } = parseManualBatteryDate(cur.saleDate || cur.createdAt);
       const existingUnits = (Array.isArray(cur.batteries) && cur.batteries.length > 0 ? cur.batteries : [cur])
-        .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx));
+        .map((u, uIdx) => normalizeBatteryUnitRecord(u, dateObj, saleId, uIdx, new Date(), { allowBlankWarranty: !String(u.warranty || '').trim() && !(Number(u.warrantyMonths) > 0) }));
 
       const nextUnits = existingUnits.map((u, uIdx) => {
         const match = (unitId && u.unitId === unitId) ||
@@ -3298,7 +3740,7 @@ function removeBatteryClaim({ saleId = null, unitId = null, sheetId = null, rowI
           exideTicketNo: '',
           claimNotes: '',
           claimedAt: null
-        }, dateObj, saleId, uIdx);
+        }, dateObj, saleId, uIdx, new Date(), { allowBlankWarranty: !String(u.warranty || '').trim() && !(Number(u.warrantyMonths) > 0) });
       });
       db.batterySales[idx] = mirrorPrimaryUnitToChalan({ ...cur, batteries: nextUnits, updatedAt: nowIso });
     }
@@ -3460,7 +3902,8 @@ function splitWarrantyFreeAndProRata(item) {
     const pro = Number(gp[2]);
     return { freeMonths: Math.max(0, first - pro), prorataMonths: pro };
   }
-  const tot = Number(item?.warrantyMonths) || 24;
+  const hasExplicitMonths = item?.warrantyMonths !== undefined && item?.warrantyMonths !== null && item?.warrantyMonths !== '';
+  const tot = hasExplicitMonths ? (Number(item.warrantyMonths) || 0) : 0;
   const pro = Number(item?.proRataMonths) || 0;
   return { freeMonths: Math.max(0, tot - pro), prorataMonths: pro };
 }
@@ -3529,7 +3972,17 @@ function createServiceJobCard(jobData) {
   const db = loadData();
   db.serviceJobCards = db.serviceJobCards || [];
 
-  const jobNumber = `JOB-${new Date().getFullYear()}-${String(db.serviceJobCards.length + 1).padStart(4, '0')}`;
+  const year = new Date().getFullYear();
+  const prefix = `JOB-${year}-`;
+  let maxSeq = 0;
+  for (const j of db.serviceJobCards) {
+    const s = String(j?.jobNumber || '');
+    if (s.startsWith(prefix)) {
+      const tail = Number(s.slice(prefix.length));
+      if (!Number.isNaN(tail) && tail > maxSeq) maxSeq = tail;
+    }
+  }
+  const jobNumber = `${prefix}${String(maxSeq + 1).padStart(4, '0')}`;
   const now = new Date().toISOString();
   const vehicleModel = (jobData.vehicleModel || '').trim();
   ensureSettingListValue(db, 'vehicleModels', vehicleModel);
@@ -3569,7 +4022,20 @@ function updateServiceJobCard(jobNumber, updates) {
   if (updates.vehicleModel) {
     ensureSettingListValue(db, 'vehicleModels', updates.vehicleModel);
   }
-  Object.assign(job, updates);
+  const allowedFields = ['customerName', 'customerPhone', 'vehicleNumber', 'vehicleModel', 'odometerKm', 'mechanicName', 'complaintDescription', 'serviceType', 'partsUsed', 'laborCharges', 'status', 'notes'];
+  for (const key of allowedFields) {
+    if (updates[key] === undefined) continue;
+    if (key === 'laborCharges' || key === 'odometerKm') {
+      job[key] = Math.max(0, Number(updates[key]) || 0);
+    } else if (key === 'vehicleNumber') {
+      job[key] = String(updates[key] || '').trim().toUpperCase();
+    } else if (key === 'partsUsed') {
+      job[key] = Array.isArray(updates[key]) ? updates[key] : [];
+    } else {
+      job[key] = typeof updates[key] === 'string' ? updates[key].trim() : updates[key];
+    }
+  }
+  job.updatedAt = new Date().toISOString();
   saveData(db);
   return { success: true, jobCard: job, settings: db.settings };
 }

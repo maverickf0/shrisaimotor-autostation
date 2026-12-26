@@ -84,7 +84,7 @@ export default function WorkflowBanner({
           >
             <Search className="w-3.5 h-3.5 text-slate-400" />
             <span>Search Part / Old SKU</span>
-            <kbd className="hidden sm:inline-block px-1.5 py-0.2 text-[10px] font-mono text-slate-500 bg-slate-100 rounded border border-slate-200">
+            <kbd className="hidden sm:inline-block px-1.5 py-0.2 text-[11px] font-mono text-slate-500 bg-slate-100 rounded border border-slate-200">
               /
             </kbd>
           </button>

@@ -471,7 +471,7 @@ export default function BackupCenter({ onDataRestored }) {
               <h3 className="text-sm font-black text-slate-900 flex items-center gap-2">
                 <span>Encrypted Cloud / USB Auto-Backup Vault</span>
                 {status?.hasMasterBackupPassword && (
-                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold">
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold">
                     Password Set (AES-256)
                   </span>
                 )}
@@ -789,8 +789,8 @@ export default function BackupCenter({ onDataRestored }) {
               <div key={`${inv._archiveFy}_${inv.invoiceNumber}`} className="p-2.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2">
                 <div>
                   <span className="font-mono font-bold text-slate-900 mr-2">{inv.invoiceNumber}</span>
-                  {inv.chalanNumber && <span className="text-[10px] bg-indigo-50 text-indigo-800 px-1.5 py-0.5 rounded font-mono mr-1.5">Ch: {inv.chalanNumber}</span>}
-                  <span className="text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold mr-2">{inv._archiveLabel}</span>
+                  {inv.chalanNumber && <span className="text-[11px] bg-indigo-50 text-indigo-800 px-1.5 py-0.5 rounded font-mono mr-1.5">Ch: {inv.chalanNumber}</span>}
+                  <span className="text-[11px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold mr-2">{inv._archiveLabel}</span>
                   <span className="font-semibold text-slate-800">{inv.customerName}</span>
                   <span className="text-slate-500 ml-2">{inv.documentDate}</span>
                 </div>
@@ -801,7 +801,7 @@ export default function BackupCenter({ onDataRestored }) {
               <div key={`${bat._archiveFy}_${bat.saleId}`} className="p-2.5 bg-white border border-slate-200 rounded-xl flex items-center justify-between gap-2">
                 <div>
                   <span className="font-mono font-bold text-blue-700 mr-2">{bat.chalanNumber || bat.billNumber}</span>
-                  <span className="text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold mr-2">{bat._archiveLabel}</span>
+                  <span className="text-[11px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded font-bold mr-2">{bat._archiveLabel}</span>
                   <span className="font-semibold text-slate-800">{bat.customerName}</span>
                   <span className="text-slate-500 ml-2">{bat.batteryModel} • S/N: {bat.serialNumber} • {bat.saleDate}</span>
                 </div>
@@ -818,7 +818,7 @@ export default function BackupCenter({ onDataRestored }) {
             {(status?.archiveStatus?.activeByFy || []).map(y => (
               <div key={y.fy} className="flex items-center justify-between py-1 border-b border-slate-100 last:border-0">
                 <span className="font-bold text-slate-800">
-                  {y.label} {y.isCurrent && <span className="text-[10px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded ml-1">Active</span>}
+                  {y.label} {y.isCurrent && <span className="text-[11px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded ml-1">Active</span>}
                 </span>
                 <span className="font-mono text-slate-500">
                   {y.invoices} Bills • {y.batterySales} Chalans • {y.quotations} Quotes
@@ -828,7 +828,7 @@ export default function BackupCenter({ onDataRestored }) {
             {(status?.archiveStatus?.archivedYears || []).map(a => (
               <div key={a.fy} className="flex items-center justify-between py-1 border-b border-slate-100 last:border-0">
                 <span className="font-bold text-amber-900">
-                  {a.label} <span className="text-[10px] bg-amber-100 px-1.5 py-0.5 rounded ml-1">Archived</span>
+                  {a.label} <span className="text-[11px] bg-amber-100 px-1.5 py-0.5 rounded ml-1">Archived</span>
                 </span>
                 <span className="font-mono text-slate-500">
                   {a.counts.invoices} Bills • {a.counts.batterySales} Chalans
@@ -846,7 +846,7 @@ export default function BackupCenter({ onDataRestored }) {
                 <div key={b.filename} className="flex items-center justify-between gap-2 py-1 border-b border-slate-100 last:border-0">
                   <div className="min-w-0">
                     <span className="font-mono font-bold text-slate-800 block truncate">{b.filename}</span>
-                    <span className="text-[10px] text-slate-400">
+                    <span className="text-[11px] text-slate-400">
                       {new Date(b.createdAt).toLocaleString('en-IN')} • {(b.size / 1024).toFixed(0)} KB
                     </span>
                   </div>
@@ -927,7 +927,7 @@ export default function BackupCenter({ onDataRestored }) {
 
       {/* INSPECTOR / SELECTIVE MERGE / BACKUP AUDIT MODAL */}
       {inspectResult && (
-        <div {...backdropCloseProps(() => setInspectResult(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-pop">
+        <div {...backdropCloseProps(() => setInspectResult(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 animate-pop">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
             <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
               <div>
@@ -1013,7 +1013,7 @@ export default function BackupCenter({ onDataRestored }) {
                                       />
                                       <div className="min-w-0">
                                         <span className="font-mono font-bold text-slate-900 mr-2">{item.title}</span>
-                                        <span className={`text-[10px] px-1.5 py-0.5 rounded font-bold mr-2 ${
+                                        <span className={`text-[11px] px-1.5 py-0.5 rounded font-bold mr-2 ${
                                           item.status === 'NEW' ? 'bg-emerald-100 text-emerald-800' : item.status === 'CONFLICT' ? 'bg-amber-100 text-amber-900' : 'bg-blue-100 text-blue-800'
                                         }`}>
                                           {item.status}
@@ -1142,7 +1142,7 @@ export default function BackupCenter({ onDataRestored }) {
                         <div>
                           <div className="font-mono font-bold text-slate-900">
                             {inv.invoiceNumber} {inv.chalanNumber && <span className="text-indigo-700 ml-1">(Ch: {inv.chalanNumber})</span>}
-                            <span className="text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded ml-2">{inv._archiveLabel}</span>
+                            <span className="text-[11px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded ml-2">{inv._archiveLabel}</span>
                           </div>
                           <div className="text-slate-600">{inv.customerName} • {inv.documentDate} • ₹{Number(inv.grandTotal || 0).toFixed(2)}</div>
                           {(inv.items || []).some(it => it.subDescription) && (
@@ -1166,7 +1166,7 @@ export default function BackupCenter({ onDataRestored }) {
                         <div>
                           <div className="font-mono font-bold text-blue-700">
                             {bat.chalanNumber || bat.billNumber}
-                            <span className="text-[10px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded ml-2">{bat._archiveLabel}</span>
+                            <span className="text-[11px] bg-amber-100 text-amber-900 px-1.5 py-0.5 rounded ml-2">{bat._archiveLabel}</span>
                           </div>
                           <div className="text-slate-600">{bat.customerName} • {bat.batteryModel} • S/N: {bat.serialNumber} • {bat.saleDate}</div>
                         </div>

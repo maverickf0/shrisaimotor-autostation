@@ -1,14 +1,13 @@
 import React, { useState, useEffect } from 'react';
-import { X, Check, Plus, Sparkles, MapPin } from 'lucide-react';
+import { X, Check, Plus, MapPin, BatteryCharging, CircleDot, Package, ChevronDown } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
 import LocationField from './LocationField';
+import PricingRulePicker from './PricingRulePicker';
 import { backdropCloseProps } from '../utils/modalHelper';
 import { updateGlobalSettings } from '../api';
 import { getProductCategoriesList, getStockLocationsList, resolveBrandCategory } from '../utils/categories';
 import {
   DEFAULT_TAX_SLABS,
-  PRICING_MODES,
-  normalizePricingMode,
   calculateItemPricingClient,
   formatExactCurrency
 } from '../utils/pricing';
@@ -25,11 +24,31 @@ export default function AddProductModal({
 }) {
   const brandOptions = existingBrands.length > 0
     ? existingBrands
-    : ['MG India', 'Bajaj', 'Bosch', 'Mahindra', 'Tractor Implements'];
+    : ['MG India', 'Bajaj', 'Bosch', 'Exide', 'BKT', 'MRF', 'Mahindra', 'Tractor Implements'];
 
   const taxSlabs = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0
     ? settings.taxSlabs
     : DEFAULT_TAX_SLABS;
+
+  const categoryList = getProductCategoriesList(settings);
+  const pickBrand = (preferred, fallback) => {
+    for (const p of preferred) {
+      const hit = brandOptions.find(b => b.toLowerCase().includes(p.toLowerCase()));
+      if (hit) return hit;
+    }
+    return fallback;
+  };
+  const pickCategory = (preferred) => {
+    for (const p of preferred) {
+      const hit = categoryList.find(c => c.toLowerCase().includes(p.toLowerCase()));
+      if (hit) return hit;
+    }
+    return '';
+  };
+
+  // Template selector: 'NONE' | 'BATTERY' | 'TYRE'
+  const [templateType, setTemplateType] = useState('NONE');
+  const [showMoreDetails, setShowMoreDetails] = useState(false);
 
   const [partCode, setPartCode] = useState('');
   const [oldSku, setOldSku] = useState('');
@@ -48,20 +67,51 @@ export default function AddProductModal({
   const [customFields, setCustomFields] = useState({});
   const [ndpIncludesGst, setNdpIncludesGst] = useState(false);
 
-  const categoryList = getProductCategoriesList(settings);
   const stockLocationOptions = Array.from(new Set([...getStockLocationsList(settings), ...localSavedLocations]));
 
-  // Formula selection inside Add Product
-  const [formulaMode, setFormulaMode] = useState('GLOBAL'); // 'GLOBAL', 'NDP_INCL_GST', 'TIP_MARKUP', 'MRP_MARKUP', 'FIXED_PRICE', 'FIXED_PROFIT'
+  const [formulaMode, setFormulaMode] = useState('TIP_MARKUP');
   const [formulaValue, setFormulaValue] = useState(settings?.defaultProfitPercent ?? 15);
-
-  const [isRegularlySold, setIsRegularlySold] = useState(false);
+  const [isRegularlySold, setIsRegularlySold] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [showConfirm, setShowConfirm] = useState(false);
 
+  const applyTemplate = (type) => {
+    setTemplateType(type);
+    setError('');
+    if (type === 'BATTERY') {
+      setBrand(pickBrand(['exide', 'amaron', 'luminous'], brandOptions[0]));
+      setCategoryOverride(pickCategory(['battery', 'batteries']));
+      setHsn('85071000');
+      setGst(taxSlabs.includes('28%') ? '28%' : (taxSlabs.includes('18%') ? '18%' : taxSlabs[0]));
+      setNdpIncludesGst(false);
+      setFormulaMode('TIP_MARKUP');
+      setFormulaValue(settings?.defaultProfitPercent ?? 12);
+      if (!warranty) setWarranty('24F + 24P');
+    } else if (type === 'TYRE') {
+      setBrand(pickBrand(['bkt', 'mrf', 'ceat', 'apollo'], brandOptions[0]));
+      setCategoryOverride(pickCategory(['tyre', 'tire']));
+      setHsn('40117000');
+      setGst(taxSlabs.includes('18%') ? '18%' : taxSlabs[0]);
+      setNdpIncludesGst(true);
+      setFormulaMode('MRP_MARKUP_RS');
+      setFormulaValue(500);
+      setWarranty('');
+    } else {
+      setCategoryOverride('');
+      setHsn('84329090');
+      setGst(taxSlabs.includes('18%') ? '18%' : taxSlabs[0]);
+      setNdpIncludesGst(false);
+      setFormulaMode('TIP_MARKUP');
+      setFormulaValue(settings?.defaultProfitPercent ?? 15);
+      setWarranty('');
+    }
+  };
+
   useEffect(() => {
     if (!isOpen) return;
+    setTemplateType('NONE');
+    setShowMoreDetails(false);
     setPartCode(initialValues?.partCode ? String(initialValues.partCode).trim().toUpperCase() : '');
     setOldSku(initialValues?.oldSku || '');
     setDescription(initialValues?.description || '');
@@ -87,9 +137,9 @@ export default function AddProductModal({
     setCustomCategoryInput('');
     setCustomFields({});
     setNdpIncludesGst(Boolean(initialValues?.ndpIncludesGst));
-    setFormulaMode('GLOBAL');
+    setFormulaMode('TIP_MARKUP');
     setFormulaValue(settings?.defaultProfitPercent ?? 15);
-    setIsRegularlySold(Boolean(initialValues?.isRegularlySold));
+    setIsRegularlySold(initialValues?.isRegularlySold !== undefined ? Boolean(initialValues.isRegularlySold) : true);
     setError('');
     setShowConfirm(false);
   }, [isOpen, initialValues]);
@@ -107,10 +157,7 @@ export default function AddProductModal({
   if (!isOpen) return null;
 
   const resolvedBrand = brand === 'CUSTOM' ? (customBrand.trim() || 'Custom') : brand;
-
-  const previewOverride = formulaMode === 'GLOBAL'
-    ? null
-    : { mode: formulaMode, value: Number(formulaValue) || 0 };
+  const previewOverride = { mode: formulaMode, value: Number(formulaValue) || 0 };
 
   const preview = calculateItemPricingClient(
     {
@@ -124,23 +171,35 @@ export default function AddProductModal({
     previewOverride
   );
 
-  const effectiveMrp = (mrp !== '' && Number(mrp) > 0)
-    ? Number(mrp)
-    : preview.finalPriceWithTax;
+  const effectiveMrp = (mrp !== '' && Number(mrp) > 0) ? Number(mrp) : preview.finalPriceWithTax;
 
   const handleSubmit = (e) => {
     e.preventDefault();
     setError('');
     if (!partCode.trim()) {
-      setError('Part Code is required');
+      setError(templateType === 'TYRE' ? 'Tyre size / key is required.' : 'Part Code / SKU is required.');
       return;
     }
-    if (ndp === '' || isNaN(Number(ndp))) {
-      setError('Cost NDP is required');
+    const ndpNum = ndp === '' ? 0 : Number(ndp);
+    const mrpNum = mrp === '' ? 0 : Number(mrp);
+    if (ndp !== '' && (isNaN(ndpNum) || ndpNum < 0)) {
+      setError('Cost (NDP) must be a valid non-negative number.');
       return;
     }
-    if (mrp !== '' && isNaN(Number(mrp))) {
-      setError('Retail MRP must be a valid number');
+    if (mrp !== '' && (isNaN(mrpNum) || mrpNum < 0)) {
+      setError('Retail MRP must be a valid non-negative number.');
+      return;
+    }
+    if (Number(formulaValue) < 0 || Number.isNaN(Number(formulaValue))) {
+      setError('Profit / selling value cannot be negative.');
+      return;
+    }
+    if (formulaMode === 'FIXED_PRICE' && !(Number(formulaValue) > 0)) {
+      setError('Enter a Fixed Selling Price greater than ₹0.');
+      return;
+    }
+    if (formulaMode !== 'FIXED_PRICE' && ndpNum <= 0 && mrpNum <= 0) {
+      setError('Enter Cost (NDP), Retail MRP, or choose Fixed Price (e.g. ₹20 for a small pin).');
       return;
     }
     setShowConfirm(true);
@@ -157,13 +216,13 @@ export default function AddProductModal({
       await onProductAdded({
         partCode: partCode.trim().toUpperCase(),
         previousPartCodes: oldSkusArr,
-        description: description.trim() || 'Automotive Spare Part',
+        description: description.trim() || (templateType === 'TYRE' ? partCode.trim().toUpperCase() : 'Automotive Spare Part'),
         brand: resolvedBrand,
         category: categoryOverride === '__CUSTOM__' ? customCategoryInput.trim() : categoryOverride,
         location: location.trim(),
         hsn: hsn.trim() || '84329090',
         gst: gst.endsWith('%') ? gst : `${gst}%`,
-        ndp: Number(ndp),
+        ndp: ndp !== '' ? Number(ndp) : 0,
         mrp: mrp !== '' && Number(mrp) > 0 ? Number(mrp) : 0,
         warranty: warranty.trim() || undefined,
         customFields,
@@ -172,14 +231,6 @@ export default function AddProductModal({
         isRegularlySold
       });
       onClose();
-      setPartCode('');
-      setOldSku('');
-      setDescription('');
-      setNdp('');
-      setMrp('');
-      setLocation('');
-      setCategoryOverride('');
-      setCustomCategoryInput('');
     } catch (err) {
       setError(err.message || 'Failed to add product');
     } finally {
@@ -187,276 +238,344 @@ export default function AddProductModal({
     }
   };
 
+  const templates = [
+    { id: 'NONE', label: 'No Template', sub: 'Part / Pin / Any', icon: Package },
+    { id: 'BATTERY', label: 'Battery', sub: 'Warranty + Cost Rule', icon: BatteryCharging },
+    { id: 'TYRE', label: 'Tyre', sub: 'Size + MRP + ₹ Rule', icon: CircleDot }
+  ];
+
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4 animate-pop print:hidden">
-      <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-xl overflow-hidden flex flex-col max-h-[92vh]">
-        
-        {/* Header */}
-        <div className="bg-zinc-900 px-6 py-4 flex items-center justify-between text-white border-b border-zinc-800">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 p-4 animate-pop print:hidden">
+      <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh]">
+        {/* Sticky Header */}
+        <div className="bg-zinc-900 px-6 py-3.5 flex items-center justify-between text-white border-b border-zinc-800 shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white">
+            <div className="w-8 h-8 rounded-xl bg-blue-600 flex items-center justify-center text-white shrink-0">
               <Plus className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-white">{customTitle || 'Add New Product with Live Formula'}</h2>
-              <p className="text-[11px] text-zinc-400">{customSubtitle || 'Supports Brand, Old SKU, Tax Slab & Selling Price Calculation'}</p>
+              <h2 className="text-sm font-black text-white">{customTitle || 'Add New Product'}</h2>
+              <p className="text-[11px] text-zinc-400">{customSubtitle || 'Pick a quick template or start blank — Cost & MRP are optional'}</p>
             </div>
           </div>
-          <button onClick={onClose} className="text-zinc-400 hover:text-white p-1 rounded-lg hover:bg-zinc-800 transition cursor-pointer">
+          <button type="button" onClick={onClose} aria-label="Close add product modal" className="text-zinc-300 hover:text-white p-1.5 rounded-lg hover:bg-zinc-800 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        {/* Content */}
-        <form onSubmit={handleSubmit} className="p-6 overflow-y-auto space-y-4 text-xs">
-          
-          {error && (
-            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-900 font-semibold text-[11px]">
-              {error}
-            </div>
-          )}
-
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Part Code / SKU *</label>
-              <input
-                type="text"
-                required
-                value={partCode}
-                onChange={(e) => setPartCode(e.target.value)}
-                placeholder="e.g. BAJ-1002"
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 uppercase focus:bg-white focus:outline-none focus:border-blue-600"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Old SKU (Optional)</label>
-              <input
-                type="text"
-                value={oldSku}
-                onChange={(e) => setOldSku(e.target.value)}
-                placeholder="e.g. BAJ-OLD-01"
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono font-semibold text-slate-900 uppercase focus:bg-white focus:outline-none focus:border-blue-600"
-              />
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+          <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs">
+            {/* Quick Start Template Selector */}
+            <div className="grid grid-cols-3 gap-2">
+              {templates.map(t => {
+                const Icon = t.icon;
+                const active = templateType === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => applyTemplate(t.id)}
+                    className={`px-3 py-2.5 rounded-2xl border-2 text-left transition-colors cursor-pointer flex items-center gap-2.5 ${
+                      active
+                        ? 'border-zinc-900 bg-zinc-900 text-white'
+                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
+                    }`}
+                  >
+                    <Icon className={`w-4 h-4 shrink-0 ${active ? 'text-emerald-400' : 'text-slate-500'}`} />
+                    <div className="min-w-0">
+                      <div className="font-extrabold text-xs leading-tight truncate">{t.label}</div>
+                      <div className={`text-[11px] truncate ${active ? 'text-zinc-300' : 'text-slate-500'}`}>{t.sub}</div>
+                    </div>
+                  </button>
+                );
+              })}
             </div>
 
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Brand *</label>
-              <select
-                value={brand}
-                onChange={(e) => setBrand(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
-              >
-                {brandOptions.map(b => (
-                  <option key={b} value={b}>{b}</option>
-                ))}
-                <option value="CUSTOM">+ Custom Brand Name...</option>
-              </select>
-            </div>
-          </div>
+            {error && (
+              <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-900 font-bold text-xs">
+                {error}
+              </div>
+            )}
 
-          {brand === 'CUSTOM' && (
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Custom Brand Name</label>
+            {/* Essential Identity Row */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="space-y-1 sm:col-span-2">
+                <label className="font-bold text-slate-700 block">
+                  {templateType === 'TYRE' ? 'Tyre Size / Key *' : templateType === 'BATTERY' ? 'Battery Model / SKU *' : 'Part Code / SKU *'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={partCode}
+                  onChange={(e) => setPartCode(e.target.value)}
+                  placeholder={
+                    templateType === 'TYRE'
+                      ? 'e.g. 12.4-28 12PR COMMANDER'
+                      : templateType === 'BATTERY'
+                        ? 'e.g. EPIQ35L'
+                        : 'e.g. PIN-20 or BAJ-1002'
+                  }
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 uppercase focus:bg-white focus:border-blue-600"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 block">Brand *</label>
+                <select
+                  value={brand}
+                  onChange={(e) => setBrand(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:bg-white focus:border-blue-600"
+                >
+                  {brandOptions.map(b => (
+                    <option key={b} value={b}>{b}</option>
+                  ))}
+                  <option value="CUSTOM">+ Custom Brand...</option>
+                </select>
+              </div>
+            </div>
+
+            {brand === 'CUSTOM' && (
               <input
                 type="text"
                 value={customBrand}
                 onChange={(e) => setCustomBrand(e.target.value)}
-                placeholder="Type brand name (e.g. Tata, Eicher, Hero)"
-                className="w-full bg-slate-50 border border-blue-400 rounded-xl px-3 py-2 font-semibold text-slate-900 focus:bg-white focus:outline-none"
+                placeholder="Type custom brand name (e.g. BKT, Tata, Hero)"
+                className="w-full bg-white border border-blue-400 rounded-xl px-3 py-2 font-semibold text-slate-900"
               />
-            </div>
-          )}
+            )}
 
-          <div className="space-y-1">
-            <label className="font-bold text-slate-700 block">Description / Item Name</label>
-            <input
-              type="text"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="e.g. Clutch Plate Assembly"
-              className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-medium text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Cost (NDP) ₹ *</label>
-              <input
-                type="number"
-                step="any"
-                required
-                value={ndp}
-                onChange={(e) => setNdp(e.target.value)}
-                placeholder="0.00"
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Retail MRP ₹ (Optional)</label>
-              <input
-                type="number"
-                step="any"
-                value={mrp}
-                onChange={(e) => setMrp(e.target.value)}
-                placeholder={preview.finalPriceWithTax > 0 ? `Auto: ${formatExactCurrency(preview.finalPriceWithTax)}` : 'Optional'}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">GST Slab</label>
-              <select
-                value={gst}
-                onChange={(e) => setGst(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
-              >
-                {taxSlabs.map(slab => (
-                  <option key={slab} value={slab}>{slab}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">HSN Code</label>
-              <input
-                type="text"
-                value={hsn}
-                onChange={(e) => setHsn(e.target.value)}
-                placeholder="84329090"
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
-              />
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 flex items-center gap-1">
-                <MapPin className="w-3 h-3 text-rose-500" />
-                <span>Rack / Stock Location (Pick or Type)</span>
-              </label>
-              <LocationField
-                value={location}
-                onChange={setLocation}
-                options={stockLocationOptions}
-                onAddCustomLocation={handleSaveCustomLocation}
-              />
-            </div>
-
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">
-                Category (Auto: {resolveBrandCategory(resolvedBrand, settings)})
-              </label>
-              <select
-                value={categoryOverride}
-                onChange={(e) => setCategoryOverride(e.target.value)}
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:bg-white focus:outline-none focus:border-blue-600"
-              >
-                <option value="">Auto ({resolveBrandCategory(resolvedBrand, settings)})</option>
-                {categoryList.map(c => (
-                  <option key={c} value={c}>{c}</option>
-                ))}
-                <option value="__CUSTOM__">+ Custom Category...</option>
-              </select>
-              {categoryOverride === '__CUSTOM__' && (
+            <div className={`grid gap-3 ${templateType === 'BATTERY' ? 'grid-cols-1 sm:grid-cols-3' : 'grid-cols-1'}`}>
+              <div className={`space-y-1 ${templateType === 'BATTERY' ? 'sm:col-span-2' : ''}`}>
+                <label className="font-bold text-slate-700 block">Description / Item Name</label>
                 <input
                   type="text"
-                  value={customCategoryInput}
-                  onChange={(e) => setCustomCategoryInput(e.target.value)}
-                  placeholder="Type new category name"
-                  className="mt-1.5 w-full bg-white border border-blue-400 rounded-xl px-3 py-1.5 font-semibold"
-                />
-              )}
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="font-bold text-slate-700 block">Warranty (Optional, e.g. 45F + 20P)</label>
-              <input
-                type="text"
-                value={warranty}
-                onChange={(e) => setWarranty(e.target.value)}
-                placeholder="e.g. 45F + 20P"
-                className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono text-slate-900 focus:bg-white focus:outline-none focus:border-purple-600"
-              />
-            </div>
-
-            {Array.isArray(settings?.customColumns) && settings.customColumns.map(cCol => (
-              <div key={cCol.id} className="space-y-1">
-                <label className="font-bold text-purple-900 block">{cCol.label}</label>
-                <input
-                  type="text"
-                  value={customFields[cCol.id] || ''}
-                  onChange={(e) => setCustomFields(prev => ({ ...prev, [cCol.id]: e.target.value }))}
-                  className="w-full bg-slate-50 border border-purple-200 rounded-xl px-3 py-2 text-slate-900 focus:bg-white focus:outline-none focus:border-purple-600"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder={
+                    templateType === 'TYRE'
+                      ? 'Optional (defaults to Tyre Size above)'
+                      : templateType === 'BATTERY'
+                        ? 'e.g. Exide EPIQ 35Ah Battery'
+                        : 'e.g. Small Pin / Clutch Plate'
+                  }
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-medium text-slate-900 focus:bg-white focus:border-blue-600"
                 />
               </div>
-            ))}
-          </div>
 
-          {/* Pricing Formula Calculator Logic */}
-          <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-slate-800">Selling Price Calculation Formula:</span>
-              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={ndpIncludesGst || formulaMode === 'NDP_INCL_GST'}
-                  disabled={formulaMode === 'NDP_INCL_GST'}
-                  onChange={(e) => setNdpIncludesGst(e.target.checked)}
-                />
-                <span>NDP already includes GST</span>
-              </label>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <select
-                value={formulaMode}
-                onChange={(e) => setFormulaMode(e.target.value)}
-                className="sm:col-span-2 bg-white border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:outline-none focus:border-blue-600"
-              >
-                <option value="TIP_MARKUP">Cost + GST + Profit %</option>
-                <option value="NDP_INCL_GST">Cost (GST Included) + Profit %</option>
-                <option value="MRP_MARKUP">MRP + Profit % (GST already in MRP)</option>
-                <option value="FIXED_PRICE">Fixed Final Selling Price (₹)</option>
-                <option value="FIXED_PROFIT">Fixed Profit Amount (+₹)</option>
-              </select>
-
-              {formulaMode !== 'GLOBAL' && (
-                <div className="flex items-center gap-1 bg-white border border-slate-300 rounded-xl px-2.5">
-                  {(formulaMode === 'FIXED_PRICE' || formulaMode === 'FIXED_PROFIT') && (
-                    <span className="font-mono font-bold text-slate-500">₹</span>
-                  )}
+              {templateType === 'BATTERY' && (
+                <div className="space-y-1">
+                  <label className="font-bold text-purple-900 block">Warranty (e.g. 24F + 24P)</label>
                   <input
-                    type="number"
-                    step="any"
-                    value={formulaValue}
-                    onChange={(e) => setFormulaValue(e.target.value)}
-                    className="w-full py-2 font-mono font-bold text-center text-slate-900 focus:outline-none"
+                    type="text"
+                    value={warranty}
+                    onChange={(e) => setWarranty(e.target.value)}
+                    placeholder="e.g. 45F + 20P"
+                    className="w-full bg-purple-50/40 border border-purple-300 rounded-xl px-3 py-2 font-mono font-bold text-purple-950 focus:bg-white focus:border-purple-600"
                   />
-                  {formulaMode !== 'FIXED_PRICE' && formulaMode !== 'FIXED_PROFIT' && (
-                    <span className="font-mono font-bold text-slate-500">%</span>
-                  )}
                 </div>
               )}
             </div>
 
-            {/* Live Calculation Output Bar */}
-            <div className="bg-zinc-900 text-white rounded-xl p-3 flex items-center justify-between font-mono text-xs">
-              <div>
-                <div className="text-[10px] text-zinc-400">Purchase Cost (Incl GST): <strong className="text-amber-300">₹{formatExactCurrency(preview.tip)}</strong></div>
-                <div className="text-[10px] text-emerald-400">Net Profit: +₹{formatExactCurrency(preview.profitAmount)} ({preview.profitPercentOnCost}%)</div>
+            {/* Clean Price & GST Row */}
+            <div className="grid grid-cols-3 gap-3 items-end">
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 block truncate">Cost (NDP) ₹</label>
+                <input
+                  type="number"
+                  step="any"
+                  value={ndp}
+                  onChange={(e) => setNdp(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 focus:bg-white focus:border-blue-600"
+                />
               </div>
-              <div className="text-right">
-                <span className="text-[10px] text-zinc-400 block">Selling Rate:</span>
-                <span className="text-base font-black text-emerald-300">₹{formatExactCurrency(preview.finalPriceWithTax)}</span>
+
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 block truncate">
+                  {templateType === 'TYRE' ? 'MRP / RCP ₹' : 'Retail MRP ₹'}
+                </label>
+                <input
+                  type="number"
+                  step="any"
+                  value={mrp}
+                  onChange={(e) => setMrp(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 focus:bg-white focus:border-blue-600"
+                />
               </div>
+
+              <div className="space-y-1">
+                <label className="font-bold text-slate-700 block truncate">GST Slab</label>
+                <select
+                  value={gst}
+                  onChange={(e) => setGst(e.target.value)}
+                  className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900 focus:bg-white focus:border-blue-600"
+                >
+                  {taxSlabs.map(slab => (
+                    <option key={slab} value={slab}>{slab}</option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Unified Pricing Rule Picker */}
+            <div className="space-y-2 pt-1">
+              <span className="font-extrabold text-slate-900 uppercase tracking-wider text-[11px] block">
+                Selling Price Rule
+              </span>
+              <PricingRulePicker
+                mode={formulaMode}
+                value={formulaValue}
+                onChangeMode={setFormulaMode}
+                onChangeValue={setFormulaValue}
+                costIncludesGst={ndpIncludesGst || formulaMode === 'NDP_INCL_GST'}
+                onToggleCostIncludesGst={(incl) => setNdpIncludesGst(incl)}
+                onPickFixedPrice={() => {
+                  if (preview.finalPriceWithTax > 0) setFormulaValue(Math.round(preview.finalPriceWithTax));
+                  else setFormulaValue('');
+                }}
+                hasCost={Number(ndp) > 0}
+                hasMrp={Number(mrp) > 0}
+              />
+
+              {/* Compact Finance Glass-Box Summary */}
+              <div className={`rounded-2xl p-3.5 font-mono text-xs border flex flex-wrap items-center justify-between gap-2 ${
+                preview.marginWarning
+                  ? 'bg-red-950 text-white border-red-500'
+                  : 'bg-zinc-900 text-white border-zinc-800'
+              }`}>
+                <div className="space-y-0.5 min-w-0">
+                  <div className="text-[11px] text-zinc-300">
+                    {preview.hasCost ? (
+                      <>MSP: <strong className="text-amber-300">₹{formatExactCurrency(preview.tip)}</strong> • Excl. GST: ₹{formatExactCurrency(preview.sellingPriceExclTax)}</>
+                    ) : (
+                      <>Cost not entered • Excl. GST: ₹{formatExactCurrency(preview.sellingPriceExclTax)}</>
+                    )}
+                  </div>
+                  <div className={`text-[11px] font-bold ${
+                    !preview.hasCost
+                      ? 'text-zinc-400'
+                      : preview.marginWarning
+                        ? 'text-red-300'
+                        : 'text-emerald-400'
+                  }`}>
+                    {!preview.hasCost
+                      ? 'Profit N/A until Cost (NDP) is added'
+                      : preview.marginWarning
+                        ? `⚠ Below MSP (−₹${formatExactCurrency(Math.abs(preview.profitAmount))})`
+                        : `Profit: +₹${formatExactCurrency(preview.profitAmount)} (${preview.profitPercentOnCost}%)`}
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <span className="text-[11px] text-zinc-400 block">Selling Rate</span>
+                  <span className={`text-xl font-black ${preview.marginWarning ? 'text-red-300' : 'text-emerald-300'}`}>
+                    ₹{formatExactCurrency(preview.finalPriceWithTax)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Collapsible Extra Details (keeps default modal super clean!) */}
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowMoreDetails(v => !v)}
+                aria-expanded={showMoreDetails}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+              >
+                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showMoreDetails ? 'rotate-180' : ''}`} />
+                <span>{showMoreDetails ? 'Hide Extra Details' : '+ More Details (Old SKU, HSN, Rack, Category)'}</span>
+              </button>
+
+              {showMoreDetails && (
+                <div className="mt-3 p-3.5 bg-slate-50 border border-slate-200 rounded-2xl grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 block">Old SKU (Optional)</label>
+                    <input
+                      type="text"
+                      value={oldSku}
+                      onChange={(e) => setOldSku(e.target.value)}
+                      placeholder="e.g. BAJ-OLD-01"
+                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono text-slate-900 uppercase"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 block">HSN Code</label>
+                    <input
+                      type="text"
+                      value={hsn}
+                      onChange={(e) => setHsn(e.target.value)}
+                      placeholder="84329090"
+                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono text-slate-900"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 flex items-center gap-1">
+                      <MapPin className="w-3 h-3 text-rose-500" />
+                      <span>Rack / Location</span>
+                    </label>
+                    <LocationField
+                      value={location}
+                      onChange={setLocation}
+                      options={stockLocationOptions}
+                      onAddCustomLocation={handleSaveCustomLocation}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="font-bold text-slate-700 block">
+                      Category (Auto: {resolveBrandCategory(resolvedBrand, settings)})
+                    </label>
+                    <select
+                      value={categoryOverride}
+                      onChange={(e) => setCategoryOverride(e.target.value)}
+                      className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-bold text-slate-900"
+                    >
+                      <option value="">Auto ({resolveBrandCategory(resolvedBrand, settings)})</option>
+                      {categoryList.map(c => (
+                        <option key={c} value={c}>{c}</option>
+                      ))}
+                      <option value="__CUSTOM__">+ Custom Category...</option>
+                    </select>
+                    {categoryOverride === '__CUSTOM__' && (
+                      <input
+                        type="text"
+                        value={customCategoryInput}
+                        onChange={(e) => setCustomCategoryInput(e.target.value)}
+                        placeholder="Type category name"
+                        className="mt-1.5 w-full bg-white border border-blue-400 rounded-xl px-3 py-1.5 font-semibold"
+                      />
+                    )}
+                  </div>
+                  {templateType !== 'BATTERY' && (
+                    <div className="space-y-1">
+                      <label className="font-bold text-slate-700 block">Warranty (Optional)</label>
+                      <input
+                        type="text"
+                        value={warranty}
+                        onChange={(e) => setWarranty(e.target.value)}
+                        placeholder="e.g. 45F + 20P"
+                        className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono text-slate-900"
+                      />
+                    </div>
+                  )}
+                  {Array.isArray(settings?.customColumns) && settings.customColumns.map(cCol => (
+                    <div key={cCol.id} className="space-y-1">
+                      <label className="font-bold text-purple-900 block">{cCol.label}</label>
+                      <input
+                        type="text"
+                        value={customFields[cCol.id] || ''}
+                        onChange={(e) => setCustomFields(prev => ({ ...prev, [cCol.id]: e.target.value }))}
+                        className="w-full bg-white border border-purple-200 rounded-xl px-3 py-2 text-slate-900"
+                      />
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
-          <div className="pt-1">
+          {/* Sticky Footer */}
+          <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs">
             <label className="flex items-center gap-2 cursor-pointer font-semibold text-slate-800">
               <input
                 type="checkbox"
@@ -464,36 +583,35 @@ export default function AddProductModal({
                 onChange={(e) => setIsRegularlySold(e.target.checked)}
                 className="w-4 h-4 text-blue-600 rounded cursor-pointer"
               />
-              <span>Add directly to <strong>Store Regular List</strong></span>
+              <span>Add to <strong>Regular Store</strong></span>
             </label>
-          </div>
 
-          <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl font-semibold text-slate-600 hover:bg-slate-100 transition cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-            >
-              <Check className="w-3.5 h-3.5" />
-              <span>Add Product</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-2 rounded-xl font-bold text-slate-600 border border-slate-300 bg-white hover:bg-slate-100 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                <Check className="w-4 h-4" />
+                <span>Add Product</span>
+              </button>
+            </div>
           </div>
-
         </form>
       </div>
 
       <ConfirmModal
         isOpen={showConfirm}
         title="Confirm New Product"
-        message={`Add ${partCode.toUpperCase()} under brand "${resolvedBrand}" to your catalog?`}
-        confirmText="Yes, Add to Catalog"
+        message={`Add ${partCode.toUpperCase()} under brand "${resolvedBrand}"?`}
+        confirmText="Yes, Add Product"
         cancelText="Cancel"
         type="primary"
         onConfirm={() => {
@@ -503,10 +621,10 @@ export default function AddProductModal({
         onCancel={() => setShowConfirm(false)}
       >
         <div className="mt-2 p-2.5 bg-slate-50 rounded-xl border border-slate-200 text-[11px] font-mono space-y-0.5">
-          <div>• Part Code: {partCode.toUpperCase()} {oldSku && `(Old SKU: ${oldSku.toUpperCase()})`}</div>
-          <div>• Brand: {resolvedBrand} | GST: {gst}</div>
-          <div>• NDP: ₹{formatExactCurrency(ndp)} | TIP: ₹{formatExactCurrency(preview.tip)} | MRP: ₹{formatExactCurrency(effectiveMrp)}{!(Number(mrp) > 0) ? ' (Auto)' : ''}</div>
-          <div>• Calculated Selling Price: <strong className="text-emerald-700">₹{formatExactCurrency(preview.finalPriceWithTax)}</strong></div>
+          <div>• Key: {partCode.toUpperCase()} {oldSku && `(Old: ${oldSku.toUpperCase()})`}</div>
+          <div>• Brand: {resolvedBrand} | GST: {gst} | Template: {templateType}</div>
+          <div>• Cost: ₹{formatExactCurrency(ndp || 0)} | MRP: ₹{formatExactCurrency(effectiveMrp)}{!(Number(mrp) > 0) ? ' (Auto)' : ''}</div>
+          <div>• Selling Rate: <strong className="text-emerald-700">₹{formatExactCurrency(preview.finalPriceWithTax)}</strong></div>
         </div>
       </ConfirmModal>
     </div>

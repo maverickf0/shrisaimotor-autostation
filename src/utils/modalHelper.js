@@ -9,6 +9,7 @@
  *   dropdown or button already handled Enter).
  */
 let globalListenersAttached = false;
+const lastFocusedBeforeModal = [];
 
 const FOCUSABLE_FIELD_SELECTOR = [
   'input:not([disabled]):not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"])',
@@ -129,13 +130,30 @@ ensureGlobalModalListeners();
 
 export function backdropCloseProps(onClose) {
   ensureGlobalModalListeners();
+  const handleClose = () => {
+    const prev = lastFocusedBeforeModal.pop();
+    if (onClose) onClose();
+    if (prev && typeof prev.focus === 'function') {
+      setTimeout(() => {
+        if (document.body.contains(prev)) {
+          try { prev.focus(); } catch (_) {}
+        }
+      }, 20);
+    }
+  };
   return {
+    role: 'dialog',
+    'aria-modal': 'true',
     'data-ssm-modal': '1',
     ref: (el) => {
       if (!el) return;
-      el.__ssmEscapeClose = onClose;
+      el.__ssmEscapeClose = handleClose;
       if (!el.dataset.ssmFocusInit) {
         el.dataset.ssmFocusInit = '1';
+        if (document.activeElement && document.activeElement !== document.body && !el.contains(document.activeElement)) {
+          lastFocusedBeforeModal.push(document.activeElement);
+          if (lastFocusedBeforeModal.length > 8) lastFocusedBeforeModal.shift();
+        }
         setTimeout(() => {
           if (!document.body.contains(el)) return;
           const active = document.activeElement;
@@ -163,7 +181,7 @@ export function backdropCloseProps(onClose) {
       if (e.target !== e.currentTarget) return;
       if (e.currentTarget.dataset.backdropDown === '1' || e.detail === 0) {
         delete e.currentTarget.dataset.backdropDown;
-        if (onClose) onClose();
+        handleClose();
       }
     }
   };

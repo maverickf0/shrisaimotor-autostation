@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Printer, FileSpreadsheet, FileText, X } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { Printer, FileSpreadsheet, FileText, X, MessageCircle } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { formatExactCurrency } from '../utils/pricing';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
@@ -16,16 +16,38 @@ export default function PrintRateListModal({
   if (!isOpen) return null;
 
   const isOwner = role === 'OWNER';
+  const [sheetTitle, setSheetTitle] = useState(title);
   const [showMrp, setShowMrp] = useState(true);
   const [showGstBreakdown, setShowGstBreakdown] = useState(true);
   const [showCostInternal, setShowCostInternal] = useState(false); // Owner only
 
+  useEffect(() => {
+    setSheetTitle(title);
+  }, [title, isOpen]);
+
+  const effectiveTitle = (sheetTitle || title || 'Rate List').trim();
+  const partWord = items.length === 1 ? 'Part' : 'Parts';
+  const productWord = items.length === 1 ? 'Product' : 'Products';
+
   const handlePrint = () => {
-    previewOrPrint(title);
+    previewOrPrint(effectiveTitle);
+  };
+
+  const handleShareWhatsApp = () => {
+    const lines = [
+      `*${branchDetails?.storeName || 'SHRISAIMOTOR'}*`,
+      effectiveTitle,
+      '------------------------',
+      ...items.slice(0, 40).map((p, idx) =>
+        `${idx + 1}. ${p.partCode} — ${p.description} : *₹${formatExactCurrency(p.finalPriceWithTax)}*`
+      ),
+      items.length > 40 ? `...and ${items.length - 40} more items` : ''
+    ].filter(Boolean);
+    window.open(`https://wa.me/?text=${encodeURIComponent(lines.join('\n'))}`, '_blank');
   };
 
   const handleSavePdf = () => {
-    const cleanTitle = title.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 30) || 'Rate_List';
+    const cleanTitle = effectiveTitle.replace(/[^a-zA-Z0-9]/g, '_').slice(0, 30) || 'Rate_List';
     exportAsPdf(`${cleanTitle}_${Date.now()}.pdf`);
   };
 
@@ -85,48 +107,67 @@ export default function PrintRateListModal({
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 backdrop-blur-md p-4 animate-pop print-modal-root">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/75 p-4 animate-pop print-modal-root">
       <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-5xl overflow-hidden flex flex-col max-h-[92vh] print-modal-card">
         
         {/* Modal Top Bar (Hidden on print) */}
-        <div className="no-print bg-gradient-to-r from-slate-950 via-slate-900 to-blue-950 px-8 py-5 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-slate-800">
-          <div>
+        <div className="no-print bg-slate-900 px-6 py-4 text-white flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-slate-800">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2">
-              <Printer className="w-5 h-5 text-blue-400" />
-              <h2 className="text-lg font-black text-white">{title}</h2>
-              <span className="text-xs bg-blue-500/20 text-blue-300 font-mono px-2 py-0.5 rounded-full border border-blue-400/30">
-                {items.length} Parts
+              <Printer className="w-5 h-5 text-blue-400 shrink-0" />
+              <input
+                type="text"
+                value={sheetTitle}
+                onChange={(e) => setSheetTitle(e.target.value)}
+                aria-label="Rate sheet title"
+                className="text-base font-black text-white bg-transparent border-b border-transparent hover:border-slate-600 focus:border-blue-400 focus:outline-none truncate max-w-sm"
+              />
+              <span className="text-[11px] bg-blue-500/20 text-blue-200 font-mono px-2 py-0.5 rounded-full border border-blue-400/30 shrink-0">
+                {items.length} {partWord}
               </span>
             </div>
-            <p className="text-xs text-slate-400 mt-0.5">
-              Ready to print on standard A4 paper or export to Excel sheet
+            <p className="text-[11px] text-slate-300 mt-0.5">
+              Click the title above to rename • Print A4, export Excel/PDF, or share on WhatsApp
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5 w-full sm:w-auto justify-end">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto justify-end shrink-0">
             <button
+              type="button"
+              onClick={handleShareWhatsApp}
+              className="px-3.5 py-2 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+              title="Share formatted rate list on WhatsApp"
+            >
+              <MessageCircle className="w-4 h-4" /> WhatsApp
+            </button>
+            <button
+              type="button"
               onClick={handleExportSubsetExcel}
-              className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer"
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
               title="Export this subset directly to Excel"
             >
-              <FileSpreadsheet className="w-4 h-4" /> Export Excel
+              <FileSpreadsheet className="w-4 h-4" /> Excel
             </button>
             <button
+              type="button"
               onClick={handleSavePdf}
-              className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 transition shadow-sm cursor-pointer"
+              className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
               title="Save formatted rate sheet directly as PDF"
             >
-              <FileText className="w-4 h-4" /> Save PDF
+              <FileText className="w-4 h-4" /> PDF
             </button>
             <button
+              type="button"
               onClick={handlePrint}
-              className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl text-xs flex items-center gap-2 transition shadow-md shadow-blue-600/30 cursor-pointer"
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-extrabold rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
             >
-              <Printer className="w-4 h-4" /> Print Preview (A4)
+              <Printer className="w-4 h-4" /> Print (A4)
             </button>
-            <button 
+            <button
+              type="button"
               onClick={onClose}
-              className="text-slate-400 hover:text-white p-2 rounded-xl hover:bg-white/10 transition"
+              aria-label="Close rate sheet"
+              className="text-slate-300 hover:text-white p-1.5 rounded-xl hover:bg-white/10 cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -169,8 +210,8 @@ export default function PrintRateListModal({
             </label>
           )}
 
-          <span className="ml-auto text-slate-400 font-normal">
-            * Margins and dealer costs are automatically hidden on customer rate sheets.
+          <span className="ml-auto text-[11px] text-slate-500 font-normal">
+            Margins hidden on customer sheets
           </span>
         </div>
 
@@ -205,9 +246,9 @@ export default function PrintRateListModal({
                     </p>
                   )}
                   <div className="text-xs font-bold text-slate-600 mt-1 flex items-center gap-2">
-                    <span>{title}</span>
+                    <span>{effectiveTitle}</span>
                     <span>•</span>
-                    <span className="font-mono">{items.length} Products</span>
+                    <span className="font-mono">{items.length} {productWord}</span>
                   </div>
                 </div>
 

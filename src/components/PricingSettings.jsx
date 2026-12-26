@@ -692,7 +692,7 @@ export default function PricingSettings({
                     onChange={(e) => setCurrentOwnerPin(e.target.value)}
                     className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-zinc-900"
                   />
-                  <span className="text-[10px] text-zinc-400 mt-1 block">Default: 1234</span>
+                  <span className="text-[11px] text-zinc-400 mt-1 block">Default: 1234</span>
                 </div>
 
                 <div>
@@ -704,7 +704,7 @@ export default function PricingSettings({
                     onChange={(e) => setNewOwnerPin(e.target.value)}
                     className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-zinc-900"
                   />
-                  <span className="text-[10px] text-zinc-400 mt-1 block">Protects Owner View</span>
+                  <span className="text-[11px] text-zinc-400 mt-1 block">Protects Owner View</span>
                 </div>
 
                 <div>
@@ -716,7 +716,7 @@ export default function PricingSettings({
                     onChange={(e) => setWorkerPin(e.target.value)}
                     className="w-full px-3 py-2 bg-zinc-50 border border-zinc-200 rounded-xl text-xs font-mono font-bold focus:outline-none focus:border-zinc-900"
                   />
-                  <span className="text-[10px] text-zinc-400 mt-1 block">Blank = No PIN for workers</span>
+                  <span className="text-[11px] text-zinc-400 mt-1 block">Blank = No PIN for workers</span>
                 </div>
               </div>
 
@@ -842,7 +842,7 @@ export default function PricingSettings({
 
       {/* Brand Delete Action Modal */}
       {brandDeleteModal && (
-        <div {...backdropCloseProps(() => setBrandDeleteModal(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-pop">
+        <div {...backdropCloseProps(() => setBrandDeleteModal(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 animate-pop">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden">
             <div className="px-6 py-4 bg-red-50 border-b border-red-100 flex items-center justify-between">
               <div className="flex items-center gap-2.5 text-red-900">

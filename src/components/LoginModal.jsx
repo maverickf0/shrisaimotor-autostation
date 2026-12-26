@@ -4,12 +4,12 @@ import { verifyPinApi } from '../api';
 import { backdropCloseProps } from '../utils/modalHelper';
 
 export default function LoginModal({ isOpen, onClose, currentRole, onLoginSuccess, hasWorkerPin }) {
-  if (!isOpen) return null;
-
   const [selectedRole, setSelectedRole] = useState(currentRole || 'WORKER');
   const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+
+  if (!isOpen) return null;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -53,7 +53,7 @@ export default function LoginModal({ isOpen, onClose, currentRole, onLoginSucces
   };
 
   return (
-    <div {...backdropCloseProps(() => { if (currentRole) onClose(); })} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 backdrop-blur-md p-4 animate-pop">
+    <div {...backdropCloseProps(() => { if (currentRole) onClose(); })} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 animate-pop">
       <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/90 w-full max-w-lg overflow-hidden">
         
         {/* Modal Header */}

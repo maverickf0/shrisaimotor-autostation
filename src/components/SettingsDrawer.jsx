@@ -3,8 +3,9 @@ import { createPortal } from 'react-dom';
 import {
   X, Settings, Tag, Percent, Lock, Trash2, Plus, Check,
   AlertTriangle, Database, Building2, Edit3, Landmark, Sliders, BatteryCharging, ShieldCheck,
-  ChevronDown, ChevronRight, Eye, Image as ImageIcon, Upload
+  ChevronDown, ChevronRight, Eye, Image as ImageIcon, Upload, BookmarkCheck
 } from 'lucide-react';
+import UploadTemplatesManager from './UploadTemplatesManager';
 import {
   addBrandApi,
   deleteBrandApi,
@@ -154,7 +155,7 @@ function SettingListDropdown({
     <div className="space-y-2">
       <div className="flex items-center justify-between">
         <span className="font-bold text-slate-800 text-xs">{label}</span>
-        <span className="text-[10px] font-mono font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
+        <span className="text-[11px] font-mono font-bold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full">
           {normalized.length} saved
         </span>
       </div>
@@ -292,7 +293,7 @@ function SettingAccordionCard({
             <div className="font-extrabold text-slate-900 text-xs flex items-center gap-2 flex-wrap">
               <span>{title}</span>
               {badge && (
-                <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${badgeClass}`}>
+                <span className={`text-[11px] font-bold px-2 py-0.5 rounded-full border ${badgeClass}`}>
                   {badge}
                 </span>
               )}
@@ -500,8 +501,9 @@ export default function SettingsDrawer({
           : DEFAULT_PROFIT_BRACKETS
       );
       setRounding(settings.rounding || 'none');
-      setNewOwnerPin(settings.ownerPin || '1234');
-      setWorkerPin(settings.workerPin || '');
+      // Never pre-fill plaintext PINs (backend redacts them for security)
+      setNewOwnerPin('');
+      setWorkerPin('');
       setBrandError('');
       setRenamingBrand(null);
       setPinMsg({ type: '', text: '' });
@@ -860,20 +862,20 @@ export default function SettingsDrawer({
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-xs animate-pop">
-      <div className="bg-white w-full max-w-5xl h-full shadow-2xl border-l border-slate-200 flex flex-col transition-all">
+    <div {...backdropCloseProps(onClose)} role="dialog" aria-modal="true" aria-label="All Store Settings" className="fixed inset-0 z-50 flex justify-end bg-slate-950/55 animate-pop">
+      <div className="bg-white w-full max-w-5xl h-full shadow-2xl border-l border-slate-200 flex flex-col">
         
         {/* Drawer Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <Settings className="w-5 h-5 text-blue-400" />
+            <Settings className="w-5 h-5 text-blue-400" aria-hidden="true" />
             <div>
               <h2 className="text-sm font-black">All Store Settings</h2>
-              <p className="text-[11px] text-slate-400">Store &amp; Bank, Brands, Pricing &amp; Tax, Vehicles &amp; Fitments, Print &amp; Quotations, Backup &amp; PIN</p>
+              <p className="text-[11px] text-slate-300">Store &amp; Bank, Brands, Pricing &amp; Tax, Vehicles &amp; Fitments, Print &amp; Quotations, Backup &amp; PIN</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer">
-            <X className="w-5 h-5" />
+          <button type="button" onClick={onClose} aria-label="Close settings" className="p-1.5 text-slate-300 hover:text-white rounded-lg hover:bg-slate-800 cursor-pointer transition-colors">
+            <X className="w-5 h-5" aria-hidden="true" />
           </button>
         </div>
 
@@ -883,6 +885,7 @@ export default function SettingsDrawer({
             { id: 'general', label: 'Store & Bank', icon: Building2 },
             { id: 'brands', label: 'Brands', icon: Tag },
             { id: 'tax', label: 'Pricing & Tax', icon: Percent },
+            { id: 'templates', label: 'Upload Templates', icon: BookmarkCheck },
             { id: 'dropdowns', label: 'Vehicles & Fitments', icon: BatteryCharging },
             { id: 'quotation', label: 'Print & Quotations', icon: Eye },
             { id: 'backup', label: 'Backup & Vault', icon: ShieldCheck },
@@ -1449,7 +1452,7 @@ export default function SettingsDrawer({
                               <span className="font-bold text-slate-700">%</span>
                             </div>
                             <div className="flex items-center justify-between pt-1">
-                              <span className="text-[10px] text-slate-500">Custom product rules & fixed prices stay untouched</span>
+                              <span className="text-[11px] text-slate-500">Custom product rules & fixed prices stay untouched</span>
                               <button
                                 type="submit"
                                 disabled={savingBrandRule}
@@ -1732,6 +1735,14 @@ export default function SettingsDrawer({
             </div>
           )}
 
+          {/* TAB: SAVED BRAND UPLOAD TEMPLATES */}
+          {activeSection === 'templates' && (
+            <UploadTemplatesManager
+              settings={settings}
+              onUpdated={onUpdated}
+            />
+          )}
+
           {/* TAB: BACKUP, UPLOADED LISTS HISTORY & ENCRYPTED VAULT */}
           {activeSection === 'backup' && (
             <PriceHistory
@@ -1748,15 +1759,15 @@ export default function SettingsDrawer({
 
       {/* Brand Delete Modal */}
       {brandDeleteModal && (
-        <div {...backdropCloseProps(() => setBrandDeleteModal(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
+        <div {...backdropCloseProps(() => setBrandDeleteModal(null))} role="dialog" aria-modal="true" aria-label={`Delete Brand ${brandDeleteModal.name}`} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-md w-full overflow-hidden text-xs">
             <div className="px-6 py-4 bg-red-50 border-b border-red-100 flex items-center justify-between">
               <div className="flex items-center gap-2 font-black text-red-900">
-                <AlertTriangle className="w-4 h-4 text-red-600" />
+                <AlertTriangle className="w-4 h-4 text-red-600" aria-hidden="true" />
                 <span>Delete Brand: {brandDeleteModal.name}</span>
               </div>
-              <button onClick={() => setBrandDeleteModal(null)} className="text-slate-400 hover:text-slate-700">
-                <X className="w-4 h-4" />
+              <button type="button" onClick={() => setBrandDeleteModal(null)} aria-label="Close delete brand dialog" className="text-slate-500 hover:text-slate-800 cursor-pointer p-1 rounded-lg">
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
             <div className="p-6 space-y-4">
@@ -1798,15 +1809,15 @@ export default function SettingsDrawer({
 
       {/* Select Brands to Delete from Master List Modal */}
       {showMasterDeletePicker && (
-        <div {...backdropCloseProps(() => setShowMasterDeletePicker(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-pop">
+        <div {...backdropCloseProps(() => setShowMasterDeletePicker(false))} role="dialog" aria-modal="true" aria-label="Delete Brand Data from Master List" className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 animate-pop">
           <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden text-xs flex flex-col max-h-[88vh]">
             <div className="px-6 py-4 bg-red-50 border-b border-red-100 flex items-center justify-between shrink-0">
               <div className="flex items-center gap-2 font-black text-red-950">
-                <AlertTriangle className="w-4 h-4 text-red-600" />
+                <AlertTriangle className="w-4 h-4 text-red-600" aria-hidden="true" />
                 <span>What all brand data do you want to delete from Master List?</span>
               </div>
-              <button onClick={() => setShowMasterDeletePicker(false)} className="text-slate-400 hover:text-slate-700 cursor-pointer">
-                <X className="w-4 h-4" />
+              <button type="button" onClick={() => setShowMasterDeletePicker(false)} aria-label="Close delete brands dialog" className="text-slate-500 hover:text-slate-800 cursor-pointer p-1 rounded-lg">
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
@@ -1854,7 +1865,7 @@ export default function SettingsDrawer({
                       <div className="flex items-center gap-2 font-mono text-[11px]">
                         <span className="text-slate-700 font-bold">{b.total.toLocaleString('en-IN')} items</span>
                         {b.regular > 0 && (
-                          <span className="text-[10px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded font-semibold">
+                          <span className="text-[11px] bg-blue-50 text-blue-700 px-1.5 py-0.5 rounded font-semibold">
                             {b.regular} regular
                           </span>
                         )}

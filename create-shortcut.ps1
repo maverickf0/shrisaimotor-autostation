@@ -28,7 +28,7 @@ $Shortcut.WorkingDirectory = $AppDir
 $Shortcut.Description = "Shrisaimotor AutoStation - Shop Operating System"
 
 # Custom high-resolution icon
-$IconPath = "$AppDir\assets\icon.ico"
+$IconPath = "$AppDir\assets\icon_v2.ico"
 if (Test-Path $IconPath) {
     $Shortcut.IconLocation = "$IconPath,0"
 }

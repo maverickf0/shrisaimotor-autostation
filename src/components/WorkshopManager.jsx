@@ -274,7 +274,7 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
 
                     <td className="py-3 px-4">
                       <div className="font-semibold text-zinc-900">{job.customerName || 'Walk-in Customer'}</div>
-                      {job.customerPhone && <div className="text-[10px] text-zinc-400 font-mono">📞 {job.customerPhone}</div>}
+                      {job.customerPhone && <div className="text-[11px] text-zinc-400 font-mono">📞 {job.customerPhone}</div>}
                     </td>
 
                     <td className="py-3 px-4">
@@ -295,7 +295,7 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
                       <select
                         value={job.status}
                         onChange={(e) => handleStatusChange(job.jobNumber, e.target.value)}
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded border cursor-pointer focus:outline-none ${
+                        className={`text-[11px] font-bold px-2 py-0.5 rounded border cursor-pointer focus:outline-none ${
                           job.status === 'COMPLETED' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' :
                           job.status === 'IN_PROGRESS' ? 'bg-sky-50 text-sky-800 border-sky-200' :
                           job.status === 'BILLED' ? 'bg-zinc-900 text-white border-zinc-900' :
@@ -338,7 +338,7 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
 
       {/* New Job Card Modal */}
       {showNewModal && (
-        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 backdrop-blur-xs p-4 animate-pop">
+        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 p-4 animate-pop">
           <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-lg overflow-hidden flex flex-col">
             <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
               <div className="flex items-center gap-2.5">
@@ -502,7 +502,7 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
 
       {/* Printable Job Sheet Preview */}
       {activePrintJob && (
-        <div {...backdropCloseProps(() => setActivePrintJob(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 backdrop-blur-xs p-4 animate-pop print-modal-root">
+        <div {...backdropCloseProps(() => setActivePrintJob(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print-modal-root">
           <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[92vh] print-modal-card">
             <div className="no-print px-6 py-3 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
               <span className="font-bold text-zinc-900 text-xs">
@@ -546,7 +546,7 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
                   <div className="text-zinc-500 font-mono mt-0.5">
                     {new Date(activePrintJob.createdAt).toLocaleDateString('en-IN')}
                   </div>
-                  <span className="inline-block mt-1 px-2 py-0.5 rounded border border-zinc-200 text-[10px] font-bold uppercase">
+                  <span className="inline-block mt-1 px-2 py-0.5 rounded border border-zinc-200 text-[11px] font-bold uppercase">
                     Status: {activePrintJob.status}
                   </span>
                 </div>
@@ -554,13 +554,13 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
 
               <div className="grid grid-cols-2 gap-4 bg-zinc-50 border border-zinc-200 rounded-xl p-4">
                 <div>
-                  <span className="text-[10px] text-zinc-400 uppercase font-bold block">Vehicle Details</span>
+                  <span className="text-[11px] text-zinc-400 uppercase font-bold block">Vehicle Details</span>
                   <div className="font-mono font-bold text-sm text-zinc-900">{activePrintJob.vehicleNumber}</div>
                   <div className="text-zinc-600">{activePrintJob.vehicleModel}</div>
                   {activePrintJob.odometerKm > 0 && <div className="text-zinc-500 font-mono">Odo: {activePrintJob.odometerKm} km</div>}
                 </div>
                 <div>
-                  <span className="text-[10px] text-zinc-400 uppercase font-bold block">Customer & Service</span>
+                  <span className="text-[11px] text-zinc-400 uppercase font-bold block">Customer & Service</span>
                   <div className="font-bold text-zinc-900">{activePrintJob.customerName || 'Walk-in'}</div>
                   {activePrintJob.customerPhone && <div className="text-zinc-500 font-mono">📞 {activePrintJob.customerPhone}</div>}
                   <div className="text-zinc-700 font-semibold mt-1">Mechanic: {activePrintJob.mechanicName}</div>
@@ -569,14 +569,14 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
 
               {activePrintJob.complaintDescription && (
                 <div className="border border-zinc-200 rounded-xl p-3">
-                  <span className="text-[10px] text-zinc-400 uppercase font-bold block mb-1">Customer Complaint / Work Order</span>
+                  <span className="text-[11px] text-zinc-400 uppercase font-bold block mb-1">Customer Complaint / Work Order</span>
                   <p className="text-zinc-800 leading-relaxed">{activePrintJob.complaintDescription}</p>
                 </div>
               )}
 
               <div className="border-t border-zinc-200 pt-3 flex justify-between items-center font-mono">
                 <span className="text-zinc-500">Labor / Service Charges:</span>
-                <span className="font-bold text-base text-zinc-950">₹{activePrintJob.laborCharges?.toFixed(2)}</span>
+                <span className="font-bold text-base text-zinc-950">₹{(Number(activePrintJob.laborCharges) || 0).toFixed(2)}</span>
               </div>
             </div>
           </div>

@@ -153,7 +153,7 @@ export default function ColumnManagerModal({
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 animate-pop">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 animate-pop">
       <div className="bg-white rounded-3xl shadow-elevated border border-slate-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh]">
 
         {/* Header */}
@@ -233,15 +233,15 @@ export default function ColumnManagerModal({
                 >
                   <div className="flex items-center gap-2 min-w-0">
                     <GripVertical className="w-3.5 h-3.5 text-slate-400 cursor-grab shrink-0" />
-                    <span className="font-mono text-[10px] font-bold text-slate-400 w-4">{idx + 1}.</span>
+                    <span className="font-mono text-[11px] font-bold text-slate-400 w-4">{idx + 1}.</span>
                     <span className="font-bold text-slate-900 truncate">{col.label}</span>
                     {col.isCustom && (
-                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
+                      <span className="text-[11px] font-bold px-1.5 py-0.5 rounded bg-purple-50 text-purple-700 border border-purple-200">
                         Custom
                       </span>
                     )}
                     {col.ownerOnly && (
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
+                      <span className="text-[11px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
                         Owner Only
                       </span>
                     )}

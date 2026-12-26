@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
 import LocationField from './LocationField';
+import PricingRulePicker from './PricingRulePicker';
 import { backdropCloseProps } from '../utils/modalHelper';
 import { updateGlobalSettings } from '../api';
 import { getProductCategoriesList, getStockLocationsList, resolveBrandCategory } from '../utils/categories';
@@ -25,16 +26,15 @@ export default function ItemPriceModal({
   onClose,
   onSave
 }) {
-  if (!item) return null;
-
-  const currentOverride = item.pricingOverride;
+  const safeItem = item || {};
+  const currentOverride = safeItem.pricingOverride;
   const taxSlabs = Array.isArray(globalSettings?.taxSlabs) && globalSettings.taxSlabs.length > 0
     ? globalSettings.taxSlabs
     : DEFAULT_TAX_SLABS;
 
-  const [partCodeInput, setPartCodeInput] = useState(item.partCode);
+  const [partCodeInput, setPartCodeInput] = useState(safeItem.partCode || '');
   const [oldSkusInput, setOldSkusInput] = useState(
-    Array.isArray(item.previousPartCodes) ? item.previousPartCodes.join(', ') : ''
+    Array.isArray(safeItem.previousPartCodes) ? safeItem.previousPartCodes.join(', ') : ''
   );
 
   const [mode, setMode] = useState(
@@ -43,18 +43,20 @@ export default function ItemPriceModal({
   const [value, setValue] = useState(
     currentOverride ? currentOverride.value : (globalSettings?.defaultProfitPercent ?? 15)
   );
-  const [gst, setGst] = useState(item.gst || '18%');
-  const [description, setDescription] = useState(item.description || '');
-  const [ndp, setNdp] = useState(item.ndp ?? 0);
-  const [mrp, setMrp] = useState(item.mrp ?? 0);
-  const [ndpIncludesGst, setNdpIncludesGst] = useState(Boolean(item.ndpIncludesGst));
-  const [hsn, setHsn] = useState(item.hsn || '84329090');
-  const [warranty, setWarranty] = useState(item.warranty || '');
-  const [location, setLocation] = useState(item.location || '');
-  const [categoryOverride, setCategoryOverride] = useState(item.category || '');
+  const [gst, setGst] = useState(safeItem.gst || '18%');
+  const [description, setDescription] = useState(safeItem.description || '');
+  const [ndp, setNdp] = useState(safeItem.ndp ?? 0);
+  const [mrp, setMrp] = useState(safeItem.mrp ?? 0);
+  const [ndpIncludesGst, setNdpIncludesGst] = useState(Boolean(safeItem.ndpIncludesGst));
+  const [hsn, setHsn] = useState(safeItem.hsn || '84329090');
+  const [warranty, setWarranty] = useState(safeItem.warranty || '');
+  const [location, setLocation] = useState(safeItem.location || '');
+  const [categoryOverride, setCategoryOverride] = useState(safeItem.category || '');
   const [customCategoryInput, setCustomCategoryInput] = useState('');
   const [localSavedLocations, setLocalSavedLocations] = useState([]);
-  const [customFields, setCustomFields] = useState(() => ({ ...(item.customFields || {}) }));
+  const [customFields, setCustomFields] = useState(() => ({ ...(safeItem.customFields || {}) }));
+
+  if (!item) return null;
 
   const categoryList = getProductCategoriesList(globalSettings);
   const stockLocationOptions = Array.from(new Set([...getStockLocationsList(globalSettings), ...localSavedLocations]));
@@ -122,6 +124,9 @@ export default function ItemPriceModal({
     resolvedBrand !== (item.brand || 'MG India') ||
     location.trim() !== String(item.location || '') ||
     resolvedCategory !== String(item.category || '') ||
+    Boolean(ndpIncludesGst) !== Boolean(item.ndpIncludesGst) ||
+    hsn.trim() !== String(item.hsn || '') ||
+    warranty.trim() !== String(item.warranty || '') ||
     Number(ndp) !== Number(item.ndp) ||
     Number(mrp) !== Number(item.mrp) ||
     mode !== (currentOverride ? normalizePricingMode(currentOverride.mode) : 'GLOBAL') ||
@@ -164,7 +169,7 @@ export default function ItemPriceModal({
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-md p-4 animate-pop">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 animate-pop">
       <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/80 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]">
         
         {/* Header */}
@@ -251,7 +256,7 @@ export default function ItemPriceModal({
                       className="w-full bg-white border border-slate-300 rounded-xl px-3 py-2 font-mono font-bold text-slate-900 uppercase focus:outline-none focus:border-blue-600"
                     />
                     {hasSkuChange && (
-                      <span className="text-[10px] text-amber-700 font-semibold block">
+                      <span className="text-[11px] text-amber-700 font-semibold block">
                         Previous SKU "{item.partCode}" will be merged & tagged as Old SKU (no duplicate row).
                       </span>
                     )}
@@ -301,7 +306,15 @@ export default function ItemPriceModal({
                   <div className="space-y-1">
                     <label className="font-bold text-slate-700 flex items-center justify-between">
                       <span>GST Tax Slab:</span>
-                      <span className="text-[10px] text-emerald-700 font-mono">{gst}</span>
+                      <span className="text-[11px] font-mono">
+                        {gst !== item.gst ? (
+                          <span className="px-1.5 py-0.5 rounded bg-purple-100 text-purple-900 font-bold">
+                            {item.gst || '0%'} → {gst}
+                          </span>
+                        ) : (
+                          <span className="text-emerald-700">{gst}</span>
+                        )}
+                      </span>
                     </label>
                     <select
                       value={gst}
@@ -341,7 +354,7 @@ export default function ItemPriceModal({
                     <label className="font-bold text-slate-700 flex items-center justify-between">
                       <span>Warranty (e.g. 45F + 20P):</span>
                       {parseWarrantyDisplay(warranty)?.sublabel && (
-                        <span className="text-[10px] text-purple-700 font-semibold">{parseWarrantyDisplay(warranty).sublabel}</span>
+                        <span className="text-[11px] text-purple-700 font-semibold">{parseWarrantyDisplay(warranty).sublabel}</span>
                       )}
                     </label>
                     <input
@@ -415,7 +428,7 @@ export default function ItemPriceModal({
               {/* Editable NDP, Auto TIP, Editable MRP */}
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1.5">
-                  <label className="font-bold text-slate-600 uppercase tracking-wider block text-[10px]">
+                  <label className="font-bold text-slate-600 uppercase tracking-wider block text-[11px]">
                     Purchase Cost (NDP) ₹
                   </label>
                   <input
@@ -438,7 +451,7 @@ export default function ItemPriceModal({
                 </div>
 
                 <div className="bg-amber-50/70 border border-amber-200 rounded-2xl p-3.5 space-y-1.5">
-                  <span className="font-bold text-amber-800 uppercase tracking-wider block text-[10px]">
+                  <span className="font-bold text-amber-800 uppercase tracking-wider block text-[11px]">
                     Purchase Cost (with GST)
                   </span>
                   <div className="text-2xl font-black text-amber-950 font-mono py-1">
@@ -450,7 +463,7 @@ export default function ItemPriceModal({
                 </div>
 
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1.5">
-                  <label className="font-bold text-slate-600 uppercase tracking-wider block text-[10px]">
+                  <label className="font-bold text-slate-600 uppercase tracking-wider block text-[11px]">
                     Printed Retail MRP ₹
                   </label>
                   <input
@@ -464,167 +477,110 @@ export default function ItemPriceModal({
                 </div>
               </div>
 
-              {/* Pricing Mode Cards (Strictly 3 Formulas + Fixed Price + Fixed Profit + Global) */}
+              {/* Unified Formula Selector (Identical across Import, Bulk Edit & Single Item) */}
               <div>
-                <label className="block text-xs font-bold text-slate-900 mb-2.5 uppercase tracking-wider">
-                  Pricing & Fixed Amount Rule for this Product:
+                <label className="block text-xs font-extrabold text-slate-900 mb-2 uppercase tracking-wider">
+                  Selling Price Rule
                 </label>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  
-                  {/* Global Default */}
-                  <div 
-                    onClick={() => setMode('GLOBAL')}
-                    className={`p-3 rounded-2xl border-2 cursor-pointer transition flex items-start justify-between ${
-                      mode === 'GLOBAL'
-                        ? 'border-zinc-900 bg-zinc-900 text-white shadow-xs'
-                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center gap-1.5 text-xs font-bold">
-                        <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                        <span>Use {resolvedBrand} Brand Rule</span>
-                      </div>
-                      <p className={`text-[11px] mt-0.5 ${mode === 'GLOBAL' ? 'text-zinc-300' : 'text-slate-500'}`}>
-                        {globalModeMeta?.shortLabel} @ {effectiveBrandPct}%
-                      </p>
+                <PricingRulePicker
+                  mode={mode}
+                  value={value}
+                  onChangeMode={setMode}
+                  onChangeValue={setValue}
+                  costIncludesGst={ndpIncludesGst || mode === 'NDP_INCL_GST'}
+                  onToggleCostIncludesGst={(incl) => setNdpIncludesGst(incl)}
+                  onPickFixedPrice={() => setValue(Math.round(preview.finalPriceWithTax))}
+                  hasCost={Number(ndp) > 0}
+                  hasMrp={Number(mrp) > 0}
+                  extraTopOptions={[
+                    {
+                      id: 'GLOBAL',
+                      label: `Use ${resolvedBrand} Brand Rule`,
+                      hint: `${globalModeMeta?.shortLabel || 'Cost + %'} @ ${effectiveBrandPct}%`
+                    }
+                  ]}
+                />
+
+                {/* Single Unified Glass-Box Live Preview & GST Breakdown */}
+                <div className={`mt-3 rounded-3xl p-4 sm:p-5 text-white border space-y-3.5 ${
+                  preview.marginWarning
+                    ? 'bg-red-950 border-red-500/70'
+                    : 'bg-zinc-900 border-zinc-800'
+                }`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 pb-2.5">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className={`w-4 h-4 ${preview.marginWarning ? 'text-red-300' : 'text-emerald-400'}`} />
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-300">
+                        Rule: {mode === 'GLOBAL' ? (brandRule ? `Brand (${resolvedBrand})` : 'Global Default') : 'Product Override'}
+                      </span>
                     </div>
-                    {mode === 'GLOBAL' && <Check className="w-4 h-4 text-white shrink-0" />}
+                    <span className="text-[11px] font-mono text-amber-300 font-bold">
+                      {preview.hasCost ? `MSP: ₹${formatExactCurrency(preview.tip)}` : 'MSP: Not entered'}
+                    </span>
                   </div>
 
-                  {/* Mode 1: Cost (with GST Included) + Profit % */}
-                  <div 
-                    onClick={() => setMode('NDP_INCL_GST')}
-                    className={`p-3 rounded-2xl border-2 cursor-pointer transition flex items-start justify-between ${
-                      mode === 'NDP_INCL_GST'
-                        ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
-                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
-                    }`}
-                  >
+                  {/* Step-by-step plain-English formula */}
+                  <div className="space-y-1 font-mono text-[11px] text-zinc-300">
                     <div>
-                      <span className="text-xs font-bold block">1. Cost (GST Included) + Profit %</span>
-                      <p className={`text-[11px] mt-0.5 ${mode === 'NDP_INCL_GST' ? 'text-blue-100' : 'text-slate-500'}`}>
-                        Adds profit % directly onto cost
-                      </p>
+                      <strong className="text-zinc-100">Cost → MSP:</strong> {preview.formulaSteps?.stage1}
                     </div>
-                    {mode === 'NDP_INCL_GST' && <Check className="w-4 h-4 text-white shrink-0" />}
+                    <div>
+                      <strong className="text-zinc-100">Selling Rate:</strong> {preview.formulaSteps?.stage2}
+                    </div>
                   </div>
 
-                  {/* Mode 2: MRP + Profit % */}
-                  <div 
-                    onClick={() => setMode('MRP_MARKUP')}
-                    className={`p-3 rounded-2xl border-2 cursor-pointer transition flex items-start justify-between ${
-                      mode === 'MRP_MARKUP'
-                        ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
-                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <span className="text-xs font-bold block">2. MRP + Profit %</span>
-                      <p className={`text-[11px] mt-0.5 ${mode === 'MRP_MARKUP' ? 'text-emerald-100' : 'text-slate-500'}`}>
-                        MRP + Profit % (GST included in MRP)
-                      </p>
+                  {/* 3-Box GST Bill Split */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                    <div className="bg-zinc-800/80 border border-zinc-700/80 rounded-2xl p-3">
+                      <span className="text-[11px] text-zinc-400 block">Before GST (Base)</span>
+                      <span className="text-lg font-bold font-mono text-white">
+                        ₹{formatExactCurrency(preview.sellingPriceExclTax)}
+                      </span>
                     </div>
-                    {mode === 'MRP_MARKUP' && <Check className="w-4 h-4 text-white shrink-0" />}
+
+                    <div className="bg-zinc-800/80 border border-zinc-700/80 rounded-2xl p-3">
+                      <span className="text-[11px] text-zinc-400 block">GST Inside Rate ({gst})</span>
+                      <span className="text-lg font-bold font-mono text-blue-300">
+                        ₹{formatExactCurrency(preview.taxAmount)}
+                      </span>
+                    </div>
+
+                    <div className={`bg-zinc-800 border-2 rounded-2xl p-3 ${
+                      preview.marginWarning ? 'border-red-400/80' : 'border-emerald-500/60'
+                    }`}>
+                      <span className={`text-[11px] font-bold uppercase block ${
+                        preview.marginWarning ? 'text-red-300' : 'text-emerald-400'
+                      }`}>
+                        Customer Pays (Final)
+                      </span>
+                      <span className={`text-2xl font-black font-mono ${
+                        preview.marginWarning ? 'text-red-300' : 'text-emerald-300'
+                      }`}>
+                        ₹{formatExactCurrency(preview.finalPriceWithTax)}
+                      </span>
+                    </div>
                   </div>
 
-                  {/* Mode 3: Cost + GST + Profit % */}
-                  <div 
-                    onClick={() => setMode('TIP_MARKUP')}
-                    className={`p-3 rounded-2xl border-2 cursor-pointer transition flex items-start justify-between ${
-                      mode === 'TIP_MARKUP'
-                        ? 'border-indigo-600 bg-indigo-600 text-white shadow-xs'
-                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <span className="text-xs font-bold block">3. Cost + GST + Profit %</span>
-                      <p className={`text-[11px] mt-0.5 ${mode === 'TIP_MARKUP' ? 'text-indigo-100' : 'text-slate-500'}`}>
-                        Adds GST to cost, then adds Profit %
-                      </p>
-                    </div>
-                    {mode === 'TIP_MARKUP' && <Check className="w-4 h-4 text-white shrink-0" />}
+                  <div className="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-zinc-400">
+                      Net Profit {preview.hasCost ? '(Final − MSP)' : ''}:
+                    </span>
+                    {!preview.hasCost ? (
+                      <span className="font-mono text-[11px] text-zinc-400 bg-zinc-800 px-3 py-1 rounded-xl border border-zinc-700">
+                        N/A until Cost (NDP) is entered
+                      </span>
+                    ) : preview.marginWarning ? (
+                      <span className="font-bold text-red-300 font-mono text-sm bg-red-900/60 px-3 py-1 rounded-xl border border-red-500/60">
+                        ⚠ Below MSP (−₹{formatExactCurrency(Math.abs(preview.profitAmount))})
+                      </span>
+                    ) : (
+                      <span className="font-bold text-emerald-400 font-mono text-sm bg-zinc-800 px-3 py-1 rounded-xl border border-zinc-700">
+                        +₹{formatExactCurrency(preview.profitAmount)} ({preview.profitPercentOnCost}%)
+                      </span>
+                    )}
                   </div>
-
-                  {/* Mode 4: Fixed Final Selling Price (₹) */}
-                  <div 
-                    onClick={() => {
-                      if (mode !== 'FIXED_PRICE') setValue(Math.round(preview.finalPriceWithTax));
-                      setMode('FIXED_PRICE');
-                    }}
-                    className={`p-3 rounded-2xl border-2 cursor-pointer transition flex items-start justify-between ${
-                      mode === 'FIXED_PRICE'
-                        ? 'border-amber-600 bg-amber-600 text-white shadow-xs'
-                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <span className="text-xs font-bold block">Fixed Final Selling Price (₹)</span>
-                      <p className={`text-[11px] mt-0.5 ${mode === 'FIXED_PRICE' ? 'text-amber-100' : 'text-slate-500'}`}>
-                        Sell directly at an exact flat ₹ rate
-                      </p>
-                    </div>
-                    {mode === 'FIXED_PRICE' && <Check className="w-4 h-4 text-white shrink-0" />}
-                  </div>
-
-                  {/* Mode 5: Fixed Rupee Profit (+₹) */}
-                  <div 
-                    onClick={() => {
-                      if (mode !== 'FIXED_PROFIT') setValue(50);
-                      setMode('FIXED_PROFIT');
-                    }}
-                    className={`p-3 rounded-2xl border-2 cursor-pointer transition flex items-start justify-between ${
-                      mode === 'FIXED_PROFIT'
-                        ? 'border-amber-600 bg-amber-600 text-white shadow-xs'
-                        : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
-                    }`}
-                  >
-                    <div>
-                      <span className="text-xs font-bold block">Fixed Profit Amount (+₹)</span>
-                      <p className={`text-[11px] mt-0.5 ${mode === 'FIXED_PROFIT' ? 'text-amber-100' : 'text-slate-500'}`}>
-                        Purchase (TIP) + flat ₹ profit
-                      </p>
-                    </div>
-                    {mode === 'FIXED_PROFIT' && <Check className="w-4 h-4 text-white shrink-0" />}
-                  </div>
-
                 </div>
-
-                {/* Input Box for Custom Mode */}
-                {mode !== 'GLOBAL' && (
-                  <div className="mt-3.5 p-4 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between">
-                    <div>
-                      <span className="text-xs font-bold text-slate-900 block">
-                        {mode === 'FIXED_PRICE'
-                          ? 'Enter Fixed Selling Price (₹ Incl. GST):'
-                          : mode === 'FIXED_PROFIT'
-                            ? 'Enter Fixed Profit Amount (₹ Above TIP/Cost):'
-                            : 'Enter Profit Percentage (%):'}
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        {mode === 'FIXED_PRICE' || mode === 'FIXED_PROFIT'
-                          ? 'Fixed rupee amount preserved cleanly on future uploads'
-                          : 'Formula percentage for this item'}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-1.5 font-mono">
-                      {(mode === 'FIXED_PRICE' || mode === 'FIXED_PROFIT') && (
-                        <span className="font-bold text-slate-700 text-sm">₹</span>
-                      )}
-                      <input
-                        type="number"
-                        step="any"
-                        value={value}
-                        onChange={(e) => setValue(e.target.value)}
-                        className="w-28 px-3 py-1.5 bg-white border border-slate-300 rounded-xl text-center font-mono font-bold text-sm text-slate-900 focus:outline-none focus:border-blue-600"
-                      />
-                      {mode !== 'FIXED_PRICE' && mode !== 'FIXED_PROFIT' && (
-                        <span className="font-bold text-slate-700 text-sm">%</span>
-                      )}
-                    </div>
-                  </div>
-                )}
               </div>
 
               {/* Carry Change to Similar Fields Option */}
@@ -638,7 +594,7 @@ export default function ItemPriceModal({
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     {[
                       { id: 'SINGLE', label: 'Only This Product' },
-                      { id: 'BRAND_HSN', label: `All "${item.brand}" + HSN ${hsn}` },
+                      { id: 'BRAND_HSN', label: `All "${item.brand}" + HSN ${item.hsn || hsn}` },
                       { id: 'BRAND', label: `All "${item.brand}" Products` }
                     ].map(opt => (
                       <button
@@ -679,53 +635,6 @@ export default function ItemPriceModal({
                   )}
                 </div>
               )}
-
-              {/* Live Impact Preview */}
-              <div className="bg-zinc-900 text-white rounded-3xl p-5 space-y-3.5">
-                <div className="flex items-center justify-between border-b border-zinc-800 pb-2.5">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="w-4 h-4 text-emerald-400" />
-                    <span className="text-xs font-bold uppercase tracking-wider text-zinc-300">
-                      Live Exact Rate Preview
-                    </span>
-                  </div>
-                  <span className="text-[11px] font-mono text-amber-300">
-                    TIP: ₹{formatExactCurrency(preview.tip)}
-                  </span>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                  <div className="bg-zinc-800/80 border border-zinc-700/80 rounded-2xl p-3">
-                    <span className="text-[11px] text-zinc-400 block">Base Excl. GST</span>
-                    <span className="text-lg font-bold font-mono text-white">
-                      ₹{formatExactCurrency(preview.sellingPriceExclTax)}
-                    </span>
-                  </div>
-
-                  <div className="bg-zinc-800/80 border border-zinc-700/80 rounded-2xl p-3">
-                    <span className="text-[11px] text-zinc-400 block">GST Component ({gst})</span>
-                    <span className="text-lg font-bold font-mono text-blue-300">
-                      ₹{formatExactCurrency(preview.taxAmount)}
-                    </span>
-                  </div>
-
-                  <div className="bg-zinc-800 border-2 border-emerald-500/60 rounded-2xl p-3">
-                    <span className="text-[11px] font-bold text-emerald-400 uppercase block">
-                      Final Customer Rate
-                    </span>
-                    <span className="text-2xl font-black font-mono text-emerald-300">
-                      ₹{formatExactCurrency(preview.finalPriceWithTax)}
-                    </span>
-                  </div>
-                </div>
-
-                <div className="pt-2.5 border-t border-zinc-800 flex items-center justify-between text-xs">
-                  <span className="text-zinc-400">Net Profit (Final − TIP):</span>
-                  <span className="font-bold text-emerald-400 font-mono text-sm bg-zinc-800 px-3 py-1 rounded-xl border border-zinc-700">
-                    ₹{formatExactCurrency(preview.profitAmount)} ({preview.profitPercentOnCost}%)
-                  </span>
-                </div>
-              </div>
 
               {/* Action Buttons */}
               <div className="flex items-center justify-between pt-2">
@@ -777,15 +686,15 @@ export default function ItemPriceModal({
                       </div>
                       <div className="flex items-center gap-5 font-mono text-xs">
                         <div>
-                          <span className="text-slate-400 block text-[10px] uppercase font-bold">NDP</span>
+                          <span className="text-slate-400 block text-[11px] uppercase font-bold">NDP</span>
                           <span className="font-bold text-slate-800">₹{formatExactCurrency(rev.ndp)}</span>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px] uppercase font-bold">MRP</span>
+                          <span className="text-slate-400 block text-[11px] uppercase font-bold">MRP</span>
                           <span className="font-bold text-slate-800">₹{formatExactCurrency(rev.mrp)}</span>
                         </div>
                         <div>
-                          <span className="text-slate-400 block text-[10px] uppercase font-bold">Selling</span>
+                          <span className="text-slate-400 block text-[11px] uppercase font-bold">Selling</span>
                           <span className="font-bold text-emerald-700">₹{formatExactCurrency(rev.sellingPrice)}</span>
                         </div>
                       </div>
