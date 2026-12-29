@@ -32,6 +32,7 @@ export default function BulkPriceModal({
   const [customCategory, setCustomCategory] = useState('');
   const [locationAction, setLocationAction] = useState('KEEP');
   const [bulkLocation, setBulkLocation] = useState('');
+  const [alsoAddToRegular, setAlsoAddToRegular] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [showConfirm, setShowConfirm] = useState(false);
 
@@ -75,6 +76,7 @@ export default function BulkPriceModal({
       else if (categoryChoice !== 'KEEP' && resolvedCategory) updates.category = resolvedCategory;
       if (locationAction === 'CLEAR') updates.location = '__CLEAR__';
       else if (locationAction === 'SET' && bulkLocation.trim()) updates.location = bulkLocation.trim();
+      if (alsoAddToRegular) updates.isRegularlySold = true;
 
       if (Object.keys(updates).length === 0) {
         onClose();
@@ -245,9 +247,23 @@ export default function BulkPriceModal({
                 onPickFixedPrice={() => setValue('')}
                 extraTopOptions={[
                   { id: 'KEEP', label: 'Keep Existing Rule', hint: 'Only update GST / Brand / Location' },
-                  { id: 'RESET', label: 'Reset to Brand Rule', hint: 'Remove custom overrides', danger: true }
+                  { id: 'RESET', label: 'Clear / Reset Rule', hint: 'Regular → Brand rule • Master → MSP only', danger: true }
                 ]}
               />
+              {mode !== 'KEEP' && mode !== 'RESET' && (
+                <label className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-xl bg-amber-50/70 border border-amber-200 cursor-pointer text-[11px] text-amber-950">
+                  <input
+                    type="checkbox"
+                    checked={alsoAddToRegular}
+                    onChange={(e) => setAlsoAddToRegular(e.target.checked)}
+                    className="mt-0.5 rounded text-blue-600"
+                  />
+                  <span>
+                    <strong className="block">Also add selected {partWord.toLowerCase()} to Store Regular List</strong>
+                    <span className="text-amber-800">Optional — Selling Price &amp; Profit calculate immediately even if left in Master Catalog.</span>
+                  </span>
+                </label>
+              )}
             </div>
           </div>
 

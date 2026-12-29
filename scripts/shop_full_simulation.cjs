@@ -670,6 +670,35 @@ function bug(msg) {
       return `jobNumber protected (${jNum}), labor updated`;
     });
 
+    await test('Regression/MasterPricing', 'Bulk Edit 12% on Master item IMMEDIATELY calculates Sell & Profit, Clear Rule restores MSP-only', async () => {
+      await api('POST', '/api/add-product', {
+        partCode: 'SIM-MST-RULE', description: 'Master Rule Test', brand: 'BKT',
+        ndp: 1000, mrp: 0, gst: '18%', isRegularlySold: false
+      });
+      let p = dataStore.loadData().products['SIM-MST-RULE'];
+      assert.strictEqual(p.finalPriceWithTax, null, 'Fresh Master item must start as MSP-only');
+      assert.strictEqual(p.msp, 1180);
+
+      // User journey: select Master item -> Bulk Edit -> On Cost (MSP) + 12%
+      await api('POST', '/api/bulk-update-items', {
+        partCodes: ['SIM-MST-RULE'],
+        updates: { override: { mode: 'TIP_MARKUP', value: 12 } }
+      });
+      p = dataStore.loadData().products['SIM-MST-RULE'];
+      assert.strictEqual(p.isRegularlySold, false, 'Must stay in Master unless user opts in');
+      assert.strictEqual(p.finalPriceWithTax, 1321.6, '1180 + 12% = 1321.60 must reflect immediately');
+      assert.strictEqual(p.profitAmount, 141.6, 'Profit 141.60 must reflect immediately');
+
+      // Clearing rule restores MSP-only
+      await api('POST', '/api/bulk-update-items', {
+        partCodes: ['SIM-MST-RULE'],
+        updates: { override: null }
+      });
+      p = dataStore.loadData().products['SIM-MST-RULE'];
+      assert.strictEqual(p.finalPriceWithTax, null, 'Cleared Master rule must revert to MSP-only');
+      return 'Master 12% -> ₹1321.60 (+₹141.60) immediately; Clear -> MSP-only';
+    });
+
   } finally {
     if (srv && srv.close) srv.close();
     try { fs.rmSync(TEMP_DIR, { recursive: true, force: true }); } catch {}

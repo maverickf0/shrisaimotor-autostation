@@ -56,14 +56,21 @@ export default function ImportToRegularModal({
       const startBrand = initialBrand || sampleProduct?.brand || 'KEEP_EXISTING';
       setSelectedBrand(initialBrand || 'KEEP_EXISTING');
       setCustomBrand('');
-      const bRule = resolveBrandRule(settings, startBrand === 'KEEP_EXISTING' ? (sampleProduct?.brand || 'MG India') : startBrand);
-      setFormulaMode(normalizePricingMode(bRule?.mode || settings?.calculationMode || 'TIP_MARKUP'));
-      setProfitPercent(bRule ? (Number(bRule.profitPercent) || 0) : (presets[0] ?? 15));
+      const existingOv = sampleProduct?.pricingOverride;
+      if (partCodes.length === 1 && existingOv?.mode && existingOv.mode !== 'GLOBAL') {
+        // Keep the selling rule the user already set on this Master item instead of overwriting it!
+        setFormulaMode(normalizePricingMode(existingOv.mode));
+        setProfitPercent(Number(existingOv.value) || 0);
+      } else {
+        const bRule = resolveBrandRule(settings, startBrand === 'KEEP_EXISTING' ? (sampleProduct?.brand || 'MG India') : startBrand);
+        setFormulaMode(normalizePricingMode(bRule?.mode || settings?.calculationMode || 'TIP_MARKUP'));
+        setProfitPercent(bRule ? (Number(bRule.profitPercent) || 0) : (presets[0] ?? 15));
+      }
       // Default OFF so moving one item never accidentally overwrites other Regular items' brand rule!
       setSaveAsBrandRule(false);
       setShowConfirm(false);
     }
-  }, [isOpen, initialBrand, sampleProduct?.partCode, settings?.calculationMode]);
+  }, [isOpen, initialBrand, sampleProduct?.partCode, partCodes.length, settings?.calculationMode]);
 
   if (!isOpen || partCodes.length === 0) return null;
 

@@ -157,7 +157,7 @@ export default function PricingRulePicker({
             <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200/80">
               {isCostMode && showTaxBasisToggle ? (
                 <div className="flex items-center gap-2">
-                  <span className="text-[11px] font-bold text-slate-600">Cost GST:</span>
+                  <span className="text-[11px] font-bold text-slate-600">Supplier cost:</span>
                   <div className="inline-flex bg-slate-200/80 p-0.5 rounded-lg text-[11px] font-bold">
                     <button
                       type="button"
@@ -166,7 +166,7 @@ export default function PricingRulePicker({
                         !effectiveInclGst ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
                       }`}
                     >
-                      Add GST
+                      Excl. GST (+ GST)
                     </button>
                     <button
                       type="button"
@@ -175,7 +175,7 @@ export default function PricingRulePicker({
                         effectiveInclGst ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-600'
                       }`}
                     >
-                      GST Included
+                      Incl. GST
                     </button>
                   </div>
                 </div>

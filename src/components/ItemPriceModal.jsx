@@ -644,7 +644,7 @@ export default function ItemPriceModal({
                     onClick={() => { setMode('GLOBAL'); setValue(globalSettings?.defaultProfitPercent ?? 15); }}
                     className="text-xs text-red-600 hover:text-red-700 font-bold flex items-center gap-1.5 hover:underline cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" /> Reset to Store Global Rule
+                    <RotateCcw className="w-3.5 h-3.5" /> {item.isRegularlySold ? 'Reset to Brand / Global Rule' : 'Clear Rule (MSP Only)'}
                   </button>
                 ) : <div />}
 

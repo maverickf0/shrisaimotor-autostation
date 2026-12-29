@@ -1186,8 +1186,9 @@ export default function PriceCatalog({
                               </td>
                             );
 
-                          case 'sellingPrice':
-                            if (!isRegular) {
+                          case 'sellingPrice': {
+                            const hasSellingPrice = isRegular || (item.finalPriceWithTax !== null && item.finalPriceWithTax !== undefined && Boolean(item.pricingRule));
+                            if (!hasSellingPrice) {
                               const itemMsp = item.msp !== undefined ? item.msp : (item.tip !== undefined ? item.tip : item.ndp);
                               return (
                                 <td key={col.id} className="py-2.5 px-4 text-right whitespace-nowrap bg-amber-50/35">
@@ -1196,26 +1197,30 @@ export default function PriceCatalog({
                                       MSP: ₹{formatExactCurrency(itemMsp)}
                                     </span>
                                     <span className="text-[11px] text-slate-400 font-medium mt-0.5">
-                                      No Selling Price (Master Only)
+                                      No Rule Yet (Master)
                                     </span>
                                   </div>
                                 </td>
                               );
                             }
                             return (
-                              <td key={col.id} className="py-2.5 px-4 text-right whitespace-nowrap bg-emerald-50/35">
+                              <td key={col.id} className={`py-2.5 px-4 text-right whitespace-nowrap ${isRegular ? 'bg-emerald-50/35' : 'bg-blue-50/35'}`}>
                                 <div className="inline-flex flex-col items-end">
-                                  <span className="font-mono text-sm font-black text-emerald-950 tracking-tight">
+                                  <span className={`font-mono text-sm font-black tracking-tight ${isRegular ? 'text-emerald-950' : 'text-blue-950'}`}>
                                     ₹{formatExactCurrency(item.finalPriceWithTax)}
                                   </span>
-                                  <span className="text-[11px] text-emerald-700 font-medium">
+                                  <span className={`text-[11px] font-medium ${isRegular ? 'text-emerald-700' : 'text-blue-700'}`}>
+                                    {!isRegular ? 'Master · ' : ''}
                                     {item.pricingRule?.mode === 'MRP_MARKUP' || item.pricingRule?.mode === 'MRP_MARKUP_RS'
-                                      ? 'MRP + Profit (Incl GST)'
-                                      : `Incl. ${item.gst} GST`}
+                                      ? 'MRP + Markup'
+                                      : item.pricingRule?.mode === 'FIXED_PRICE'
+                                        ? 'Fixed Rate'
+                                        : `Incl. ${item.gst} GST`}
                                   </span>
                                 </div>
                               </td>
                             );
+                          }
 
                           case 'ndp':
                             return (
@@ -1241,11 +1246,12 @@ export default function PriceCatalog({
                               </td>
                             );
 
-                          case 'profit':
-                            if (!isRegular) {
+                          case 'profit': {
+                            const hasSellingPrice = isRegular || (item.finalPriceWithTax !== null && item.finalPriceWithTax !== undefined && Boolean(item.pricingRule));
+                            if (!hasSellingPrice) {
                               return (
                                 <td key={col.id} className="py-2.5 px-3 text-right whitespace-nowrap">
-                                  <span className="text-[11px] font-semibold text-slate-400 italic">Set on Import</span>
+                                  <span className="text-[11px] font-semibold text-slate-400 italic">No Rule Yet</span>
                                 </td>
                               );
                             }
@@ -1270,6 +1276,7 @@ export default function PriceCatalog({
                                 </div>
                               </td>
                             );
+                          }
 
                           default:
                             return (

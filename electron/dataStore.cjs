@@ -328,10 +328,23 @@ function calculateMasterItemMsp(item) {
   };
 }
 
+function hasExplicitPricingRule(item) {
+  return Boolean(
+    item &&
+    item.pricingOverride &&
+    item.pricingOverride.mode &&
+    item.pricingOverride.mode !== 'GLOBAL'
+  );
+}
+
 function calculateMasterOrRegular(item, settings) {
-  return item && item.isRegularlySold
-    ? calculateItemPricing(item, settings)
-    : calculateMasterItemMsp(item);
+  // Regular Store items always calculate selling price.
+  // Master Catalog items start as MSP-only on upload (no forced formula),
+  // AND immediately calculate Selling Price & Profit once you explicitly set a rule on them.
+  if (item && (item.isRegularlySold || hasExplicitPricingRule(item))) {
+    return calculateItemPricing(item, settings);
+  }
+  return calculateMasterItemMsp(item);
 }
 
 /**
@@ -1187,9 +1200,7 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
       ? { ...settings, brandRules: settings.brandRules }
       : settings;
     const itemWithBrand = { ...item, brand: item.brand || existing?.brand || targetBrand || 'MG India' };
-    const calculated = itemWithBrand.isRegularlySold
-      ? calculateItemPricing(itemWithBrand, itemSettings)
-      : calculateMasterItemMsp(itemWithBrand);
+    const calculated = calculateMasterOrRegular(itemWithBrand, itemSettings);
 
     if (!existing) {
       newProducts.push({
@@ -1878,6 +1889,7 @@ function bulkUpdateItems(partCodes = [], updates = {}) {
   const hasNdpIncl = updates.ndpIncludesGst !== undefined;
   const hasLocation = updates.location !== undefined;
   const hasCategory = updates.category !== undefined;
+  const hasRegularFlag = typeof updates.isRegularlySold === 'boolean';
 
   const formattedGst = hasGst
     ? (String(updates.gst).trim().endsWith('%') ? String(updates.gst).trim() : `${String(updates.gst).trim()}%`)
@@ -1914,6 +1926,9 @@ function bulkUpdateItems(partCodes = [], updates = {}) {
     if (hasCategory) {
       if (cleanCategory && cleanCategory !== '__CLEAR__') db.products[target].category = cleanCategory;
       else delete db.products[target].category;
+    }
+    if (hasRegularFlag) {
+      db.products[target].isRegularlySold = Boolean(updates.isRegularlySold);
     }
     db.products[target] = calculateMasterOrRegular(db.products[target], db.settings);
     db.products[target].updatedAt = now;
