@@ -10,6 +10,7 @@ const {
   buildPublicStatus,
   testGeminiKey,
   scanBillImageWithGemini,
+  parseVoiceBillingTurn,
   saveProductAlias,
   deleteProductAlias,
   listProductAliases
@@ -1075,6 +1076,23 @@ const server = http.createServer(async (req, res) => {
       } catch (err) {
         saveData(db);
         return sendJSON(res, err.statusCode || 400, { success: false, error: err.message, status: buildPublicStatus(db) });
+      }
+    }
+
+    if (pathname === '/api/gemini/voice-parse' && method === 'POST') {
+      const raw = await parseBody(req);
+      const body = parseJsonBody(raw);
+      const db = loadData();
+      try {
+        const result = await parseVoiceBillingTurn(db, {
+          transcript: body.transcript,
+          stage: body.stage,
+          currentDraft: body.currentDraft || {}
+        });
+        if (result.usedAi) saveData(db);
+        return sendJSON(res, 200, { success: true, result, status: buildPublicStatus(db) });
+      } catch (err) {
+        return sendJSON(res, 400, { success: false, error: err.message, status: buildPublicStatus(db) });
       }
     }
 

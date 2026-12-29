@@ -888,6 +888,14 @@ export async function scanBillImageApi(payload) {
   }, 'Failed to scan bill photo with Gemini');
 }
 
+export async function parseVoiceTurnApi(payload) {
+  return requestJson(`${API_BASE}/gemini/voice-parse`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }, 'Failed to process voice command');
+}
+
 export async function resetGeminiUsageApi() {
   return requestJson(`${API_BASE}/gemini/reset-usage`, {
     method: 'POST'

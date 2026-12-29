@@ -914,11 +914,11 @@ export default function PriceCatalog({
         )}
 
         {/* High-Visibility Horizontal Scroll Table Area */}
-        <div ref={tableScrollRef} className="overflow-x-auto custom-h-scroll">
+        <div ref={tableScrollRef} className="overflow-auto max-h-[calc(100vh-210px)] custom-h-scroll print:overflow-visible print:max-h-none">
           <table className="w-full text-left border-collapse">
             
-            <thead>
-              <tr className="bg-slate-100/90 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
+            <thead className="sticky top-0 z-10 bg-slate-100 shadow-[0_1px_0_0_#e2e8f0] print:static print:shadow-none">
+              <tr className="bg-slate-100 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
                 <th className="py-3 px-2.5 w-9 text-center">
                   <input
                     type="checkbox"

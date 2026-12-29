@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Receipt, Plus, Printer, Trash2, Search, ArrowRightLeft, Edit3,
-  FileText, X, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive, UploadCloud, AlertTriangle, Star, Camera
+  FileText, X, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive, UploadCloud, AlertTriangle, Star, Camera, Mic
 } from 'lucide-react';
 import {
   fetchInvoicesApi,
@@ -26,6 +26,7 @@ import CustomSelectField from './CustomSelectField';
 import ExcelImportModal from './ExcelImportModal';
 import ImportToRegularModal from './ImportToRegularModal';
 import PhotoToBillModal from './PhotoToBillModal';
+import VoiceBillingAssistant from './VoiceBillingAssistant';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps, advanceFormFocus } from '../utils/modalHelper';
 import { formatTypedDate } from '../utils/dateHelper';
@@ -145,6 +146,7 @@ export default function BillingManager({
   const [showNewModal, setShowNewModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showPhotoBillModal, setShowPhotoBillModal] = useState(false);
+  const [showVoiceBillModal, setShowVoiceBillModal] = useState(false);
   const [showMoreBillDetails, setShowMoreBillDetails] = useState(false);
   const [includeMasterSearch, setIncludeMasterSearch] = useState(false);
   const [mspError, setMspError] = useState('');
@@ -949,6 +951,15 @@ export default function BillingManager({
           </button>
           <button
             type="button"
+            onClick={() => setShowVoiceBillModal(true)}
+            className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow-xs transition flex items-center gap-1.5 cursor-pointer"
+            title="Hands-free Voice Billing Assistant (Hinglish / Hindi / English, Gemini Free Tier + offline fallback)"
+          >
+            <Mic className="w-3.5 h-3.5" />
+            <span>Voice Bill</span>
+          </button>
+          <button
+            type="button"
             onClick={() => setShowPhotoBillModal(true)}
             className="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 font-bold text-xs rounded-xl transition flex items-center gap-1.5 cursor-pointer"
             title="Scan handwritten or printed bill photo using Gemini 3.5 Flash-Lite (Free Tier)"
@@ -1040,9 +1051,9 @@ export default function BillingManager({
 
       {/* Estimates & Bills Table */}
       <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs print:hidden">
-        <div className="overflow-x-auto">
+        <div className="overflow-auto max-h-[calc(100vh-220px)] print:overflow-visible print:max-h-none">
           <table className="w-full text-left border-collapse text-xs">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-zinc-50 shadow-[0_1px_0_0_#e4e4e7] print:static print:shadow-none">
               <tr className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 font-semibold uppercase tracking-wider text-[11px]">
                 <th className="py-3 px-4">Type / Doc #</th>
                 <th className="py-3 px-4">Date</th>
@@ -2294,6 +2305,15 @@ export default function BillingManager({
         onClose={() => setShowPhotoBillModal(false)}
         onLoadIntoBill={handleLoadPhotoExtractedIntoBill}
         allProducts={allProducts}
+      />
+
+      <VoiceBillingAssistant
+        isOpen={showVoiceBillModal}
+        onClose={() => setShowVoiceBillModal(false)}
+        onLoadIntoBill={handleLoadPhotoExtractedIntoBill}
+        onCatalogUpdated={onCatalogUpdated}
+        allProducts={allProducts}
+        settings={settings}
       />
 
       <ImportToRegularModal

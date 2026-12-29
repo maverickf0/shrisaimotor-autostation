@@ -1017,9 +1017,9 @@ export default function ExideClaimSheet({
                   Select batteries to build an Exide dispatch sheet • Click status pill or double-click row to update
                 </span>
               </div>
-              <div className="overflow-x-auto">
+              <div className="overflow-auto max-h-[calc(100vh-240px)] print:overflow-visible print:max-h-none">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-600 font-bold uppercase text-[10px]">
+                  <thead className="sticky top-0 z-10 bg-zinc-50 border-b border-zinc-200/80 shadow-[0_1px_0_0_#e4e4e7] text-zinc-600 font-bold uppercase text-[11px] print:static print:shadow-none">
                     <tr>
                       <th className="py-3 px-3 w-9 text-center">
                         <input
@@ -1149,9 +1149,9 @@ export default function ExideClaimSheet({
                 <span>Showing {filteredSavedSheets.length} previously created Exide dispatch sheets</span>
                 <span className="text-[10px] text-zinc-400">Double-click any sheet to reopen or reprint</span>
               </div>
-              <div className="overflow-x-auto">
+              <div className="overflow-auto max-h-[calc(100vh-240px)] print:overflow-visible print:max-h-none">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-600 font-bold uppercase text-[10px]">
+                  <thead className="sticky top-0 z-10 bg-zinc-50 border-b border-zinc-200/80 shadow-[0_1px_0_0_#e4e4e7] text-zinc-600 font-bold uppercase text-[11px] print:static print:shadow-none">
                     <tr>
                       <th className="py-3 px-4">Sheet ID</th>
                       <th className="py-3 px-4">Dispatch Date</th>

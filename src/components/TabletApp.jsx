@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Receipt, Search, Camera, Plus, Minus, Trash2, CheckCircle2,
   AlertTriangle, MessageCircle, RefreshCw, ChevronDown, ArrowRight,
-  Wrench, Image as ImageIcon, X, FileText, Gauge, Sparkles, Clock
+  Wrench, Image as ImageIcon, X, FileText, Gauge, Sparkles, Clock, Mic
 } from 'lucide-react';
 import {
   fetchCatalogData,
@@ -12,6 +12,7 @@ import {
   scanBillImageApi
 } from '../api';
 import BrandLogo from './BrandLogo';
+import VoiceBillingAssistant from './VoiceBillingAssistant';
 
 function getTodayDmy() {
   const d = new Date();
@@ -102,6 +103,7 @@ export default function TabletApp() {
   const [notes, setNotes] = useState('');
   const [paymentMode, setPaymentMode] = useState('CASH');
   const [showMore, setShowMore] = useState(false);
+  const [showVoiceModal, setShowVoiceModal] = useState(false);
   const [showRecent, setShowRecent] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
@@ -483,6 +485,15 @@ export default function TabletApp() {
               <span>{usage.requestsToday || 0}/{geminiStatus.freeDailyLimit || 250}</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setShowVoiceModal(true)}
+            className="h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:bg-emerald-800 text-white font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs"
+            title="Hands-free Voice Billing Assistant (Hinglish / Hindi / English)"
+          >
+            <Mic className="w-4 h-4" aria-hidden="true" />
+            <span>Voice</span>
+          </button>
           <button
             type="button"
             onClick={loadAll}
@@ -1263,6 +1274,39 @@ export default function TabletApp() {
           </button>
         </div>
       </nav>
+
+      <VoiceBillingAssistant
+        isOpen={showVoiceModal}
+        onClose={() => setShowVoiceModal(false)}
+        allProducts={catalogData?.products || {}}
+        settings={catalogData?.settings || {}}
+        onCatalogUpdated={loadAll}
+        onLoadIntoBill={(draft) => {
+          setSavedInvoice(null);
+          setDocType(draft.docType === 'ESTIMATE' ? 'ESTIMATE' : 'BILL');
+          if (draft.customerName) setCustomerName(draft.customerName);
+          if (draft.customerPhone) setCustomerPhone(draft.customerPhone);
+          if (draft.vehicleNumber) setVehicleNumber(draft.vehicleNumber);
+          setNotes(draft.notes || 'Created via Voice Billing Assistant');
+          setCart(
+            (draft.items || []).map((it, idx) => ({
+              id: `VOC-${Date.now()}-${idx}`,
+              partCode: it.partCode || '',
+              description: it.description || it.partCode || '',
+              brand: '',
+              qty: Number(it.qty) > 0 ? Number(it.qty) : 1,
+              rate: Number(it.rate) || 0,
+              gst: it.gst || '18%',
+              isLabour: false,
+              isMasterOnly: Boolean(it.isMasterOnly),
+              msp: Number(it.msp || 0),
+              total: Number(((Number(it.qty) || 1) * (Number(it.rate) || 0)).toFixed(2))
+            }))
+          );
+          setActiveTab('bill');
+          showToast(`Voice bill loaded (${(draft.items || []).length} items)`);
+        }}
+      />
     </div>
   );
 }

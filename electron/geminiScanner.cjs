@@ -678,12 +678,265 @@ async function scanBillImageWithGemini(db, { imageBase64, mimeType = 'image/jpeg
   };
 }
 
+const HINDI_NUM_WORDS = {
+  ek: 1, one: 1, 'एक': 1,
+  do: 2, two: 2, 'दो': 2,
+  teen: 3, three: 3, 'तीन': 3,
+  char: 4, chaar: 4, four: 4, 'चार': 4,
+  paanch: 5, panch: 5, five: 5, 'पांच': 5, 'पाँच': 5,
+  chhe: 6, cheh: 6, six: 6, 'छह': 6,
+  saat: 7, sat: 7, seven: 7, 'सात': 7,
+  aath: 8, eight: 8, 'आठ': 8,
+  nau: 9, nine: 9, 'नौ': 9,
+  das: 10, ten: 10, 'दस': 10,
+  barah: 12, dozen: 12, 'बारह': 12
+};
+
+function extractQtyFromSpeech(text) {
+  const lower = String(text || '').toLowerCase();
+  const numQty = lower.match(/\b(\d{1,3})\s*(?:pc|pcs|piece|pieces|pis|nos|no|unit|units|nag|qty|battery|batteries|tyre|tyres|tire|litre|liter|l)?\b/);
+  if (numQty) {
+    const n = Number(numQty[1]);
+    if (n > 0 && n < 500) return n;
+  }
+  for (const [word, val] of Object.entries(HINDI_NUM_WORDS)) {
+    const re = new RegExp(`(?:^|\\s)${word}(?:\\s|$)`, 'i');
+    if (re.test(lower)) return val;
+  }
+  return 1;
+}
+
+function extractRateFromSpeech(text) {
+  const lower = String(text || '').toLowerCase().replace(/,/g, '');
+  // Match explicit rate cues like "7500 ke hisaab se", "rate 8200", "₹500", "500 rs", "8 hazaar"
+  const hazaarMatch = lower.match(/(\d+(?:\.\d+)?)\s*(?:hazaar|hazar|k)\b/);
+  if (hazaarMatch) return Math.round(Number(hazaarMatch[1]) * 1000);
+  const explicitMatch = lower.match(/(?:rate|price|rupee|rupees|rs\.?|₹|ka|ke|for|at)\s*(\d+(?:\.\d{1,2})?)/i)
+    || lower.match(/(\d+(?:\.\d{1,2})?)\s*(?:rs\.?|rupee|rupees|ka|ke\s*hisaab|ke\s*hisab|mein|me)\b/i);
+  if (explicitMatch) {
+    const val = Number(explicitMatch[1]);
+    if (val > 0 && val < 1000000) return val;
+  }
+  const standalone = lower.match(/\b(\d{2,6}(?:\.\d{1,2})?)\b/);
+  if (standalone) {
+    const val = Number(standalone[1]);
+    if (val > 0 && val < 1000000) return val;
+  }
+  return null;
+}
+
+function parseVoiceTurnLocal(transcript, stage = 'CUSTOMER', db = {}) {
+  const raw = String(transcript || '').trim();
+  const lower = raw.toLowerCase();
+
+  const isFinish = /\b(bas|done|finish|final|save|bill bana|save bill|complete|ho gaya|khatam|ready|banao)\b|बस|हो गया|खत्म|सेव|फाइनल/i.test(raw);
+  const isSkip = /\b(skip|walk\s*in|walkin|cash customer|chhod|chhodo|nahi chahiye|blank|next|aage)\b|स्किप|छोड़ो|आगे|कैश/i.test(raw);
+  const isAddNew = /\b(naya|new product|add new|add karo|naya product|register|jod|jodo)\b|नया|जोड़ो|ऐड/i.test(raw);
+  const isBillOnly = /\b(bill only|sirf bill|custom|direct|aise hi|bina add)\b|सिर्फ बिल|ऐसे ही/i.test(raw);
+  const isYes = /\b(haan|han|ha|yes|yep|yeah|ok|okay|theek|thik|sahi|confirm|correct|bilkul|pakka)\b|हाँ|हां|ठीक|सही|कन्फर्म/i.test(raw);
+  const isNo = /\b(nahi|nahin|na|no|nope|wrong|galat|badal|change|retry|phir se|dubara)\b|नहीं|गलत|बदलो|दोबारा/i.test(raw);
+
+  const phoneMatch = raw.replace(/\s+/g, '').match(/(?:\+?91)?([6-9]\d{9})/);
+  const vehMatch = raw.toUpperCase().match(/\b([A-Z]{2}[\s\-]?\d{1,2}[\s\-]?[A-Z]{1,3}[\s\-]?\d{3,4})\b/);
+  const isEstimate = /\b(estimate|kacha|kutcha|quotation|quote)\b|एस्टिमेट|कच्चा/i.test(raw);
+
+  let intent = 'PROVIDE_INFO';
+  let confirmAction = '';
+
+  if (isAddNew && (stage === 'NOT_FOUND' || stage === 'PRODUCT' || stage === 'CONFIRM_ITEM')) {
+    intent = 'ADD_NEW_PRODUCT';
+    confirmAction = 'add_new';
+  } else if (isBillOnly && (stage === 'NOT_FOUND' || stage === 'CONFIRM_ITEM')) {
+    intent = 'BILL_ONLY';
+    confirmAction = 'bill_only';
+  } else if (isFinish && stage !== 'CUSTOMER') {
+    intent = 'FINISH';
+    confirmAction = 'finish';
+  } else if (isSkip && (stage === 'CUSTOMER' || stage === 'DETAILS' || stage === 'MORE_OR_FINISH')) {
+    intent = 'SKIP';
+    confirmAction = 'skip';
+  } else if (isYes && ['CONFIRM_ITEM', 'QTY_RATE', 'MORE_OR_FINISH', 'SUMMARY', 'NOT_FOUND'].includes(stage)) {
+    intent = 'CONFIRM';
+    confirmAction = 'yes';
+  } else if (isNo && ['CONFIRM_ITEM', 'QTY_RATE', 'NOT_FOUND', 'SUMMARY'].includes(stage)) {
+    intent = 'REJECT';
+    confirmAction = 'no';
+  }
+
+  let customerName = '';
+  if (stage === 'CUSTOMER' && intent === 'PROVIDE_INFO') {
+    customerName = raw
+      .replace(/\b(customer|ka|naam|name|hai|he|ji|mr|bhai|sahab|is|my|bill|for)\b/gi, ' ')
+      .replace(/[^\p{L}\p{N}\s\.]/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!customerName) customerName = raw;
+  }
+
+  let items = [];
+  if (['PRODUCT', 'NOT_FOUND', 'MORE_OR_FINISH'].includes(stage) && intent === 'PROVIDE_INFO') {
+    const qty = extractQtyFromSpeech(raw);
+    const rate = /(?:rate|rs|₹|hisaab|hisab|hazaar|hazar)/i.test(raw) ? extractRateFromSpeech(raw) : null;
+    const cleanedSearch = raw
+      .replace(/\b(aur|and|ek|do|teen|char|paanch|chhe|saat|aath|nau|das|piece|pieces|pcs|pc|pis|nag|rate|price|rs|rupee|rupees|ke|ka|hisaab|hisab|se|hai|dena|dijiye|chahiye|daal|dal|add|karo|product|item|naam)\b/gi, ' ')
+      .replace(/\b\d+(?:\.\d+)?\b/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const queryText = cleanedSearch || raw;
+    items = matchExtractedItemsToCatalog(
+      [{ partCode: '', description: queryText, englishName: queryText, qty, rate }],
+      db.products || {},
+      ensureAliases(db)
+    );
+  } else if (stage === 'QTY_RATE' && intent === 'PROVIDE_INFO') {
+    const qty = extractQtyFromSpeech(raw);
+    const rate = extractRateFromSpeech(raw);
+    items = [{ qty, rate, rawOnly: true }];
+  }
+
+  return {
+    intent,
+    confirmAction,
+    docType: isEstimate ? 'ESTIMATE' : '',
+    customerName,
+    customerPhone: phoneMatch ? phoneMatch[1] : '',
+    vehicleNumber: vehMatch ? vehMatch[1].replace(/[\s\-]+/g, '').toUpperCase() : '',
+    vehicleModel: '',
+    items,
+    qty: stage === 'QTY_RATE' ? extractQtyFromSpeech(raw) : null,
+    rate: stage === 'QTY_RATE' ? extractRateFromSpeech(raw) : null,
+    replyHinglish: '',
+    usedAi: false,
+    fallbackReason: 'LOCAL_MODE'
+  };
+}
+
+async function parseVoiceBillingTurn(db, { transcript, stage = 'CUSTOMER', currentDraft = {} }) {
+  const cleanText = String(transcript || '').trim();
+  if (!cleanText) {
+    throw new Error('Empty voice transcript.');
+  }
+
+  const { config, usage } = ensureGeminiState(db);
+  const apiKey = String(config.apiKey || '').trim();
+  const dailyLimit = Math.max(1, Number(config.freeDailyLimit) || 250);
+  const rpmLimit = Math.max(1, Number(config.freeRpmLimit) || 10);
+  const nowMs = Date.now();
+  const recentWindow = (usage.recentTimestamps || []).filter(ts => nowMs - Number(ts) < 60000);
+  usage.recentTimestamps = recentWindow;
+
+  // Seamless ₹0 fallback when no Gemini key or quota reached
+  if (!apiKey) {
+    return parseVoiceTurnLocal(cleanText, stage, db);
+  }
+  if (usage.requestsToday >= dailyLimit) {
+    return { ...parseVoiceTurnLocal(cleanText, stage, db), fallbackReason: 'DAILY_LIMIT_HIT' };
+  }
+  if (recentWindow.length >= rpmLimit) {
+    return { ...parseVoiceTurnLocal(cleanText, stage, db), fallbackReason: 'RPM_LIMIT_HIT' };
+  }
+
+  const promptText = [
+    'You are the brain of a Hindi/Hinglish/English voice billing assistant for an Indian auto spare parts, battery & tyre shop ("Shrisaimotor").',
+    `Current guided step: ${stage}`,
+    `Current bill draft: ${JSON.stringify({
+      customerName: currentDraft?.customerName || '',
+      customerPhone: currentDraft?.customerPhone || '',
+      vehicleNumber: currentDraft?.vehicleNumber || '',
+      itemsCount: Array.isArray(currentDraft?.items) ? currentDraft.items.length : 0,
+      pendingProduct: currentDraft?.pendingProduct?.description || ''
+    })}`,
+    `User spoke: "${cleanText}"`,
+    'Return ONLY valid JSON matching this exact schema (no markdown, no explanation):',
+    '{"intent":"PROVIDE_INFO|CONFIRM|REJECT|ADD_NEW_PRODUCT|BILL_ONLY|FINISH|SKIP|UNKNOWN","confirmAction":"yes|no|add_new|bill_only|finish|skip|","docType":"BILL|ESTIMATE|","customerName":"","customerPhone":"","vehicleNumber":"","vehicleModel":"","qty":null,"rate":null,"items":[{"partCode":"","description":"","englishName":"","brand":"","modelHint":"","qty":1,"rate":null}],"replyHinglish":""}',
+    'Rules:',
+    '- Understand Hindi, Hinglish, and English naturally (e.g. "do" = 2, "paanch" = 5, "saat hazaar paanch sau" = 7500).',
+    '- If the user gives customer name, phone, vehicle, AND products all in one sentence, extract ALL of them into customerName/customerPhone/vehicleNumber/items[] and set intent="PROVIDE_INFO".',
+    '- If stage is CUSTOMER and user just says a person/shop name (e.g. "Ramesh Patel" or "Sharma Tractor"), put it in customerName (do NOT invent products).',
+    '- If stage is DETAILS and user says phone number or vehicle number/model, fill customerPhone/vehicleNumber/vehicleModel.',
+    '- If stage is QTY_RATE and user only states quantity/rate (e.g. "2 piece 7500 ke hisaab se"), fill qty and rate and keep items=[].',
+    '- For each item, fill "englishName" with concise English search text (e.g. "Exide 35L battery" -> "Exide 35L", "fitting" -> "Fitting Charge"), fill "brand" and "modelHint" if mentioned, leave rate=null if not spoken.',
+    '- If user wants to add an unknown product to the catalog ("naya product add karo"), set intent="ADD_NEW_PRODUCT", confirmAction="add_new".',
+    '- If user says put it only on bill ("sirf bill pe likh do"), set intent="BILL_ONLY", confirmAction="bill_only".',
+    '- If user says "bas / final / save / bill bana do / done", set intent="FINISH", confirmAction="finish".',
+    '- If user confirms ("haan / ok / theek hai / yes / confirm"), set intent="CONFIRM", confirmAction="yes".',
+    '- If user rejects ("nahi / galat / retry / no"), set intent="REJECT", confirmAction="no".',
+    '- If user skips ("skip / walk in / cash / chhod do"), set intent="SKIP", confirmAction="skip".',
+    '- Keep replyHinglish very short, polite, and natural (1 short sentence).'
+  ].join('\n');
+
+  const payload = {
+    contents: [{ parts: [{ text: promptText }] }],
+    generationConfig: {
+      temperature: 0.1,
+      responseMimeType: 'application/json',
+      ...buildThinkingConfig(config.model, config.disableThinking !== false)
+    }
+  };
+
+  try {
+    let resp;
+    try {
+      resp = await postGeminiJson(config.model, apiKey, payload);
+    } catch (err) {
+      const errLower = String(err.message || '').toLowerCase();
+      if (payload.generationConfig.thinkingConfig && (errLower.includes('thinking') || errLower.includes('invalid argument') || err.statusCode === 400)) {
+        delete payload.generationConfig.thinkingConfig;
+        resp = await postGeminiJson(config.model, apiKey, payload);
+      } else {
+        throw err;
+      }
+    }
+
+    const parsed = extractTextJson(resp);
+    const meta = resp?.usageMetadata || {};
+    const inputTokens = Number(meta.promptTokenCount) || 0;
+    const outputTokens = Number(meta.candidatesTokenCount) || 0;
+    const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
+    const matchedItems = rawItems.length > 0
+      ? matchExtractedItemsToCatalog(rawItems, db.products || {}, ensureAliases(db))
+      : [];
+
+    recordUsageEntry(db, {
+      inputTokens,
+      outputTokens,
+      status: 'OK',
+      itemsCount: matchedItems.length,
+      summary: `Voice: "${cleanText.slice(0, 40)}"`
+    });
+
+    return {
+      intent: String(parsed.intent || 'PROVIDE_INFO').toUpperCase(),
+      confirmAction: String(parsed.confirmAction || '').toLowerCase(),
+      docType: String(parsed.docType || '').toUpperCase() === 'ESTIMATE' ? 'ESTIMATE' : (String(parsed.docType || '').toUpperCase() === 'BILL' ? 'BILL' : ''),
+      customerName: String(parsed.customerName || '').trim(),
+      customerPhone: String(parsed.customerPhone || '').replace(/\D/g, '').slice(-10),
+      vehicleNumber: String(parsed.vehicleNumber || '').trim().toUpperCase(),
+      vehicleModel: String(parsed.vehicleModel || '').trim(),
+      qty: parsed.qty !== null && parsed.qty !== undefined && parsed.qty !== '' ? Number(parsed.qty) : null,
+      rate: parsed.rate !== null && parsed.rate !== undefined && parsed.rate !== '' ? Number(parsed.rate) : null,
+      items: matchedItems,
+      replyHinglish: String(parsed.replyHinglish || '').trim(),
+      usedAi: true,
+      tokensUsed: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens }
+    };
+  } catch (err) {
+    // Never break counter billing on transient Gemini network/quota errors
+    return {
+      ...parseVoiceTurnLocal(cleanText, stage, db),
+      fallbackReason: err.message || 'AI_ERROR'
+    };
+  }
+}
+
 module.exports = {
   DEFAULT_GEMINI_CONFIG,
   ensureGeminiState,
   buildPublicStatus,
   testGeminiKey,
   scanBillImageWithGemini,
+  parseVoiceBillingTurn,
+  parseVoiceTurnLocal,
   normalizeAliasKey,
   ensureAliases,
   saveProductAlias,

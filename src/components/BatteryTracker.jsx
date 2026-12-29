@@ -3553,9 +3553,9 @@ export default function BatteryTracker({
                 </div>
                 <span className="text-[11px] text-zinc-400">Double-click any row to edit</span>
               </div>
-              <div className="overflow-x-auto custom-h-scroll">
+              <div className="overflow-auto max-h-[calc(100vh-220px)] custom-h-scroll print:overflow-visible print:max-h-none">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-600 font-bold uppercase text-[11px]">
+                  <thead className="sticky top-0 z-10 bg-zinc-50 border-b border-zinc-200/80 shadow-[0_1px_0_0_#e4e4e7] text-zinc-600 font-bold uppercase text-[11px] print:static print:shadow-none">
                     <tr>
                       <th className="py-3 px-3 w-8 text-center">
                         <input

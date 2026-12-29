@@ -650,9 +650,9 @@ export default function QuoteSlip({
           </div>
 
           <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
+            <div className="overflow-auto max-h-[calc(100vh-230px)] print:overflow-visible print:max-h-none">
               <table className="w-full text-left border-collapse text-xs">
-                <thead>
+                <thead className="sticky top-0 z-10 bg-zinc-50 shadow-[0_1px_0_0_#e4e4e7] print:static print:shadow-none">
                   <tr className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 font-semibold uppercase tracking-wider text-[11px]">
                     <th className="py-3 px-4">Quote #</th>
                     <th className="py-3 px-4">Date</th>
