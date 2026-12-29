@@ -699,6 +699,63 @@ function bug(msg) {
       return 'Master 12% -> ₹1321.60 (+₹141.60) immediately; Clear -> MSP-only';
     });
 
+    await test('Regression/ExideMRP', 'FIXED_PRICE/FIXED_PROFIT keepOld, zero-overwrite, duplicate SKU & UTF-8 ₹ CSV all preserve MRP', async () => {
+      // 1. Seed existing Exide items with mrp: 0 and FIXED_PRICE / FIXED_PROFIT overrides
+      await api('POST', '/api/add-product', {
+        partCode: 'SIM-EX-FIX', description: 'Exide Fixed Test', brand: 'Exide',
+        ndp: 4651, mrp: 0, gst: '18%', isRegularlySold: true
+      });
+      await api('POST', '/api/override-item', { partCode: 'SIM-EX-FIX', override: { mode: 'FIXED_PRICE', value: 5800 } });
+      await api('POST', '/api/add-product', {
+        partCode: 'SIM-EX-PROFIT', description: 'Exide Fixed Profit Test', brand: 'Exide',
+        ndp: 5277, mrp: 0, gst: '18%', isRegularlySold: true
+      });
+      await api('POST', '/api/override-item', { partCode: 'SIM-EX-PROFIT', override: { mode: 'FIXED_PROFIT', value: 500 } });
+
+      // Upload MRP-only list WITH keepExistingPriceCodes auto-set (matching UploadModal behavior)
+      const mrpSync = { description: false, ndp: false, mrp: true, gst: false, hsn: false, warranty: false, oldSku: false, customFields: true };
+      const r1 = dataStore.ingestParsedPDF(
+        {
+          metadata: { filename: 'Exide_MRCP.pdf' },
+          items: [
+            { partCode: 'SIM-EX-FIX', description: 'Exide Fixed Test', ndp: 0, mrp: 6101, gst: '0%' },
+            { partCode: 'SIM-EX-FIX', description: 'Exide Fixed Test Dup Zero', ndp: 0, mrp: 0, gst: '0%' }, // duplicate with mrp:0
+            { partCode: 'SIM-EX-PROFIT', description: 'Exide Fixed Profit Test', ndp: 0, mrp: 6924, gst: '0%' }
+          ]
+        },
+        null,
+        { brand: 'Exide', syncFields: mrpSync, keepExistingPriceCodes: ['SIM-EX-FIX', 'SIM-EX-PROFIT'] }
+      );
+      assert.strictEqual(r1.success, true);
+      let dbAfter = dataStore.loadData().products;
+      assert.strictEqual(dbAfter['SIM-EX-FIX'].mrp, 6101, 'FIXED_PRICE + keepOld + dup-zero must keep mrp=6101');
+      assert.strictEqual(dbAfter['SIM-EX-FIX'].ndp, 4651, 'NDP must remain 4651');
+      assert.strictEqual(dbAfter['SIM-EX-FIX'].finalPriceWithTax, 5800, 'FIXED_PRICE selling rate must remain 5800');
+      assert.strictEqual(dbAfter['SIM-EX-PROFIT'].mrp, 6924, 'FIXED_PROFIT + keepOld must fill mrp=6924');
+
+      // 2. Subsequent upload with mrp:0 & syncFields.mrp=true must NOT wipe existing non-zero mrp
+      dataStore.ingestParsedPDF(
+        {
+          metadata: { filename: 'Exide_Humsafar_NoMRP.pdf' },
+          items: [
+            { partCode: 'SIM-EX-FIX', description: 'Exide Fixed Test', ndp: 4700, mrp: 0, gst: '18%' }
+          ]
+        },
+        null,
+        { brand: 'Exide', syncFields: { description: false, ndp: true, mrp: true, gst: false, hsn: false, warranty: false, oldSku: false, customFields: true } }
+      );
+      dbAfter = dataStore.loadData().products;
+      assert.strictEqual(dbAfter['SIM-EX-FIX'].mrp, 6101, 'Uploading mrp:0 must NOT wipe existing mrp=6101');
+      assert.strictEqual(dbAfter['SIM-EX-FIX'].ndp, 4700, 'New NDP should still update');
+
+      // 3. UTF-8 CSV buffer with ₹ symbol must parse MRP properly (not 0)
+      const pdfEngine = require('../electron/pdfEngine.cjs');
+      const csvBuf = Buffer.from('Battery Type,Warranty,Resale Price\nEPIQ35L,45G+20P,"₹6,101/-"\n', 'utf8');
+      const parsedCsv = await pdfEngine.parseSupplierPDF(csvBuf, { filename: 'exide_rupee.csv' });
+      assert.strictEqual(parsedCsv.items[0]?.mrp, 6101, 'UTF-8 ₹ CSV price must parse as 6101');
+      return 'FIXED_PRICE/PROFIT MRP filled, dup-zero & zero-overwrite blocked, UTF-8 ₹ CSV=6101';
+    });
+
   } finally {
     if (srv && srv.close) srv.close();
     try { fs.rmSync(TEMP_DIR, { recursive: true, force: true }); } catch {}

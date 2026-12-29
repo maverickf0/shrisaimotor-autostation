@@ -1969,7 +1969,9 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                                 onClick={() => toggleKeepOldPrice(f.partCode)}
                                 className="text-[11px] underline text-slate-600 hover:text-slate-900 cursor-pointer"
                               >
-                                {isKeepOldCost ? 'Cost: Keep Old' : 'Cost: Update to New'}
+                                {isKeepOldCost
+                                  ? (syncFields.mrp && f.newMrp > 0 ? 'Cost: Keep Old (MRP syncs)' : 'Cost: Keep Old')
+                                  : 'Cost: Update to New'}
                               </button>
                             </td>
                             <td className="py-2 px-3 font-mono font-bold text-orange-800">
@@ -2058,7 +2060,9 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
                                     : 'bg-emerald-600 text-white border-emerald-700'
                                 }`}
                               >
-                                {isKeepOld ? 'Keep Previous' : 'Update to New'}
+                                {isKeepOld
+                                  ? (syncFields.mrp && p.previousMrp === 0 && p.mrp > 0 ? 'Keep Cost (Fill MRP)' : 'Keep Previous')
+                                  : 'Update to New'}
                               </button>
                               {p.isFixedOverride && (
                                 <button

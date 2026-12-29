@@ -865,13 +865,31 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
   const removeDiscontinuedFromRegular = Boolean(options.removeDiscontinuedFromRegular);
   const uploadBracketOverride = options.regularBracketOverride || null;
 
-  // Deduplicate duplicate part codes within the same uploaded file (keep latest occurrence)
+  // Deduplicate duplicate part codes within the same uploaded file (prefer non-zero NDP/MRP over 0)
   const dedupedItemsMap = new Map();
   for (const rawItem of (parsedResult.items || [])) {
     const rawCodeNorm = normalizeSkuKey(rawItem.partCode);
     if (!rawCodeNorm) continue;
-    if (dedupedItemsMap.has(rawCodeNorm)) duplicateRowsSkipped++;
-    dedupedItemsMap.set(rawCodeNorm, rawItem);
+    if (dedupedItemsMap.has(rawCodeNorm)) {
+      duplicateRowsSkipped++;
+      const prev = dedupedItemsMap.get(rawCodeNorm);
+      const nextNdp = Number(rawItem.ndp) || 0;
+      const prevNdp = Number(prev.ndp) || 0;
+      const nextMrp = Number(rawItem.mrp) || 0;
+      const prevMrp = Number(prev.mrp) || 0;
+      dedupedItemsMap.set(rawCodeNorm, {
+        ...prev,
+        ...rawItem,
+        ndp: nextNdp > 0 ? nextNdp : prevNdp,
+        mrp: nextMrp > 0 ? nextMrp : prevMrp,
+        description: rawItem.description || prev.description,
+        warranty: rawItem.warranty || prev.warranty,
+        warrantyMeta: rawItem.warrantyMeta || prev.warrantyMeta,
+        oldSku: rawItem.oldSku || prev.oldSku
+      });
+    } else {
+      dedupedItemsMap.set(rawCodeNorm, rawItem);
+    }
   }
   const dedupedItems = Array.from(dedupedItemsMap.values());
 
@@ -903,10 +921,16 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
     newCodesSet.add(code);
 
     const item = { ...rawItem, partCode: code };
+    const allowZeroOverwrite = Boolean(options.allowZeroOverwrite);
     // Selective Column Sync on existing products (e.g. Exide MRP-only upload keeps existing NDP!)
+    // Also never wipe an existing non-zero MRP/NDP back to ₹0 unless explicitly allowed.
     if (existing) {
-      if (!syncFields.ndp) item.ndp = existing.ndp;
-      if (!syncFields.mrp) item.mrp = existing.mrp;
+      if (!syncFields.ndp || (!allowZeroOverwrite && !(Number(item.ndp) > 0) && Number(existing.ndp) > 0)) {
+        item.ndp = existing.ndp;
+      }
+      if (!syncFields.mrp || (!allowZeroOverwrite && !(Number(item.mrp) > 0) && Number(existing.mrp) > 0)) {
+        item.mrp = existing.mrp;
+      }
       if (!syncFields.description) item.description = existing.description;
       if (!syncFields.gst) item.gst = existing.gst;
       if (!syncFields.hsn) item.hsn = existing.hsn;
@@ -934,13 +958,24 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
       }
     } else {
       const keepOldPrice = keepExistingPriceSet.has(code) || keepExistingPriceSet.has(rawCodeNorm);
+      const isFixedItem = Boolean(
+        preservedOverride &&
+        (preservedOverride.mode === 'FIXED_PRICE' || preservedOverride.mode === 'FIXED_PROFIT')
+      );
 
       if (keepOldPrice) {
-        // User explicitly chose to keep existing price instead of updating to new file's price
+        // User chose to keep existing cost/selling price instead of updating to new file's cost.
+        // Still fill/sync MRP when MRP sync is enabled and uploaded MRP > 0 (if existing MRP is 0 or item uses a Fixed rule).
         keptOldCount++;
         keptOldThisItem = true;
+        const uploadedMrp = Number(item.mrp) || 0;
+        const existingMrp = Number(existing.mrp) || 0;
         item.ndp = existing.ndp;
-        item.mrp = existing.mrp;
+        if (syncFields.mrp && uploadedMrp > 0 && (existingMrp === 0 || isFixedItem)) {
+          item.mrp = uploadedMrp;
+        } else {
+          item.mrp = existing.mrp;
+        }
         item.gst = existing.gst || item.gst;
         item.priceHistory = existing.priceHistory || [];
         priceChange = existing.priceChange || null;
@@ -1178,11 +1213,12 @@ function comparePriceLists(newItems, existingProducts = null, targetBrand = null
       ? Boolean(options.ndpIncludesGst)
       : (options?.ndpAlreadyInclGst !== undefined ? Boolean(options.ndpAlreadyInclGst) : undefined);
 
+    const allowZeroOverwrite = Boolean(options?.allowZeroOverwrite);
     const item = {
       ...rawItem,
       partCode: code,
-      ndp: existing && !syncFields.ndp ? existing.ndp : rawItem.ndp,
-      mrp: existing && !syncFields.mrp ? existing.mrp : rawItem.mrp,
+      ndp: existing && (!syncFields.ndp || (!allowZeroOverwrite && !(Number(rawItem.ndp) > 0) && Number(existing.ndp) > 0)) ? existing.ndp : rawItem.ndp,
+      mrp: existing && (!syncFields.mrp || (!allowZeroOverwrite && !(Number(rawItem.mrp) > 0) && Number(existing.mrp) > 0)) ? existing.mrp : rawItem.mrp,
       description: existing && !syncFields.description ? existing.description : rawItem.description,
       gst: existing && !syncFields.gst ? existing.gst : rawItem.gst,
       hsn: existing && !syncFields.hsn ? existing.hsn : rawItem.hsn,

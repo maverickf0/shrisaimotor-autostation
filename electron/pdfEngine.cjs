@@ -485,8 +485,16 @@ function buildParsedResultFromGrid({
  */
 function parseSupplierExcelOrCsv(bufferOrPath, filename = '', customMapping = null) {
   let workbook;
+  const lowerName = String(filename || (typeof bufferOrPath === 'string' ? bufferOrPath : '')).toLowerCase();
+  const isCsv = lowerName.endsWith('.csv');
   if (typeof bufferOrPath === 'string') {
-    workbook = XLSX.readFile(bufferOrPath);
+    if (isCsv) {
+      workbook = XLSX.read(fs.readFileSync(bufferOrPath, 'utf8'), { type: 'string' });
+    } else {
+      workbook = XLSX.readFile(bufferOrPath);
+    }
+  } else if (isCsv) {
+    workbook = XLSX.read(bufferOrPath.toString('utf8'), { type: 'string' });
   } else {
     workbook = XLSX.read(bufferOrPath, { type: 'buffer' });
   }
@@ -544,8 +552,8 @@ function parseSupplierExcelOrCsv(bufferOrPath, filename = '', customMapping = nu
   return buildParsedResultFromGrid({
     headers: headerCells.map(c => String(c ?? '').trim()),
     rows: dataRows,
-    filename: filename || sheetName,
-    docTitle: filename || sheetName || 'Supplier Price List',
+    filename: filename || requestedSheet,
+    docTitle: filename || requestedSheet || 'Supplier Price List',
     totalPages: 1,
     headerRowText: headerCells.filter(Boolean).join(' | '),
     customMapping
