@@ -976,7 +976,13 @@ function ingestParsedPDF(parsedResult, customSettings, options = {}) {
         } else {
           item.mrp = existing.mrp;
         }
-        item.gst = existing.gst || item.gst;
+        const uploadedGst = normalizeGstLabel(item.gst);
+        const existingGst = normalizeGstLabel(existing.gst);
+        if (syncFields.gst && uploadedGst !== existingGst && (existingGst === '0%' || isFixedItem)) {
+          item.gst = uploadedGst;
+        } else {
+          item.gst = existing.gst || item.gst;
+        }
         item.priceHistory = existing.priceHistory || [];
         priceChange = existing.priceChange || null;
       } else {

@@ -149,6 +149,14 @@ function parsePriceNumber(val) {
 
 function parseGstValue(rawVal, defaultFallback = '18%') {
   if (rawVal === undefined || rawVal === null || String(rawVal).trim() === '') return defaultFallback;
+  // Excel/SheetJS converts percentage cells like "18%" into decimal numbers (e.g. 0.18)
+  if (typeof rawVal === 'number' && Number.isFinite(rawVal)) {
+    if (rawVal > 0 && rawVal < 1) {
+      const pct = Math.round(rawVal * 10000) / 100;
+      return `${pct}%`;
+    }
+    return `${rawVal}%`;
+  }
   const rawGst = String(rawVal).trim();
   if (rawGst.toLowerCase().includes('nil') || rawGst.toLowerCase().includes('exempt')) return '0%';
   const pctMatch = rawGst.match(/\d+(?:\.\d+)?/);

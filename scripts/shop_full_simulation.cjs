@@ -756,6 +756,50 @@ function bug(msg) {
       return 'FIXED_PRICE/PROFIT MRP filled, dup-zero & zero-overwrite blocked, UTF-8 ₹ CSV=6101';
     });
 
+    await test('Regression/UploadGstSync', 'Applying GST % on upload updates MSP on Master & FIXED_PRICE items (and preserves GST when sync off)', async () => {
+      await api('POST', '/api/add-product', {
+        partCode: 'SIM-GST-MST', description: 'GST Master Test', brand: 'Exide',
+        ndp: 1000, mrp: 1500, gst: '0%', isRegularlySold: false
+      });
+      await api('POST', '/api/add-product', {
+        partCode: 'SIM-GST-FIX', description: 'GST Fixed Test', brand: 'Exide',
+        ndp: 1000, mrp: 1500, gst: '0%', isRegularlySold: true
+      });
+      await api('POST', '/api/override-item', { partCode: 'SIM-GST-FIX', override: { mode: 'FIXED_PRICE', value: 1400 } });
+
+      const syncWithGst = { description: false, ndp: true, mrp: true, gst: true, hsn: false, warranty: false, oldSku: false, customFields: true };
+      dataStore.ingestParsedPDF(
+        {
+          metadata: { filename: 'Exide_NoGstCol_Applied18.pdf' },
+          items: [
+            { partCode: 'SIM-GST-MST', description: 'GST Master Test', ndp: 1000, mrp: 1500, gst: '18%' },
+            { partCode: 'SIM-GST-FIX', description: 'GST Fixed Test', ndp: 1000, mrp: 1500, gst: '18%' }
+          ]
+        },
+        null,
+        { brand: 'Exide', syncFields: syncWithGst, keepExistingPriceCodes: ['SIM-GST-FIX'], ndpIncludesGst: false }
+      );
+      let after = dataStore.loadData().products;
+      assert.strictEqual(after['SIM-GST-MST'].gst, '18%', 'Master item GST must update to 18%');
+      assert.strictEqual(after['SIM-GST-MST'].msp, 1180, 'Master item MSP must recalculate with 18% GST');
+      assert.strictEqual(after['SIM-GST-FIX'].gst, '18%', 'FIXED_PRICE keepOld must still sync missing 0% -> 18% GST');
+      assert.strictEqual(after['SIM-GST-FIX'].msp, 1180, 'FIXED_PRICE MSP must recalculate with 18% GST');
+      assert.strictEqual(after['SIM-GST-FIX'].finalPriceWithTax, 1400, 'FIXED_PRICE selling rate must stay 1400');
+
+      // When syncFields.gst is false (e.g. sheet has no GST col & left at 0%), existing 18% must NOT be wiped
+      dataStore.ingestParsedPDF(
+        {
+          metadata: { filename: 'Exide_NoGstCol_Left0.pdf' },
+          items: [{ partCode: 'SIM-GST-MST', description: 'GST Master Test', ndp: 1000, mrp: 1500, gst: '0%' }]
+        },
+        null,
+        { brand: 'Exide', syncFields: { ...syncWithGst, gst: false }, ndpIncludesGst: false }
+      );
+      after = dataStore.loadData().products;
+      assert.strictEqual(after['SIM-GST-MST'].gst, '18%', 'Unchecked GST sync must preserve existing 18%');
+      return 'Master 0%->18% (MSP ₹1180), FIXED_PRICE keepOld 0%->18% (Sell ₹1400), sync=false preserves 18%';
+    });
+
   } finally {
     if (srv && srv.close) srv.close();
     try { fs.rmSync(TEMP_DIR, { recursive: true, force: true }); } catch {}

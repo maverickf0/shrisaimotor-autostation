@@ -276,6 +276,7 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
     if (fieldKey === 'gst') {
       nextGst = numVal !== -1 ? 'AUTO' : 'FIXED:0%';
       setGstMode(nextGst);
+      setSyncFields(prev => ({ ...prev, gst: numVal !== -1 }));
     }
     if (['ndp', 'mrp', 'description', 'warranty', 'hsn', 'oldSku'].includes(fieldKey)) {
       setSyncFields(prev => ({
@@ -322,6 +323,13 @@ export default function UploadModal({ onClose, onImportSuccess, currentSettings,
 
   const handleGstOverrideChange = (nextGstMode) => {
     setGstMode(nextGstMode);
+    const isNonZeroFixed = nextGstMode.startsWith('FIXED:') && nextGstMode !== 'FIXED:0%';
+    const isMappedAuto = nextGstMode === 'AUTO' && columnMap.gst !== -1;
+    if (isNonZeroFixed || isMappedAuto) {
+      setSyncFields(prev => ({ ...prev, gst: true }));
+    } else if (nextGstMode === 'FIXED:0%' && columnMap.gst === -1) {
+      setSyncFields(prev => ({ ...prev, gst: false }));
+    }
     reparseWithMapping(columnMap, nextGstMode, customFieldMap, autoNdpDiscountPct);
   };
 
