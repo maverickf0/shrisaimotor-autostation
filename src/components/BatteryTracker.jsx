@@ -2816,7 +2816,7 @@ export default function BatteryTracker({
   };
 
   return (
-    <div className="space-y-5 pb-16 print:pb-0">
+    <div className="flex-1 flex flex-col min-h-0 print:block print:pb-0">
 
       {/* Printable Battery Chalan View (Includes all battery units stored inside this single Chalan) */}
       {subView !== 'claims' && printChalanSale && (() => {
@@ -2952,10 +2952,10 @@ export default function BatteryTracker({
       })()}
 
       {/* Main Interactive Screen Wrapper (hidden during clean chalan print, but allows ExideClaimSheet to print independently) */}
-      <div className={subView === 'claims' ? 'space-y-5' : 'space-y-5 print:hidden'}>
+      <div className={subView === 'claims' ? 'flex-1 flex flex-col gap-3 min-h-0 print:block' : 'flex-1 flex flex-col gap-3 min-h-0 print:hidden'}>
 
-        {/* Top Module Header Bar */}
-        <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 shadow-xs flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4 print:hidden">
+        {/* Top Module Header Bar (fixed above scroll — never hides table header!) */}
+        <div className="shrink-0 bg-white border border-zinc-200/90 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 print:hidden">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white flex items-center justify-center shadow-xs">
               <BatteryCharging className="w-5 h-5 text-emerald-400" />
@@ -3046,6 +3046,7 @@ export default function BatteryTracker({
 
         {/* SUBVIEW 1: EXIDE PRO-RATA WARRANTY CALCULATOR */}
         {subView === 'calculator' && (
+          <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 print:overflow-visible">
           <div className="bg-white border border-zinc-200/90 rounded-3xl p-6 shadow-xs space-y-5 max-w-5xl mx-auto">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-100">
               <div>
@@ -3281,21 +3282,24 @@ export default function BatteryTracker({
               </div>
             </div>
           </div>
+          </div>
         )}
 
         {/* SUBVIEW 1.5: EXIDE SERVICE CLAIM DISPATCH SHEET (#15) */}
         {subView === 'claims' && (
+          <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 print:overflow-visible">
           <ExideClaimSheet
             sales={sales}
             settings={settings}
             modelOptions={modelCatalogOptions}
             onSynced={loadSales}
           />
+          </div>
         )}
 
         {/* SUBVIEW 2: BATTERY CHALAN REGISTER */}
         {subView === 'register' && (
-          <>
+          <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-0.5 pb-6 print:overflow-visible print:p-0">
             {/* Compact Pro-Rata Alert Banner (#12: evaluates each battery unit separately) */}
             {inProrataUnits.length > 0 && (
               <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-2.5 space-y-2 text-xs">
@@ -3741,7 +3745,7 @@ export default function BatteryTracker({
                 </table>
               </div>
             </div>
-          </>
+          </div>
         )}
 
       </div>

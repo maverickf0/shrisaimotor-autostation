@@ -504,10 +504,10 @@ export default function QuoteSlip({
   };
 
   return (
-    <div className="space-y-5 max-w-5xl print:max-w-full mx-auto print:mx-0 pb-16 print:pb-0">
+    <div className="flex-1 flex flex-col gap-3 min-h-0 w-full max-w-5xl print:max-w-full mx-auto print:mx-0 print:block print:pb-0">
 
-      {/* Organized 2-Row Quotation Header & Contextual Action Bar */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl shadow-2xs overflow-hidden print:hidden">
+      {/* Organized 2-Row Quotation Header & Contextual Action Bar (fixed above scroll — never hides table header!) */}
+      <div className="shrink-0 bg-white border border-zinc-200/90 rounded-2xl shadow-sm overflow-hidden print:hidden">
         {/* Row 1: Identity & View Navigation */}
         <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -622,8 +622,8 @@ export default function QuoteSlip({
 
       {/* SAVED QUOTATIONS HISTORY LIST */}
       {quoteView === 'history' && (
-        <div className="space-y-4 print:hidden">
-          <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-3">
+        <div className="flex-1 flex flex-col gap-3 min-h-0 print:hidden">
+          <div className="shrink-0 bg-white border border-zinc-200/80 rounded-2xl p-4 shadow-2xs flex flex-col sm:flex-row items-center justify-between gap-3">
             <div className="relative w-full sm:max-w-md">
               <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-2" />
               <input
@@ -649,8 +649,8 @@ export default function QuoteSlip({
             </div>
           </div>
 
-          <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs">
-            <div className="overflow-auto max-h-[calc(100vh-230px)] print:overflow-visible print:max-h-none">
+          <div className="flex-1 flex flex-col min-h-0 bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs">
+            <div className="flex-1 min-h-0 overflow-auto print:overflow-visible print:max-h-none">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 z-10 bg-zinc-50 shadow-[0_1px_0_0_#e4e4e7] print:static print:shadow-none">
                   <tr className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 font-semibold uppercase tracking-wider text-[11px]">
@@ -752,7 +752,7 @@ export default function QuoteSlip({
       )}
 
       {quoteView === 'slip' && (
-        <>
+        <div className="flex-1 min-h-0 overflow-y-auto space-y-5 pb-6 pr-0.5 print:overflow-visible print:p-0">
       {/* Main Quotation Slip Document (Step 1: Customer & Editable Quote Date FIRST -> Step 2: Add Product -> Step 3: Items & Print) */}
       <div data-ssm-form-nav="1" className="bg-white border border-zinc-200/90 print:border-black rounded-3xl p-8 print:p-2 shadow-2xs space-y-6 printable-slip">
 
@@ -1500,7 +1500,7 @@ export default function QuoteSlip({
         onCancel={() => setShowClearConfirm(false)}
       />
 
-        </>
+        </div>
       )}
 
       <ConfirmModal

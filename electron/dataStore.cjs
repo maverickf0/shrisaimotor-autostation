@@ -4216,6 +4216,187 @@ function searchArchives(searchOpts = {}) {
   return backupEngine.searchRecordsAcrossSources(archivesMap, searchOpts.includeActive ? db : null, searchOpts);
 }
 
+// ==========================================
+// Daily Sales Review, Payment Verification & Cash Ledger (Debit / Credit)
+// ==========================================
+
+function formatLocalIsoDate(dateObj = new Date()) {
+  const y = dateObj.getFullYear();
+  const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+  const d = String(dateObj.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function normalizeIsoDateInput(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return formatLocalIsoDate();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const dmy = s.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})$/);
+  if (dmy) {
+    let y = Number(dmy[3]);
+    if (y < 100) y += 2000;
+    const m = String(Number(dmy[2])).padStart(2, '0');
+    const d = String(Number(dmy[1])).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+  }
+  const dt = new Date(s);
+  if (!Number.isNaN(dt.getTime())) return formatLocalIsoDate(dt);
+  return formatLocalIsoDate();
+}
+
+function updateSaleVerification({ kind, id, verified, note, paymentMode, paymentStatus } = {}) {
+  const db = loadData();
+  const targetKind = String(kind || '').trim().toUpperCase();
+  const targetId = String(id || '').trim();
+  if (!targetId) {
+    const err = new Error('Record id is required');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const isVerified = Boolean(verified);
+  const now = new Date().toISOString();
+  const cleanNote = note !== undefined ? String(note || '').trim().slice(0, 240) : undefined;
+  const cleanMode = paymentMode ? String(paymentMode).trim().toUpperCase() : undefined;
+  const cleanStatus = paymentStatus ? String(paymentStatus).trim().toUpperCase() : undefined;
+  const ALLOWED_MODES = new Set(['CASH', 'UPI', 'CARD', 'CREDIT', 'BANK']);
+  const ALLOWED_STATUS = new Set(['PAID', 'CREDIT', 'PENDING', 'ESTIMATE']);
+
+  if (cleanMode && !ALLOWED_MODES.has(cleanMode)) {
+    const err = new Error(`Invalid payment mode: ${cleanMode}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  if (cleanStatus && !ALLOWED_STATUS.has(cleanStatus)) {
+    const err = new Error(`Invalid payment status: ${cleanStatus}`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let updated = null;
+  if (targetKind === 'BILL' || targetKind === 'ESTIMATE') {
+    db.invoices = db.invoices || [];
+    const idx = db.invoices.findIndex(inv => inv.invoiceNumber === targetId);
+    if (idx === -1) {
+      const err = new Error(`Invoice / Estimate ${targetId} not found`);
+      err.statusCode = 404;
+      throw err;
+    }
+    const cur = db.invoices[idx];
+    const next = {
+      ...cur,
+      paymentVerified: isVerified,
+      verifiedAt: isVerified ? now : null,
+      verifiedNote: cleanNote !== undefined ? cleanNote : (cur.verifiedNote || ''),
+      ...(cleanMode ? { paymentMode: cleanMode } : {}),
+      ...(cleanStatus ? { paymentStatus: cleanStatus } : {})
+    };
+    db.invoices[idx] = next;
+    updated = next;
+  } else if (targetKind === 'CHALAN') {
+    db.batterySales = db.batterySales || [];
+    const idx = db.batterySales.findIndex(s => s.saleId === targetId);
+    if (idx === -1) {
+      const err = new Error(`Battery Chalan ${targetId} not found`);
+      err.statusCode = 404;
+      throw err;
+    }
+    const cur = db.batterySales[idx];
+    const next = {
+      ...cur,
+      paymentVerified: isVerified,
+      verifiedAt: isVerified ? now : null,
+      verifiedNote: cleanNote !== undefined ? cleanNote : (cur.verifiedNote || ''),
+      ...(cleanMode ? { paymentMode: cleanMode } : {}),
+      ...(cleanStatus ? { paymentStatus: cleanStatus } : {})
+    };
+    db.batterySales[idx] = next;
+    updated = next;
+  } else if (targetKind === 'QUOTATION') {
+    db.quotations = db.quotations || [];
+    const idx = db.quotations.findIndex(q => q.quoteNumber === targetId);
+    if (idx === -1) {
+      const err = new Error(`Quotation ${targetId} not found`);
+      err.statusCode = 404;
+      throw err;
+    }
+    const cur = db.quotations[idx];
+    const next = {
+      ...cur,
+      paymentVerified: isVerified,
+      verifiedAt: isVerified ? now : null,
+      verifiedNote: cleanNote !== undefined ? cleanNote : (cur.verifiedNote || ''),
+      ...(cleanMode ? { paymentMode: cleanMode } : {}),
+      ...(cleanStatus ? { paymentStatus: cleanStatus } : {})
+    };
+    db.quotations[idx] = next;
+    updated = next;
+  } else {
+    const err = new Error(`Unsupported record kind: ${targetKind}`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  saveData(db);
+  return { success: true, record: updated };
+}
+
+function getDailyCashEntries() {
+  const db = loadData();
+  return Array.isArray(db.dailyCashEntries) ? db.dailyCashEntries : [];
+}
+
+function addDailyCashEntry({ date, direction, amount, paymentMode, note } = {}) {
+  const numAmount = Number(amount);
+  if (!Number.isFinite(numAmount) || numAmount <= 0) {
+    const err = new Error('Amount must be a positive number.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanDir = String(direction || 'DEBIT').trim().toUpperCase();
+  if (cleanDir !== 'CREDIT' && cleanDir !== 'DEBIT') {
+    const err = new Error('Direction must be CREDIT or DEBIT.');
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanMode = String(paymentMode || 'CASH').trim().toUpperCase();
+  if (!['CASH', 'UPI', 'CARD', 'BANK'].includes(cleanMode)) {
+    const err = new Error(`Invalid payment mode: ${cleanMode}`);
+    err.statusCode = 400;
+    throw err;
+  }
+  const cleanDateIso = normalizeIsoDateInput(date);
+  const now = new Date().toISOString();
+  const entry = {
+    id: `csh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    dateIso: cleanDateIso,
+    direction: cleanDir, // 'CREDIT' (Money In) | 'DEBIT' (Cash Out / Refund / Expense / Change)
+    amount: Number(numAmount.toFixed(2)),
+    paymentMode: cleanMode,
+    note: String(note || '').trim().slice(0, 240),
+    createdAt: now
+  };
+  const db = loadData();
+  db.dailyCashEntries = Array.isArray(db.dailyCashEntries) ? db.dailyCashEntries : [];
+  db.dailyCashEntries.unshift(entry);
+  saveData(db);
+  return { success: true, entry, entries: db.dailyCashEntries };
+}
+
+function deleteDailyCashEntry(id) {
+  const targetId = String(id || '').trim();
+  if (!targetId) {
+    const err = new Error('Entry id is required');
+    err.statusCode = 400;
+    throw err;
+  }
+  const db = loadData();
+  const list = Array.isArray(db.dailyCashEntries) ? db.dailyCashEntries : [];
+  db.dailyCashEntries = list.filter(e => e.id !== targetId);
+  saveData(db);
+  return { success: true, entries: db.dailyCashEntries };
+}
+
 module.exports = {
   loadData,
   saveData,
@@ -4295,6 +4476,10 @@ module.exports = {
   applyEncryptedBackup,
   runYearlyArchive,
   searchArchives,
+  updateSaleVerification,
+  getDailyCashEntries,
+  addDailyCashEntry,
+  deleteDailyCashEntry,
   DATA_DIR,
   BACKUPS_DIR,
   PREVIOUS_LISTS_FILE

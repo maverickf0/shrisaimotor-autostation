@@ -90,6 +90,10 @@ const {
   applyEncryptedBackup,
   runYearlyArchive,
   searchArchives,
+  updateSaleVerification,
+  getDailyCashEntries,
+  addDailyCashEntry,
+  deleteDailyCashEntry,
   BACKUPS_DIR
 } = require('./dataStore.cjs');
 
@@ -1216,6 +1220,33 @@ const server = http.createServer(async (req, res) => {
       db.settings.uploadTemplates = list.filter(t => t.id !== targetId);
       saveData(db);
       return sendJSON(res, 200, { success: true, templates: db.settings.uploadTemplates });
+    }
+
+    // Daily Sales Verification & Cash Debit/Credit Ledger
+    if (pathname === '/api/daily-sales/verify' && method === 'POST') {
+      const raw = await parseBody(req);
+      const body = parseJsonBody(raw);
+      const result = updateSaleVerification(body);
+      return sendJSON(res, 200, result);
+    }
+
+    if (pathname === '/api/daily-cash-entries' && method === 'GET') {
+      return sendJSON(res, 200, { success: true, entries: getDailyCashEntries() });
+    }
+
+    if (pathname === '/api/daily-cash-entries' && method === 'POST') {
+      const raw = await parseBody(req);
+      const body = parseJsonBody(raw);
+      const result = addDailyCashEntry(body);
+      return sendJSON(res, 200, result);
+    }
+
+    if (pathname === '/api/daily-cash-entries' && method === 'DELETE') {
+      const raw = await parseBody(req);
+      const body = raw.length ? parseJsonBody(raw) : {};
+      const targetId = String(body.id || (parsedUrl.query && parsedUrl.query.id) || '').trim();
+      const result = deleteDailyCashEntry(targetId);
+      return sendJSON(res, 200, result);
     }
 
     // Network Info for Tablet / Mobile Counter Mode (Wi-Fi LAN URLs)

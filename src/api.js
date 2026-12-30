@@ -942,3 +942,31 @@ export async function deleteUploadTemplateApi(id) {
   }, 'Failed to delete upload template');
 }
 
+export async function verifySaleEntryApi(payload) {
+  return requestJson(`${API_BASE}/daily-sales/verify`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }, 'Failed to update payment review status');
+}
+
+export async function fetchDailyCashEntriesApi() {
+  return requestJson(`${API_BASE}/daily-cash-entries`, {}, 'Failed to load debit/credit entries');
+}
+
+export async function addDailyCashEntryApi(payload) {
+  return requestJson(`${API_BASE}/daily-cash-entries`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  }, 'Failed to save debit/credit entry');
+}
+
+export async function deleteDailyCashEntryApi(id) {
+  return requestJson(`${API_BASE}/daily-cash-entries?id=${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id })
+  }, 'Failed to delete debit/credit entry');
+}
+

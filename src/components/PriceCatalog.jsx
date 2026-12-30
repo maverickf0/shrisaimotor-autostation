@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { 
   Search, Copy, Check, Edit3, Plus, FileSpreadsheet, 
-  ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight,
+  ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, ChevronDown, ChevronUp,
   X, Star, Printer, Sliders, Trash2, Columns, ShieldCheck,
   ArrowRight, CornerDownRight, Tag, Layers, MapPin, FolderKanban, GitFork
 } from 'lucide-react';
@@ -66,6 +66,7 @@ export default function PriceCatalog({
   const [selectedCodes, setSelectedCodes] = useState(new Set());
   const [isExporting, setIsExporting] = useState(false);
   const [addedItemCode, setAddedItemCode] = useState(null);
+  const [showFacetFilters, setShowFacetFilters] = useState(true);
 
   // Modals
   const [brandAssignTarget, setBrandAssignTarget] = useState(null);
@@ -80,6 +81,24 @@ export default function PriceCatalog({
   const localSearchRef = useRef(null);
   const searchRef = searchInputRef || localSearchRef;
   const tableScrollRef = useRef(null);
+  const autoCollapsedRef = useRef(false);
+  const scrollLockRef = useRef(false);
+
+  const handleTableScroll = (e) => {
+    if (scrollLockRef.current) return;
+    const top = e.currentTarget.scrollTop;
+    if (top > 48 && showFacetFilters) {
+      scrollLockRef.current = true;
+      autoCollapsedRef.current = true;
+      setShowFacetFilters(false);
+      setTimeout(() => { scrollLockRef.current = false; }, 220);
+    } else if (top <= 4 && !showFacetFilters && autoCollapsedRef.current) {
+      scrollLockRef.current = true;
+      autoCollapsedRef.current = false;
+      setShowFacetFilters(true);
+      setTimeout(() => { scrollLockRef.current = false; }, 220);
+    }
+  };
 
   const isOwner = role === 'OWNER';
 
@@ -428,13 +447,13 @@ export default function PriceCatalog({
   };
 
   return (
-    <div className="space-y-4 pb-16">
+    <div className="flex-1 flex flex-col gap-3 min-h-0 print:block print:h-auto print:space-y-4">
       
-      {/* Search, Filter & Brand Strip */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3.5">
+      {/* Fixed Top Header + Search, Filter & Brand Card (never overlaps table header) */}
+      <div className="shrink-0 bg-white border border-slate-200/90 rounded-2xl p-3.5 sm:p-4 shadow-sm space-y-2.5 print:static print:shadow-none">
         
         {/* Row 1: Mode Switcher (Store Regular Items vs Master Supplier Catalog) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-100">
           
           <div className="bg-slate-100 p-1 rounded-xl flex items-center gap-1 w-full sm:w-auto">
             <button
@@ -472,6 +491,37 @@ export default function PriceCatalog({
           </div>
 
           <div className="flex items-center gap-2 text-xs flex-wrap">
+            {(() => {
+              const activeFacetCount =
+                (selectedCategory !== 'ALL' ? 1 : 0) +
+                (selectedBrand !== 'ALL' ? 1 : 0) +
+                (profitFilter !== 'ALL' ? 1 : 0);
+              return (
+                <button
+                  type="button"
+                  onClick={() => {
+                    autoCollapsedRef.current = false;
+                    setShowFacetFilters(v => !v);
+                  }}
+                  aria-expanded={showFacetFilters}
+                  className={`px-3 py-1.5 rounded-xl border text-xs font-bold inline-flex items-center gap-1.5 transition cursor-pointer ${
+                    activeFacetCount > 0 && !showFacetFilters
+                      ? 'bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border-indigo-300'
+                      : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200'
+                  }`}
+                  title={showFacetFilters ? 'Collapse Category, Brand & Profit filters' : 'Show Category, Brand & Profit filters'}
+                >
+                  <Sliders className="w-3.5 h-3.5" />
+                  <span>{showFacetFilters ? 'Hide Filters' : 'Filters'}</span>
+                  {activeFacetCount > 0 && (
+                    <span className="px-1.5 py-0.2 rounded-full bg-indigo-700 text-white font-mono text-[10px] font-bold">
+                      {activeFacetCount}
+                    </span>
+                  )}
+                  {showFacetFilters ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+              );
+            })()}
             {viewMode === 'REGULAR' && (
               <button
                 onClick={() => { setViewMode('ALL'); setCurrentPage(1); }}
@@ -485,6 +535,8 @@ export default function PriceCatalog({
 
         </div>
 
+        {showFacetFilters && (
+        <div className="space-y-2.5">
         {/* Row 2a: Category Hierarchy Filter Bar (Batteries -> Exide/Amaron, Tyres -> BKT/MRF, etc.) */}
         <div className="flex items-center gap-1.5 flex-wrap pt-0.5 text-xs">
           <div className="flex items-center gap-1 text-slate-500 font-bold pr-1">
@@ -582,6 +634,8 @@ export default function PriceCatalog({
               </button>
             ))}
           </div>
+        )}
+        </div>
         )}
 
         {/* Row 3: Search Box (supports New & Old SKU!) + Global Action Buttons */}
@@ -730,7 +784,7 @@ export default function PriceCatalog({
 
       {/* Bulk Selection Notification Bar */}
       {selectedCodes.size > 0 && (
-        <div className="bg-slate-900 text-white px-5 py-3 rounded-xl shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs animate-pop">
+        <div className="shrink-0 bg-slate-900 text-white px-5 py-3 rounded-xl shadow-lg flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 text-xs animate-pop">
           <div className="flex items-center gap-3 flex-wrap">
             <span className="bg-blue-600 text-white px-2.5 py-1 rounded-md font-mono font-bold">
               {selectedCodes.size.toLocaleString('en-IN')} Selected
@@ -822,10 +876,10 @@ export default function PriceCatalog({
       )}
 
       {/* Main Table Container with Mouse-Friendly Horizontal Scroll Controls */}
-      <div className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-xs">
+      <div className="flex-1 flex flex-col min-h-0 bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-xs print:block print:overflow-visible">
         
         {/* Top Table Mouse Scroll Controls */}
-        <div className="px-4 py-2 bg-slate-50/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+        <div className="shrink-0 px-4 py-2 bg-slate-50/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
           <div className="flex items-center gap-2 font-semibold flex-wrap">
             <span className={`px-2 py-0.5 rounded font-bold ${viewMode === 'REGULAR' ? 'bg-amber-100 text-amber-900' : 'bg-blue-100 text-blue-900'}`}>
               {viewMode === 'REGULAR' ? 'Store Regular List' : 'Master Supplier Catalog'}
@@ -913,8 +967,12 @@ export default function PriceCatalog({
           </div>
         )}
 
-        {/* High-Visibility Horizontal Scroll Table Area */}
-        <div ref={tableScrollRef} className="overflow-auto max-h-[calc(100vh-210px)] custom-h-scroll print:overflow-visible print:max-h-none">
+        {/* High-Visibility Horizontal Scroll Table Area (Single vertical scroll container — thead NEVER hides behind filters!) */}
+        <div
+          ref={tableScrollRef}
+          onScroll={handleTableScroll}
+          className="flex-1 min-h-0 overflow-auto custom-h-scroll print:overflow-visible print:max-h-none"
+        >
           <table className="w-full text-left border-collapse">
             
             <thead className="sticky top-0 z-10 bg-slate-100 shadow-[0_1px_0_0_#e2e8f0] print:static print:shadow-none">
@@ -1375,7 +1433,7 @@ export default function PriceCatalog({
 
         {/* Unimported search matches banner */}
         {unimportedMatches.length > 0 && (
-          <div className="bg-amber-50/40 border-t border-amber-200/80 p-3 sm:p-4">
+          <div className="shrink-0 bg-amber-50/40 border-t border-amber-200/80 p-3 sm:p-4 max-h-40 overflow-y-auto">
             <div className="flex items-center justify-between mb-2">
               <span className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
                 <CornerDownRight className="w-3.5 h-3.5 text-amber-600" />
@@ -1419,7 +1477,7 @@ export default function PriceCatalog({
         )}
 
         {/* Pagination Bar */}
-        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600 font-medium">
+        <div className="shrink-0 px-5 py-2.5 bg-slate-50 border-t border-slate-200/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-600 font-medium">
           <div className="flex items-center gap-3">
             <span>
               Showing <strong className="font-mono text-slate-900">{filteredItems.length === 0 ? 0 : startIndex + 1}</strong> to <strong className="font-mono text-slate-900">{Math.min(startIndex + pageSize, filteredItems.length)}</strong> of <strong className="font-mono text-slate-900">{filteredItems.length.toLocaleString('en-IN')}</strong> parts

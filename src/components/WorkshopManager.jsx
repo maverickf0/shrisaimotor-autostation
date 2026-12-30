@@ -162,11 +162,11 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
   });
 
   return (
-    <div className="space-y-5 pb-16 print:pb-0">
-      <div className="space-y-5 print:hidden">
+    <div className="flex-1 flex flex-col min-h-0 print:block print:pb-0">
+      <div className="flex-1 flex flex-col gap-3 min-h-0 print:hidden">
       
-      {/* Module Header Bar */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+      {/* Module Header Bar (fixed above table scroll — never hides table header!) */}
+      <div className="shrink-0 bg-white border border-zinc-200/90 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 print:static print:shadow-none">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white flex items-center justify-center shadow-xs">
             <Wrench className="w-5 h-5 text-sky-400" />
@@ -201,7 +201,7 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
       </div>
 
       {/* Search & Status Filters */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+      <div className="shrink-0 bg-white border border-zinc-200/80 rounded-2xl p-3.5 sm:p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
         <div className="relative w-full sm:w-96">
           <Search className="w-4 h-4 absolute left-3 top-2.5 text-zinc-400" />
           <input
@@ -231,8 +231,8 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
       </div>
 
       {/* Job Cards Table */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs">
-        <div className="overflow-auto max-h-[calc(100vh-220px)] print:overflow-visible print:max-h-none">
+      <div className="flex-1 flex flex-col min-h-0 bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs">
+        <div className="flex-1 min-h-0 overflow-auto print:overflow-visible print:max-h-none">
           <table className="w-full text-left border-collapse text-xs">
             <thead className="sticky top-0 z-10 bg-zinc-50 shadow-[0_1px_0_0_#e4e4e7] print:static print:shadow-none">
               <tr className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 font-semibold uppercase tracking-wider text-[11px]">

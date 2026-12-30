@@ -108,6 +108,7 @@ export default function BillingManager({
   onCatalogUpdated,
   incomingConvertedBill = null,
   onClearIncomingBill,
+  onCloseIncomingBillPreview,
   incomingPhotoBill = null,
   onClearIncomingPhotoBill
 }) {
@@ -153,6 +154,15 @@ export default function BillingManager({
   const [regularImportTarget, setRegularImportTarget] = useState(null);
   const [editingInvoiceNumber, setEditingInvoiceNumber] = useState(null); // null = create new, string = edit existing
   const [activePrintInvoice, setActivePrintInvoice] = useState(null);
+  const openedFromExternalRef = useRef(false);
+
+  const closeActivePrintInvoice = () => {
+    setActivePrintInvoice(null);
+    if (openedFromExternalRef.current) {
+      openedFromExternalRef.current = false;
+      if (onCloseIncomingBillPreview) onCloseIncomingBillPreview();
+    }
+  };
   const [invoiceToDelete, setInvoiceToDelete] = useState(null);
 
   // Estimate / Bill Form State
@@ -208,6 +218,7 @@ export default function BillingManager({
   useEffect(() => {
     if (!incomingConvertedBill?.invoice) return;
     loadInvoices();
+    openedFromExternalRef.current = true;
     setActivePrintInvoice(incomingConvertedBill.invoice);
     if (onClearIncomingBill) onClearIncomingBill();
   }, [incomingConvertedBill]);
@@ -922,11 +933,11 @@ export default function BillingManager({
   const masterTrackedCount = invoices.filter(isInvMasterTracked).length;
 
   return (
-    <div className="space-y-5 pb-16 print:pb-0">
-      <div className={`space-y-5 ${activePrintInvoice ? 'print:hidden' : ''}`}>
+    <div className="flex-1 flex flex-col min-h-0 print:block print:h-auto print:pb-0">
+      <div className={`flex-1 flex flex-col gap-3 min-h-0 print:block ${activePrintInvoice ? 'print:hidden' : ''}`}>
 
-      {/* Module Header Bar */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 print:hidden">
+      {/* Module Header Bar (fixed above table scroll — never hides table header!) */}
+      <div className="shrink-0 bg-white border border-zinc-200/90 rounded-2xl p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 print:hidden">
         <div className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white flex items-center justify-center shadow-xs">
             <Receipt className="w-5 h-5" />
@@ -993,7 +1004,7 @@ export default function BillingManager({
       </div>
 
       {/* Filter & Search Strip */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 print:hidden">
+      <div className="shrink-0 bg-white border border-zinc-200/80 rounded-2xl p-3.5 sm:p-4 shadow-xs flex flex-col sm:flex-row items-center justify-between gap-3 print:hidden">
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto flex-1">
           <div className="bg-zinc-100 p-1 rounded-xl inline-flex items-center gap-1 text-xs font-bold flex-wrap">
             {[
@@ -1049,9 +1060,9 @@ export default function BillingManager({
         </div>
       </div>
 
-      {/* Estimates & Bills Table */}
-      <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs print:hidden">
-        <div className="overflow-auto max-h-[calc(100vh-220px)] print:overflow-visible print:max-h-none">
+      {/* Estimates & Bills Table (single vertical scroll container — thead always visible!) */}
+      <div className="flex-1 flex flex-col min-h-0 bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs print:hidden">
+        <div className="flex-1 min-h-0 overflow-auto print:overflow-visible print:max-h-none">
           <table className="w-full text-left border-collapse text-xs">
             <thead className="sticky top-0 z-10 bg-zinc-50 shadow-[0_1px_0_0_#e4e4e7] print:static print:shadow-none">
               <tr className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 font-semibold uppercase tracking-wider text-[11px]">
@@ -2096,7 +2107,7 @@ export default function BillingManager({
         const isEst = isDocEstimate(activePrintInvoice);
         const showBank = (activePrintInvoice.includeBankDetails !== false) && hasBankConfigured;
         return (
-          <div {...backdropCloseProps(() => setActivePrintInvoice(null))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print-modal-root">
+          <div {...backdropCloseProps(closeActivePrintInvoice)} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print-modal-root">
             <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh] print-modal-card">
               <div className="no-print px-6 py-3 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
                 <span className="font-bold text-zinc-900 text-xs flex items-center gap-2">
@@ -2112,6 +2123,7 @@ export default function BillingManager({
                     <button
                       onClick={() => {
                         const target = activePrintInvoice;
+                        openedFromExternalRef.current = false;
                         setActivePrintInvoice(null);
                         openEditInvoice(target);
                       }}
@@ -2133,7 +2145,7 @@ export default function BillingManager({
                     <Printer className="w-3.5 h-3.5" /> Print Preview
                   </button>
                   <button
-                    onClick={() => setActivePrintInvoice(null)}
+                    onClick={closeActivePrintInvoice}
                     className="text-zinc-400 hover:text-zinc-700 p-1 cursor-pointer"
                   >
                     <X className="w-4 h-4" />

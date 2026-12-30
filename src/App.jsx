@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { 
   Boxes, FileText, History, UploadCloud, RefreshCw, AlertCircle,
   Building2, Calculator, Receipt, BatteryCharging, Wrench, Settings, Download, X,
-  ChevronRight, ChevronLeft, Menu, Search, Camera, Tablet
+  ChevronRight, ChevronLeft, Menu, Search, Camera, Tablet, IndianRupee
 } from 'lucide-react';
 
 import { 
@@ -33,6 +33,15 @@ import BatteryTracker from './components/BatteryTracker';
 import WorkshopManager from './components/WorkshopManager';
 import SettingsDrawer from './components/SettingsDrawer';
 import PhotoToBillModal from './components/PhotoToBillModal';
+import DailySalesView from './components/DailySalesView';
+import { formatExactCurrency } from './utils/pricing';
+import {
+  toLocalIsoDate,
+  loadSavedIncludeTypes,
+  saveIncludeTypes,
+  normalizeLedgerEntries,
+  computeLedgerSummary
+} from './utils/salesLedger';
 
 const EMPTY_OBJ = {};
 const EMPTY_ARR = [];
@@ -43,12 +52,19 @@ const MemoQuoteSlip = React.memo(QuoteSlip);
 const MemoBillingManager = React.memo(BillingManager);
 const MemoBatteryTracker = React.memo(BatteryTracker);
 const MemoWorkshopManager = React.memo(WorkshopManager);
+const MemoDailySalesView = React.memo(DailySalesView);
 
 export default function App() {
   // Station Hub Modules: 'spares', 'quotes', 'billing', 'battery', 'workshop'
   const [stationModule, setStationModule] = useState('spares');
   const [visitedModules, setVisitedModules] = useState(() => ({ spares: true }));
   const [batterySubView, setBatterySubView] = useState('register'); // 'register' | 'calculator' | 'claims'
+  const [salesIncludeTypes, setSalesIncludeTypes] = useState(() => loadSavedIncludeTypes());
+
+  const handleChangeSalesIncludeTypes = useCallback((nextTypes) => {
+    setSalesIncludeTypes(nextTypes);
+    saveIncludeTypes(nextTypes);
+  }, []);
 
   const activateModule = useCallback((mod) => {
     setVisitedModules(prev => (prev[mod] ? prev : { ...prev, [mod]: true }));
@@ -99,6 +115,7 @@ export default function App() {
 
   const searchInputRef = useRef(null);
   const hasLoadedOnceRef = useRef(false);
+  const returnModuleAfterBillRef = useRef(null);
 
   useEffect(() => {
     loadData();
@@ -163,8 +180,9 @@ export default function App() {
   const handleRoleChange = (newRole) => {
     setUserRole(newRole);
     localStorage.setItem('shrisaimotor_userRole', newRole);
-    if (newRole === 'WORKER' && activeTab === 'history') {
-      setActiveTab('catalog');
+    if (newRole === 'WORKER') {
+      if (activeTab === 'history') setActiveTab('catalog');
+      if (stationModule === 'sales') activateModule('spares');
     }
   };
 
@@ -321,10 +339,23 @@ export default function App() {
   }, [activateModule]);
 
   const handleConvertedToBill = useCallback((invoice) => {
+    returnModuleAfterBillRef.current = null;
     loadData();
     setIncomingConvertedBill({ invoice, nonce: Date.now() });
     activateModule('billing');
   }, [loadData, activateModule]);
+
+  const handleOpenInvoiceFromSales = useCallback((invoice) => {
+    returnModuleAfterBillRef.current = 'sales';
+    setIncomingConvertedBill({ invoice, nonce: Date.now() });
+    activateModule('billing');
+  }, [activateModule]);
+
+  const handleBillPreviewClosed = useCallback(() => {
+    const target = returnModuleAfterBillRef.current;
+    returnModuleAfterBillRef.current = null;
+    if (target) activateModule(target);
+  }, [activateModule]);
 
   const handleOpenEditItem = useCallback((item) => setEditingItem(item), []);
   const handleOpenBulkEdit = useCallback((codes) => setBulkEditCodes(codes), []);
@@ -343,10 +374,30 @@ export default function App() {
   const productsObj = data?.products || EMPTY_OBJ;
   const customBrandsArr = data?.customBrands || EMPTY_ARR;
   const historyArr = data?.history || EMPTY_ARR;
+  const invoicesArr = data?.invoices || EMPTY_ARR;
+  const batterySalesArr = data?.batterySales || EMPTY_ARR;
+  const quotationsArr = data?.quotations || EMPTY_ARR;
+  const dailyCashEntriesArr = data?.dailyCashEntries || EMPTY_ARR;
   const settingsObj = data?.settings;
 
   const productsCount = useMemo(() => Object.keys(productsObj).length, [productsObj]);
   const isOwner = userRole === 'OWNER';
+
+  const todaySalesSummary = useMemo(() => {
+    if (!isOwner) return null;
+    const todayIso = toLocalIsoDate();
+    const entries = normalizeLedgerEntries({
+      invoices: invoicesArr,
+      batterySales: batterySalesArr,
+      quotations: quotationsArr
+    });
+    return computeLedgerSummary(entries, {
+      includeTypes: salesIncludeTypes,
+      fromIso: todayIso,
+      toIso: todayIso,
+      cashEntries: dailyCashEntriesArr
+    });
+  }, [isOwner, invoicesArr, batterySalesArr, quotationsArr, dailyCashEntriesArr, salesIncludeTypes]);
 
   const storeName = settingsObj?.storeName || 'SHRISAIMOTOR';
   const branchName = settingsObj?.branchName || 'Main Auto Spares Branch';
@@ -453,7 +504,12 @@ export default function App() {
           keyHint: 'F6',
           active: stationModule === 'quotes',
           onClick: () => activateModule('quotes')
-        }
+        },
+        ...(isOwner ? [{
+          label: 'Daily Sales & Review',
+          active: stationModule === 'sales',
+          onClick: () => activateModule('sales')
+        }] : [])
       ]
     },
     {
@@ -546,10 +602,12 @@ export default function App() {
     }
   ];
 
-  const currentModuleTitle = navigationItems.find(i => i.id === stationModule)?.label || 'Parts & Spares';
+  const currentModuleTitle = stationModule === 'sales'
+    ? 'Daily Sales & Review'
+    : (navigationItems.find(i => i.id === stationModule)?.label || 'Parts & Spares');
 
   return (
-    <div className="min-h-dvh flex flex-row gap-3 p-3 pb-16 print:block print:p-0 print:min-h-0 print:bg-white font-sans selection:bg-zinc-900 selection:text-white text-zinc-900">
+    <div className="h-dvh overflow-hidden flex flex-row gap-3 p-3 print:h-auto print:overflow-visible print:block print:p-0 print:min-h-0 print:bg-white font-sans selection:bg-zinc-900 selection:text-white text-zinc-900">
       
       {/* SCROLL-SAFE, ZERO-GLITCH COLLAPSIBLE ACCORDION SIDEBAR */}
       <aside
@@ -738,10 +796,10 @@ export default function App() {
       </aside>
 
       {/* MAIN FLUID CONTENT AREA */}
-      <div className={`flex-1 flex flex-col min-w-0 min-h-[calc(100dvh-24px)] gap-3 print:block print:min-h-0 ${printModalData.isOpen ? 'print:hidden' : ''}`}>
+      <div className={`flex-1 flex flex-col min-w-0 h-[calc(100dvh-24px)] gap-3 print:h-auto print:overflow-visible print:block print:min-h-0 ${printModalData.isOpen ? 'print:hidden' : ''}`}>
         
-        {/* Floating Frosted Top Header */}
-        <header className="glass-chrome border border-zinc-200 rounded-2xl sticky top-3 z-30 px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 shadow-sm print:hidden">
+        {/* Fixed Top Header Bar (scroll container lives below in <main> so nothing ever bleeds behind it) */}
+        <header className="shrink-0 bg-white border border-zinc-200 rounded-2xl z-30 px-4 sm:px-5 py-2.5 flex items-center justify-between gap-3 shadow-sm print:hidden">
           <div className="flex items-center gap-2.5 min-w-0">
             <button
               type="button"
@@ -771,6 +829,29 @@ export default function App() {
           </button>
 
           <div className="flex items-center gap-2 shrink-0">
+            {isOwner && todaySalesSummary && (
+              <button
+                type="button"
+                onClick={() => activateModule('sales')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                  stationModule === 'sales'
+                    ? 'bg-zinc-900 text-white border-zinc-900 shadow-xs'
+                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-950 border-emerald-200'
+                }`}
+                title="Open Daily Sales, Yesterday / Date Range & Cash Review"
+              >
+                <IndianRupee className={`w-3.5 h-3.5 ${stationModule === 'sales' ? 'text-emerald-300' : 'text-emerald-700'}`} aria-hidden="true" />
+                <span className="hidden sm:inline font-semibold opacity-80">Today:</span>
+                <span className="font-mono font-black">₹{formatExactCurrency(todaySalesSummary.totalSale)}</span>
+                {todaySalesSummary.unverifiedCount > 0 && (
+                  <span
+                    className={`w-2 h-2 rounded-full ${stationModule === 'sales' ? 'bg-amber-400' : 'bg-amber-500'}`}
+                    title={`${todaySalesSummary.unverifiedCount} payment(s) pending owner review`}
+                  />
+                )}
+              </button>
+            )}
+
             <span className="hidden lg:inline text-xs font-mono text-zinc-600 bg-white/70 border border-zinc-200 px-2.5 py-1 rounded-lg">
               {branchName}
             </span>
@@ -806,7 +887,18 @@ export default function App() {
           </div>
         </header>
 
-        <main className="flex-1 w-full px-1 py-1 print:p-0 min-w-0">
+        <main className={`flex-1 w-full px-0.5 print:overflow-visible print:p-0 min-w-0 ${
+          !loading && !error && (
+            (stationModule === 'spares' && activeTab === 'catalog') ||
+            stationModule === 'billing' ||
+            stationModule === 'sales' ||
+            stationModule === 'quotes' ||
+            stationModule === 'workshop' ||
+            stationModule === 'battery'
+          )
+            ? 'overflow-hidden flex flex-col pb-1'
+            : 'overflow-y-auto pb-6'
+        }`}>
           {remoteUpdate?.updateAvailable && !dismissedUpdateBanner && (
             <div className="mb-4 bg-gradient-to-r from-blue-600 to-indigo-700 text-white rounded-2xl px-5 py-3 shadow-md flex flex-col gap-2 print:hidden animate-pop">
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -906,10 +998,12 @@ export default function App() {
           {!loading && !error && (
             <>
               {/* MODULE 1: Spare Parts & Catalog (Clean 2-tab layout) */}
-              <div className={stationModule === 'spares' ? 'block space-y-4' : 'hidden print:hidden'}>
+              <div className={stationModule === 'spares'
+                ? (activeTab === 'catalog' ? 'flex-1 flex flex-col gap-3 min-h-0' : 'block space-y-4')
+                : 'hidden print:hidden'}>
                 
                 {isOwner && (
-                  <div className="flex items-center justify-between">
+                  <div className="shrink-0 flex items-center justify-between">
                     <div className="bg-white border border-zinc-200 p-1 rounded-xl inline-flex items-center gap-1 shadow-2xs">
                       <button
                         onClick={() => setActiveTab('catalog')}
@@ -967,7 +1061,7 @@ export default function App() {
 
               {/* MODULE 2: Quotation (Separate from Estimate & Billing) */}
               {visitedModules.quotes && (
-                <div className={stationModule === 'quotes' ? 'block' : 'hidden print:hidden'}>
+                <div className={stationModule === 'quotes' ? 'flex-1 flex flex-col min-h-0 print:block' : 'hidden print:hidden'}>
                   <MemoQuoteSlip
                     quoteItems={quoteItems}
                     onUpdateQty={handleUpdateQuoteQty}
@@ -985,7 +1079,7 @@ export default function App() {
 
               {/* MODULE 3: Merged Estimate & Billing */}
               {visitedModules.billing && (
-                <div className={stationModule === 'billing' ? 'block' : 'hidden print:hidden'}>
+                <div className={stationModule === 'billing' ? 'flex-1 flex flex-col min-h-0 print:block' : 'hidden print:hidden'}>
                   <MemoBillingManager
                     allProducts={productsObj}
                     branchDetails={branchDetails}
@@ -994,6 +1088,7 @@ export default function App() {
                     onCatalogUpdated={loadData}
                     incomingConvertedBill={incomingConvertedBill}
                     onClearIncomingBill={handleClearIncomingBill}
+                    onCloseIncomingBillPreview={handleBillPreviewClosed}
                     incomingPhotoBill={incomingPhotoBill}
                     onClearIncomingPhotoBill={handleClearIncomingPhotoBill}
                   />
@@ -1002,7 +1097,7 @@ export default function App() {
 
               {/* MODULE 4: Battery & Warranty */}
               {visitedModules.battery && (
-                <div className={stationModule === 'battery' ? 'block' : 'hidden print:hidden'}>
+                <div className={stationModule === 'battery' ? 'flex-1 flex flex-col min-h-0 print:block' : 'hidden print:hidden'}>
                   <MemoBatteryTracker
                     branchDetails={branchDetails}
                     allProducts={productsObj}
@@ -1019,12 +1114,30 @@ export default function App() {
 
               {/* MODULE 5: Workshop */}
               {visitedModules.workshop && (
-                <div className={stationModule === 'workshop' ? 'block' : 'hidden print:hidden'}>
+                <div className={stationModule === 'workshop' ? 'flex-1 flex flex-col min-h-0 print:block' : 'hidden print:hidden'}>
                   <MemoWorkshopManager
                     allProducts={productsObj}
                     branchDetails={branchDetails}
                     settings={settingsObj}
                     onSettingsUpdated={loadData}
+                  />
+                </div>
+              )}
+
+              {/* MODULE 6: Owner Daily Sales & Cash Review */}
+              {isOwner && visitedModules.sales && (
+                <div className={stationModule === 'sales' ? 'flex-1 flex flex-col min-h-0 print:block' : 'hidden print:hidden'}>
+                  <MemoDailySalesView
+                    invoices={invoicesArr}
+                    batterySales={batterySalesArr}
+                    quotations={quotationsArr}
+                    cashEntries={dailyCashEntriesArr}
+                    includeTypes={salesIncludeTypes}
+                    onChangeIncludeTypes={handleChangeSalesIncludeTypes}
+                    onRefreshData={loadData}
+                    onOpenInvoice={handleOpenInvoiceFromSales}
+                    onOpenBatteryTracker={() => { activateModule('battery'); setBatterySubView('register'); }}
+                    onOpenQuotations={() => activateModule('quotes')}
                   />
                 </div>
               )}
