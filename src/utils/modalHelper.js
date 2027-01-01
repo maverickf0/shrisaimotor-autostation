@@ -14,7 +14,8 @@ const lastFocusedBeforeModal = [];
 const FOCUSABLE_FIELD_SELECTOR = [
   'input:not([disabled]):not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="file"])',
   'select:not([disabled])',
-  'textarea:not([disabled])'
+  'textarea:not([disabled])',
+  '[data-ssm-select-trigger="1"]:not([disabled])'
 ].join(', ');
 
 const isElementVisible = (el) => {
@@ -68,6 +69,37 @@ export function advanceFormFocus(target, containerOverride = null) {
     return true;
   }
   return false;
+}
+
+export function retreatFormFocus(target, containerOverride = null) {
+  if (!target) return false;
+  const modalRoot = target.closest('[data-ssm-modal="1"]');
+  const formRoot = target.closest('form') || target.closest('[data-ssm-form-nav="1"]');
+  const container = containerOverride || formRoot || modalRoot;
+  if (!container) return false;
+
+  const fields = getContainerFocusableFields(container);
+  let curIdx = fields.indexOf(target);
+  let prevEl = null;
+  if (curIdx > 0) {
+    prevEl = fields[curIdx - 1];
+  } else if (curIdx === -1) {
+    // Support stepping back from non-text controls like buttons (CASH/UPI/Save) or checkboxes
+    const before = fields.filter(
+      (f) => f !== target && (f.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    );
+    if (before.length > 0) prevEl = before[before.length - 1];
+  }
+  if (!prevEl) return false;
+
+  prevEl.focus();
+  if (prevEl.tagName === 'INPUT' && typeof prevEl.setSelectionRange === 'function' && prevEl.type !== 'number' && prevEl.type !== 'checkbox') {
+    try {
+      const len = prevEl.value.length;
+      prevEl.setSelectionRange(len, len);
+    } catch (_) {}
+  }
+  return true;
 }
 
 function ensureGlobalModalListeners() {

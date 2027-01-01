@@ -22,7 +22,7 @@ const DEFAULT_WORKSHOP_MODELS = [
   'Maruti Swift / Dzire'
 ];
 
-export default function WorkshopManager({ allProducts = {}, branchDetails = {}, settings = {}, onSettingsUpdated }) {
+export default function WorkshopManager({ allProducts = {}, branchDetails = {}, settings = {}, onSettingsUpdated, quickCreateNonce = 0 }) {
   const vehicleModelOptions = Array.isArray(settings?.vehicleModels) && settings.vehicleModels.length > 0
     ? settings.vehicleModels
     : DEFAULT_WORKSHOP_MODELS;
@@ -60,6 +60,14 @@ export default function WorkshopManager({ allProducts = {}, branchDetails = {}, 
   useEffect(() => {
     loadJobCards();
   }, []);
+
+  useEffect(() => {
+    if (!quickCreateNonce) return;
+    if (!showNewModal) {
+      resetForm();
+      setShowNewModal(true);
+    }
+  }, [quickCreateNonce]);
 
   const loadJobCards = async () => {
     setLoading(true);

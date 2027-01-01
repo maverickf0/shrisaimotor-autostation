@@ -6,7 +6,7 @@ import {
 import ConfirmModal from './ConfirmModal';
 import LocationField from './LocationField';
 import PricingRulePicker from './PricingRulePicker';
-import { backdropCloseProps } from '../utils/modalHelper';
+import { backdropCloseProps, retreatFormFocus } from '../utils/modalHelper';
 import { updateGlobalSettings } from '../api';
 import { getProductCategoriesList, getStockLocationsList, resolveBrandCategory } from '../utils/categories';
 import {
@@ -169,47 +169,47 @@ export default function ItemPriceModal({
   };
 
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 animate-pop">
-      <div className="bg-white rounded-3xl shadow-elevated border border-slate-200/80 w-full max-w-3xl overflow-hidden flex flex-col max-h-[92vh]">
+    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex flex-col w-screen h-dvh pb-14 bg-zinc-100 overflow-hidden animate-pop">
+      <div className="flex-1 min-h-0 flex flex-col w-full bg-white overflow-hidden">
         
         {/* Header */}
-        <div className="bg-zinc-900 px-8 py-5 flex items-start justify-between text-white border-b border-zinc-800">
-          <div>
+        <div className="shrink-0 bg-zinc-900 px-5 sm:px-6 py-3 flex items-center justify-between gap-4 text-white border-b border-zinc-800">
+          <div className="min-w-0">
             <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-mono text-sm bg-zinc-800 border border-zinc-700 px-3 py-1 rounded-xl font-bold text-white tracking-wide shadow-xs">
+              <span className="font-mono text-sm bg-zinc-800 border border-zinc-700 px-2.5 py-0.5 rounded-lg font-bold text-white tracking-wide shadow-xs">
                 {partCodeInput.trim().toUpperCase()}
               </span>
               {parsedOldSkus.length > 0 && (
-                <span className="text-xs bg-amber-950/80 text-amber-300 font-mono font-bold px-2.5 py-1 rounded-lg border border-amber-700">
+                <span className="text-[11px] bg-amber-950/80 text-amber-300 font-mono font-bold px-2 py-0.5 rounded-lg border border-amber-700">
                   Old SKU: {parsedOldSkus.join(', ')}
                 </span>
               )}
-              <span className="text-xs bg-emerald-950/80 text-emerald-400 font-bold px-2.5 py-1 rounded-lg border border-emerald-800">
+              <span className="text-[11px] bg-emerald-950/80 text-emerald-400 font-bold px-2 py-0.5 rounded-lg border border-emerald-800">
                 GST {gst}
               </span>
-              <span className="text-xs bg-blue-950/80 text-blue-300 font-semibold px-2.5 py-1 rounded-lg border border-blue-800">
+              <span className="text-[11px] bg-blue-950/80 text-blue-300 font-semibold px-2 py-0.5 rounded-lg border border-blue-800">
                 Brand: {resolvedBrand}
               </span>
               {location.trim() && (
-                <span className="text-xs bg-rose-950/80 text-rose-200 font-semibold px-2.5 py-1 rounded-lg border border-rose-700 flex items-center gap-1">
+                <span className="text-[11px] bg-rose-950/80 text-rose-200 font-semibold px-2 py-0.5 rounded-lg border border-rose-700 flex items-center gap-1">
                   <MapPin className="w-3 h-3" /> {location.trim()}
                 </span>
               )}
             </div>
-            <h2 className="text-lg font-bold text-white mt-2 leading-snug">
+            <h2 className="text-base font-bold text-white mt-1 leading-snug truncate">
               {description || item.description}
             </h2>
           </div>
           <button 
             onClick={onClose}
-            className="text-zinc-400 hover:text-white p-2 rounded-xl hover:bg-zinc-800 transition cursor-pointer"
+            className="text-zinc-400 hover:text-white p-2 rounded-xl hover:bg-zinc-800 transition cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex border-b border-zinc-200 px-8 bg-zinc-50 text-xs font-bold">
+        <div className="shrink-0 flex border-b border-zinc-200 px-5 sm:px-6 bg-zinc-50 text-xs font-bold">
           <button
             onClick={() => setActiveTab('pricing')}
             className={`py-3 px-4 border-b-2 flex items-center gap-2 transition cursor-pointer ${
@@ -233,12 +233,37 @@ export default function ItemPriceModal({
         </div>
 
         {/* Content */}
-        <div className="p-6 sm:p-8 overflow-y-auto space-y-5">
+        <div className="flex-1 min-h-0 p-5 sm:p-6 overflow-y-auto bg-zinc-50/40">
           {activeTab === 'pricing' ? (
-            <form onSubmit={(e) => { e.preventDefault(); setShowConfirmModal(true); }} className="space-y-5">
-              
-              {/* SKU, Old SKU, Brand Dropdown, GST & HSN */}
-              <div className="bg-slate-50 border border-slate-200/90 rounded-2xl p-4.5 space-y-4">
+            <form
+              onSubmit={(e) => { e.preventDefault(); setShowConfirmModal(true); }}
+              onKeyDown={(e) => {
+                if (e.ctrlKey && e.key === 'Enter') {
+                  e.preventDefault();
+                  setShowConfirmModal(true);
+                  return;
+                }
+                if (e.key === 'Backspace' && !e.defaultPrevented && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                  const tag = e.target?.tagName;
+                  const type = String(e.target?.type || '').toLowerCase();
+                  const isEmptyText =
+                    (tag === 'INPUT' || tag === 'TEXTAREA') &&
+                    !['checkbox', 'radio', 'button', 'submit', 'file'].includes(type) &&
+                    String(e.target.value || '') === '';
+                  const isNonText = tag === 'SELECT' || tag === 'BUTTON' || type === 'checkbox' || type === 'radio';
+                  if (isEmptyText || isNonText) {
+                    if (retreatFormFocus(e.target, e.currentTarget)) {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }
+                  }
+                }
+              }}
+              className="w-full space-y-5"
+            >
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* LEFT COLUMN: SKU, Old SKU, Brand Dropdown, GST & HSN */}
+              <div className="lg:col-span-6 bg-white border border-slate-200/90 rounded-2xl p-5 shadow-2xs space-y-4">
                 <div className="flex items-center gap-2 border-b border-slate-200/80 pb-2">
                   <PercentCircle className="w-4 h-4 text-blue-600" />
                   <span className="text-xs font-bold text-slate-900 uppercase tracking-wider">
@@ -425,7 +450,8 @@ export default function ItemPriceModal({
                 )}
               </div>
 
-              {/* Editable NDP, Auto TIP, Editable MRP */}
+              {/* RIGHT COLUMN: Editable NDP, Auto TIP, Editable MRP + Selling Price Rule */}
+              <div className="lg:col-span-6 space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                 <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3.5 space-y-1.5">
                   <label className="font-bold text-slate-600 uppercase tracking-wider block text-[11px]">
@@ -635,9 +661,11 @@ export default function ItemPriceModal({
                   )}
                 </div>
               )}
+              </div>
+              </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex items-center justify-between pt-3 border-t border-zinc-200">
                 {currentOverride ? (
                   <button
                     type="button"

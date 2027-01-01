@@ -58,6 +58,7 @@ function closeSplashAndShowMain() {
     splashWindow = null;
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
+    if (!mainWindow.isMaximized()) mainWindow.maximize();
     if (!mainWindow.isVisible()) mainWindow.show();
     mainWindow.focus();
   }

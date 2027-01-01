@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   BatteryCharging, Plus, Search, ShieldCheck, User, Phone, X, Tag, RefreshCw,
   FileCheck2, ShieldAlert, Printer, Edit3, FileSpreadsheet, ArrowUp, ArrowDown,
-  Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, ChevronRight, Archive, FileText, Package, ArrowRightLeft, UploadCloud
+  Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, ChevronLeft, ChevronRight, Archive, FileText, Package, ArrowRightLeft, UploadCloud
 } from 'lucide-react';
 import {
   fetchBatterySalesApi,
@@ -22,7 +22,7 @@ import ExideClaimSheet from './ExideClaimSheet';
 import CustomSelectField from './CustomSelectField';
 import ExcelImportModal from './ExcelImportModal';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
-import { backdropCloseProps } from '../utils/modalHelper';
+import { backdropCloseProps, advanceFormFocus, retreatFormFocus } from '../utils/modalHelper';
 import { formatTypedDate } from '../utils/dateHelper';
 
 const DEFAULT_VEHICLE_TYPES = [
@@ -845,10 +845,13 @@ function ChalanOtherItemsSection({
   onUpdateItem,
   onPickOption,
   onRemoveItem,
-  onRegisterItemProduct
+  onRegisterItemProduct,
+  onHideEmpty,
+  compact = false
 }) {
   return (
-    <div className="space-y-2.5 border-t border-zinc-100 pt-3">
+    <div className={compact ? 'space-y-2.5' : 'space-y-2.5 border-t border-zinc-100 pt-3'}>
+      {!compact && (
       <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-3.5 py-2.5">
         <div className="flex items-center gap-2 min-w-0">
           <div className="w-7 h-7 rounded-lg bg-indigo-100 text-indigo-700 flex items-center justify-center shrink-0">
@@ -896,8 +899,19 @@ function ChalanOtherItemsSection({
           >
             <Plus className="w-3 h-3" /> Add Item
           </button>
+          {items.length === 0 && typeof onHideEmpty === 'function' && (
+            <button
+              type="button"
+              onClick={onHideEmpty}
+              className="px-2 py-1 text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 rounded-lg text-[11px] font-bold cursor-pointer"
+              title="Hide Other Items"
+            >
+              Hide
+            </button>
+          )}
         </div>
       </div>
+      )}
 
       {items.length > 0 && (
         <div className="space-y-2.5">
@@ -1171,7 +1185,8 @@ export default function BatteryTracker({
   onSubViewChange,
   onConvertedToBill,
   incomingPhotoChalan = null,
-  onClearIncomingPhotoChalan
+  onClearIncomingPhotoChalan,
+  quickCreateNonce = 0
 }) {
   const [localSubView, setLocalSubView] = useState('register'); // 'register' | 'calculator' | 'claims'
   const subView = activeSubView || localSubView;
@@ -1180,6 +1195,15 @@ export default function BatteryTracker({
     if (onSubViewChange) onSubViewChange(nextView);
   };
   const [showProrataList, setShowProrataList] = useState(false);
+  const [activeBatUnitIdx, setActiveBatUnitIdx] = useState(0);
+  const [sideModelSearch, setSideModelSearch] = useState('');
+  const [sideModelHighlightIdx, setSideModelHighlightIdx] = useState(0);
+  const [nextBatAction, setNextBatAction] = useState('save'); // 'save' | 'add' | 'other'
+  const [showOtherItemsSection, setShowOtherItemsSection] = useState(false);
+  const [showOtherTypePicker, setShowOtherTypePicker] = useState(false);
+  const [otherTypePickIdx, setOtherTypePickIdx] = useState(0);
+  const chalanFormRef = useRef(null);
+  const sideModelListRef = useRef(null);
   const [sales, setSales] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
@@ -1189,11 +1213,14 @@ export default function BatteryTracker({
   const [statusFilter, setStatusFilter] = useState('ALL');
   const [claimStatusSubFilter, setClaimStatusSubFilter] = useState('ALL'); // 'ALL' | 'PENDING' | 'APPROVED' | 'REJECTED'
   const [sortBy, setSortBy] = useState('saleDate_desc');
-  const [visibleRowLimit, setVisibleRowLimit] = useState(100);
+  const [pageSize, setPageSize] = useState(50);
+  const [currentPage, setCurrentPage] = useState(1);
+  const tableScrollRef = useRef(null);
 
   useEffect(() => {
-    setVisibleRowLimit(100);
-  }, [search, filterField, statusFilter, claimStatusSubFilter, sortBy, includeArchived]);
+    setCurrentPage(1);
+    if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0;
+  }, [search, filterField, statusFilter, claimStatusSubFilter, sortBy, includeArchived, pageSize]);
 
   // Ordered visible columns (persisted in settings.batteryChalanColumns)
   const ensureFreeProCols = (cols) => {
@@ -1410,11 +1437,32 @@ export default function BatteryTracker({
   }, [incomingPhotoChalan]);
 
   useEffect(() => {
+    if (!quickCreateNonce) return;
+    if (!showNewModal) {
+      setSubView('register');
+      setFormState(emptyForm(sales));
+      setExpandedReplUnits({});
+      setActiveBatUnitIdx(0);
+      setSideModelSearch('');
+      setNextBatAction('save');
+      setShowOtherItemsSection(false);
+      setShowOtherTypePicker(false);
+      setOtherTypePickIdx(0);
+      setShowNewModal(true);
+    }
+  }, [quickCreateNonce]);
+
+  useEffect(() => {
     if (showNewModal) {
       const t = setTimeout(() => {
-        if (chalanNumberInputRef.current) {
+        const custEl = chalanFormRef.current?.querySelector('[data-bat-customer="1"]');
+        if (custEl) {
+          custEl.focus();
+          if (typeof custEl.select === 'function') {
+            try { custEl.select(); } catch (_) {}
+          }
+        } else if (chalanNumberInputRef.current) {
           chalanNumberInputRef.current.focus();
-          if (typeof chalanNumberInputRef.current.select === 'function') chalanNumberInputRef.current.select();
         }
       }, 60);
       return () => clearTimeout(t);
@@ -2255,6 +2303,21 @@ export default function BatteryTracker({
     return () => { cancelled = true; clearTimeout(timer); };
   }, [search, includeArchived]);
 
+  // Pre-index products by upper-cased partCode once (avoids O(sales * products) scan on load)
+  const productsByUpperCode = useMemo(() => {
+    const map = new Map();
+    if (!allProducts) return map;
+    for (const [k, p] of Object.entries(allProducts)) {
+      if (!p) continue;
+      map.set(String(k).trim().toUpperCase(), p);
+      if (p.partCode) {
+        const pc = String(p.partCode).trim().toUpperCase();
+        if (!map.has(pc)) map.set(pc, p);
+      }
+    }
+    return map;
+  }, [allProducts]);
+
   const enrichSalesList = (list) => {
     const todayObj = new Date();
     return (list || []).map(s => {
@@ -2279,7 +2342,7 @@ export default function BatteryTracker({
           };
         }
         const modelKey = String(u.batteryModel || '').trim().toUpperCase();
-        const catProd = allProducts?.[u.batteryModel] || allProducts?.[modelKey] || Object.values(allProducts || {}).find(p => String(p?.partCode || '').trim().toUpperCase() === modelKey);
+        const catProd = allProducts?.[u.batteryModel] || productsByUpperCode.get(modelKey);
         const liveMrp = Number(catProd?.mrp || u.mrp || u.paidAmount || 0);
         const pw = parseWarrantyString(u.warranty);
         const liveEval = evaluateBatteryWarranty({
@@ -2296,19 +2359,51 @@ export default function BatteryTracker({
         });
         return { ...u, liveEval };
       });
-      return { ...s, liveBatteries, liveEval: liveBatteries[0].liveEval };
+      return { ...s, _saleDateTs: parseDmyToDateObj(s.saleDate).getTime(), liveBatteries, liveEval: liveBatteries[0].liveEval };
     });
   };
 
   const salesWithLiveStage = useMemo(
     () => enrichSalesList(sales),
-    [sales, allProducts, exideCharts]
+    [sales, allProducts, productsByUpperCode, exideCharts]
   );
 
   const archivedSalesWithLiveStage = useMemo(() => {
     const activeIds = new Set(sales.map(s => s.saleId || s.billNumber));
     return enrichSalesList(archivedSales.filter(s => !activeIds.has(s.saleId || s.billNumber)));
-  }, [archivedSales, sales, allProducts, exideCharts]);
+  }, [archivedSales, sales, allProducts, productsByUpperCode, exideCharts]);
+
+  const warrantyStats = useMemo(() => {
+    let claimed = 0;
+    let expired = 0;
+    let pending = 0;
+    let approved = 0;
+    let rejected = 0;
+    for (const s of salesWithLiveStage) {
+      const units = s.liveBatteries || [];
+      let hasClaimed = false;
+      let hasExpired = false;
+      let hasPending = false;
+      let hasApproved = false;
+      let hasRejected = false;
+      for (const u of units) {
+        if (u.status === 'CLAIMED') {
+          hasClaimed = true;
+          const st = (u.claimStatus && u.claimStatus !== 'NONE') ? u.claimStatus : 'PENDING';
+          if (st === 'PENDING') hasPending = true;
+          else if (st === 'APPROVED') hasApproved = true;
+          else if (st === 'REJECTED') hasRejected = true;
+        }
+        if (u.status === 'EXPIRED') hasExpired = true;
+      }
+      if (hasClaimed) claimed++;
+      if (hasExpired) expired++;
+      if (hasPending) pending++;
+      if (hasApproved) approved++;
+      if (hasRejected) rejected++;
+    }
+    return { claimed, expired, pending, approved, rejected };
+  }, [salesWithLiveStage]);
 
   const inProrataUnits = useMemo(() => {
     const list = [];
@@ -2408,8 +2503,8 @@ export default function BatteryTracker({
 
     return [...list].sort((a, b) => {
       if (field === 'saleDate') {
-        const da = parseDmyToDateObj(a.saleDate).getTime();
-        const db = parseDmyToDateObj(b.saleDate).getTime();
+        const da = a._saleDateTs ?? parseDmyToDateObj(a.saleDate).getTime();
+        const db = b._saleDateTs ?? parseDmyToDateObj(b.saleDate).getTime();
         return (da - db) * mult;
       }
       if (field === 'paidAmount') {
@@ -2954,100 +3049,76 @@ export default function BatteryTracker({
       {/* Main Interactive Screen Wrapper (hidden during clean chalan print, but allows ExideClaimSheet to print independently) */}
       <div className={subView === 'claims' ? 'flex-1 flex flex-col gap-3 min-h-0 print:block' : 'flex-1 flex flex-col gap-3 min-h-0 print:hidden'}>
 
-        {/* Top Module Header Bar (fixed above scroll — never hides table header!) */}
-        <div className="shrink-0 bg-white border border-zinc-200/90 rounded-2xl p-4 sm:p-5 shadow-sm flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3 print:hidden">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-xl bg-zinc-900 text-white flex items-center justify-center shadow-xs">
-              <BatteryCharging className="w-5 h-5 text-emerald-400" />
+        {/* Compact Sticky Top Module Header Bar (sidebar already switches List / Calculator / Claim Sheet) */}
+        <div className="shrink-0 bg-white border border-zinc-200/90 rounded-2xl px-4 py-2.5 shadow-sm flex flex-wrap items-center justify-between gap-2.5 print:hidden">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-8 h-8 rounded-xl bg-zinc-900 text-white flex items-center justify-center shadow-xs shrink-0">
+              <BatteryCharging className="w-4 h-4 text-emerald-400" />
             </div>
-            <div>
-              <h2 className="text-base sm:text-lg font-bold text-zinc-900">
-                Battery Chalan & Pro-Rata Warranty Register
+            <div className="min-w-0">
+              <h2 className="text-sm sm:text-base font-extrabold text-zinc-900 leading-tight truncate">
+                {subView === 'calculator'
+                  ? 'Pro-Rata Warranty Calculator'
+                  : subView === 'claims'
+                    ? 'Exide Claim Sheet'
+                    : 'Battery Chalan Register'}
               </h2>
-              <p className="text-xs text-zinc-500">
-                Manual date chalan register, custom field order, prorate calculator, printable chalan & selected-field Excel export
+              <p className="text-[11px] text-zinc-500 truncate hidden sm:block">
+                {subView === 'calculator'
+                  ? 'Step-chart warranty & payable calculator'
+                  : subView === 'claims'
+                    ? 'Claim tracking & printable Exide sheets'
+                    : `${sales.length.toLocaleString('en-IN')} chalans • Manual date, warranty & Excel export`}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 w-full lg:w-auto justify-end">
-            <div className="inline-flex bg-zinc-100 p-1 rounded-xl border border-zinc-200/70 text-xs">
+          {subView === 'register' && (
+            <div className="flex flex-wrap items-center gap-1.5 justify-end">
               <button
                 type="button"
-                onClick={() => setSubView('register')}
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition ${
-                  subView === 'register' ? 'bg-zinc-900 text-white shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
-                }`}
+                onClick={() => setShowFieldsConfigModal(true)}
+                className="px-2.5 py-1.5 bg-white hover:bg-zinc-50 text-zinc-800 border border-zinc-300 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                Battery Chalan List
+                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
+                <span>Fields ({visibleColumnDefs.length})</span>
               </button>
+
               <button
                 type="button"
-                onClick={() => setSubView('calculator')}
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition flex items-center gap-1.5 ${
-                  subView === 'calculator' ? 'bg-blue-600 text-white shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
-                }`}
+                disabled={isExporting}
+                onClick={handleExportSelectedExcel}
+                className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
               >
-                <Calculator className="w-3.5 h-3.5" /> Pro-Rata Calculator
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                <span>{isExporting ? 'Exporting...' : 'Export Excel'}</span>
               </button>
+
               <button
                 type="button"
-                onClick={() => setSubView('claims')}
-                className={`px-3 py-1.5 rounded-lg font-bold cursor-pointer transition flex items-center gap-1.5 ${
-                  subView === 'claims' ? 'bg-red-700 text-white shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
-                }`}
+                onClick={() => setShowImportModal(true)}
+                className="px-2.5 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
               >
-                <FileCheck2 className="w-3.5 h-3.5" /> Exide Claim Sheet
+                <UploadCloud className="w-3.5 h-3.5 text-blue-600" />
+                <span>Import Excel</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => { setFormState(emptyForm(sales)); setExpandedReplUnits({}); setShowNewModal(true); }}
+                className="px-3.5 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>New Battery Chalan</span>
               </button>
             </div>
-
-            {subView === 'register' && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setShowFieldsConfigModal(true)}
-                  className="px-3 py-2 bg-white hover:bg-zinc-50 text-zinc-800 border border-zinc-300 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Fields Order ({visibleColumnDefs.length})</span>
-                </button>
-
-                <button
-                  type="button"
-                  disabled={isExporting}
-                  onClick={handleExportSelectedExcel}
-                  className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>{isExporting ? 'Exporting...' : 'Export Excel (Selected Fields)'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowImportModal(true)}
-                  className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-900 border border-blue-200 rounded-xl text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                >
-                  <UploadCloud className="w-3.5 h-3.5 text-blue-600" />
-                  <span>Import Excel</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => { setFormState(emptyForm(sales)); setExpandedReplUnits({}); setShowNewModal(true); }}
-                  className="px-4 py-2 bg-zinc-900 hover:bg-zinc-800 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow-xs cursor-pointer"
-                >
-                  <Plus className="w-4 h-4" />
-                  <span>New Battery Chalan</span>
-                </button>
-              </>
-            )}
-          </div>
+          )}
         </div>
 
         {/* SUBVIEW 1: EXIDE PRO-RATA WARRANTY CALCULATOR */}
         {subView === 'calculator' && (
           <div className="flex-1 min-h-0 overflow-y-auto pr-0.5 print:overflow-visible">
-          <div className="bg-white border border-zinc-200/90 rounded-3xl p-6 shadow-xs space-y-5 max-w-5xl mx-auto">
+          <div className="bg-white border border-zinc-200/90 rounded-3xl p-6 shadow-xs space-y-5 w-full">
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-100">
               <div>
                 <h3 className="text-base font-extrabold text-zinc-900 flex items-center gap-2">
@@ -3297,255 +3368,279 @@ export default function BatteryTracker({
           </div>
         )}
 
-        {/* SUBVIEW 2: BATTERY CHALAN REGISTER */}
-        {subView === 'register' && (
-          <div className="flex-1 min-h-0 overflow-y-auto space-y-4 pr-0.5 pb-6 print:overflow-visible print:p-0">
-            {/* Compact Pro-Rata Alert Banner (#12: evaluates each battery unit separately) */}
-            {inProrataUnits.length > 0 && (
-              <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-2.5 space-y-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-extrabold text-amber-950 flex items-center gap-1.5">
-                    <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
-                    <span>
-                      Pro-Rata Duration Alert: <strong>{inProrataUnits.length}</strong> {inProrataUnits.length === 1 ? 'battery is' : 'batteries are'} currently in Pro-Rata Period
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => setShowProrataList(v => !v)}
-                      className="px-2.5 py-1 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 font-bold rounded-lg cursor-pointer"
-                    >
-                      {showProrataList ? 'Hide Details' : 'View List'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setStatusFilter(statusFilter === 'IN_PRORATA' ? 'ALL' : 'IN_PRORATA')}
-                      className="px-3 py-1 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg cursor-pointer"
-                    >
-                      {statusFilter === 'IN_PRORATA' ? 'Show All Chalans' : `Filter In Pro-Rata (${inProrataNowSales.length})`}
-                    </button>
-                  </div>
-                </div>
-                {showProrataList && (
-                  <div className="flex flex-wrap gap-1.5 pt-2 border-t border-amber-200 max-h-32 overflow-y-auto">
-                    {inProrataUnits.map(({ sale: s, unit: u }) => (
+        {/* SUBVIEW 2: BATTERY CHALAN REGISTER (Sticky compact header + fast pagination) */}
+        {subView === 'register' && (() => {
+          const totalFiltered = filteredAndSortedSales.length;
+          const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+          const safePage = Math.min(Math.max(1, currentPage), totalPages);
+          const startIdx = (safePage - 1) * pageSize;
+          const endIdx = Math.min(startIdx + pageSize, totalFiltered);
+          const pagedSales = filteredAndSortedSales.slice(startIdx, endIdx);
+
+          const goToPage = (p) => {
+            const next = Math.min(Math.max(1, p), totalPages);
+            setCurrentPage(next);
+            if (tableScrollRef.current) tableScrollRef.current.scrollTop = 0;
+          };
+
+          const pageButtons = [];
+          if (totalPages <= 7) {
+            for (let i = 1; i <= totalPages; i++) pageButtons.push(i);
+          } else {
+            pageButtons.push(1);
+            if (safePage > 3) pageButtons.push('...');
+            const winStart = Math.max(2, safePage - 1);
+            const winEnd = Math.min(totalPages - 1, safePage + 1);
+            for (let i = winStart; i <= winEnd; i++) pageButtons.push(i);
+            if (safePage < totalPages - 2) pageButtons.push('...');
+            pageButtons.push(totalPages);
+          }
+
+          return (
+          <div className="flex-1 min-h-0 flex flex-col gap-2 print:block">
+            {/* Sticky Compact Controls Block (Pro-Rata Alert + Status Pills + Search/Filter Bar) */}
+            <div className="shrink-0 space-y-2 print:hidden">
+              {inProrataUnits.length > 0 && (
+                <div className="bg-amber-50 border border-amber-300 rounded-xl px-3 py-1.5 space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-amber-950 flex items-center gap-1.5">
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>
+                        <strong>{inProrataUnits.length}</strong> {inProrataUnits.length === 1 ? 'battery' : 'batteries'} currently in Pro-Rata
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <button
-                        key={u.unitId || `${s.saleId}_${u.serialNumber}`}
                         type="button"
-                        onClick={() => handleOpenCalculatorForSale(s, u)}
-                        className="px-2 py-0.5 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg text-[11px] font-semibold text-amber-950 cursor-pointer"
-                        title="Open Pro-Rata Claim Calculator for this battery"
+                        onClick={() => setShowProrataList(v => !v)}
+                        className="px-2 py-0.5 bg-white hover:bg-amber-100 text-amber-950 border border-amber-300 font-bold rounded-lg text-[11px] cursor-pointer"
                       >
-                        {s.customerName || 'Walk-in'} ({u.batteryModel} · #{u.serialNumber} · Mo {u.liveEval.runningMonth} · {u.liveEval.discountPct}% off → Pay ₹{formatRs(u.liveEval.customerPayable)})
+                        {showProrataList ? 'Hide' : 'View List'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setStatusFilter(statusFilter === 'IN_PRORATA' ? 'ALL' : 'IN_PRORATA')}
+                        className="px-2.5 py-0.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg text-[11px] cursor-pointer"
+                      >
+                        {statusFilter === 'IN_PRORATA' ? 'Show All' : `Filter (${inProrataNowSales.length})`}
+                      </button>
+                    </div>
+                  </div>
+                  {showProrataList && (
+                    <div className="flex flex-wrap gap-1.5 pt-1.5 border-t border-amber-200 max-h-28 overflow-y-auto">
+                      {inProrataUnits.map(({ sale: s, unit: u }) => (
+                        <button
+                          key={u.unitId || `${s.saleId}_${u.serialNumber}`}
+                          type="button"
+                          onClick={() => handleOpenCalculatorForSale(s, u)}
+                          className="px-2 py-0.5 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg text-[11px] font-semibold text-amber-950 cursor-pointer"
+                          title="Open Pro-Rata Claim Calculator for this battery"
+                        >
+                          {s.customerName || 'Walk-in'} ({u.batteryModel} · #{u.serialNumber} · Mo {u.liveEval.runningMonth} · {u.liveEval.discountPct}% off → Pay ₹{formatRs(u.liveEval.customerPayable)})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Compact Single-Row Status Filter Pills + Search/Filter/Order Bar */}
+              <div className="bg-white border border-zinc-200/90 rounded-2xl p-2.5 shadow-2xs space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { id: 'ALL', label: 'All Chalans', count: sales.length, activeClass: 'bg-zinc-900 text-white border-zinc-900' },
+                      { id: 'IN_FREE', label: 'Free Period', count: inFreeNowCount, activeClass: 'bg-emerald-700 text-white border-emerald-700' },
+                      { id: 'IN_PRORATA', label: 'Pro-Rata Now', count: inProrataNowSales.length, activeClass: 'bg-amber-600 text-white border-amber-600' },
+                      { id: 'CLAIMED', label: 'Claimed', count: warrantyStats.claimed, activeClass: 'bg-amber-900 text-white border-amber-900' },
+                      { id: 'EXPIRED', label: 'Expired', count: warrantyStats.expired, activeClass: 'bg-zinc-700 text-white border-zinc-700' }
+                    ].map(pill => (
+                      <button
+                        key={pill.id}
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter(pill.id);
+                          if (pill.id !== 'CLAIMED') setClaimStatusSubFilter('ALL');
+                        }}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl border text-[11px] font-bold cursor-pointer transition ${
+                          statusFilter === pill.id ? pill.activeClass : 'bg-zinc-50 border-zinc-200 text-zinc-700 hover:bg-zinc-100'
+                        }`}
+                      >
+                        <span>{pill.label}</span>
+                        <span className={`font-mono px-1.5 py-0.2 rounded-md text-[10px] font-black ${
+                          statusFilter === pill.id ? 'bg-white/20 text-white' : 'bg-white text-zinc-900 border border-zinc-200/80'
+                        }`}>
+                          {pill.count.toLocaleString('en-IN')}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+
+                  {statusFilter === 'CLAIMED' && (
+                    <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                      {[
+                        { id: 'ALL', label: 'All', cnt: warrantyStats.claimed },
+                        { id: 'PENDING', label: 'Pending', cnt: warrantyStats.pending },
+                        { id: 'APPROVED', label: 'Approved', cnt: warrantyStats.approved },
+                        { id: 'REJECTED', label: 'Rejected', cnt: warrantyStats.rejected }
+                      ].map(st => (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setClaimStatusSubFilter(st.id)}
+                          className={`px-2 py-0.5 rounded-lg font-bold border transition cursor-pointer ${
+                            claimStatusSubFilter === st.id
+                              ? 'bg-zinc-900 text-white border-zinc-900'
+                              : 'bg-amber-50 hover:bg-amber-100 text-amber-950 border-amber-200'
+                          }`}
+                        >
+                          {st.label} ({st.cnt})
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Search + Filter Field + Order By + Archive */}
+                <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2">
+                  <div className="flex items-center gap-1.5 bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-1.5 text-xs shrink-0">
+                    <span className="font-bold text-zinc-500 text-[10px] uppercase whitespace-nowrap">Field:</span>
+                    <select
+                      value={filterField}
+                      onChange={(e) => setFilterField(e.target.value)}
+                      className="font-bold text-zinc-900 bg-transparent focus:outline-none cursor-pointer text-xs"
+                    >
+                      <option value="ALL">All Fields</option>
+                      {CHALAN_FIELDS.map(f => (
+                        <option key={f.key} value={f.key}>{f.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="relative flex-1 min-w-0">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder={
+                        filterField === 'ALL'
+                          ? 'Search Bill #, Chalan #, Date, Name, Mobile, Model, Serial #...'
+                          : `Filter by ${CHALAN_FIELDS.find(f => f.key === filterField)?.label || filterField}...`
+                      }
+                      className="w-full bg-zinc-50 focus:bg-white border border-zinc-200 rounded-xl pl-8 pr-7 py-1.5 text-xs font-medium text-zinc-900 focus:outline-none focus:border-zinc-900"
+                    />
+                    {search && (
+                      <button onClick={() => setSearch('')} className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer">
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 bg-zinc-50 border border-zinc-200 rounded-xl px-2.5 py-1.5 text-xs shrink-0">
+                    <span className="font-bold text-zinc-500 text-[10px] uppercase whitespace-nowrap">Sort:</span>
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value)}
+                      className="font-bold text-zinc-900 bg-transparent focus:outline-none cursor-pointer text-xs"
+                    >
+                      <option value="saleDate_desc">Sale Date (Newest)</option>
+                      <option value="saleDate_asc">Sale Date (Oldest)</option>
+                      <option value="billNumber_asc">Bill Number (A-Z)</option>
+                      <option value="billNumber_desc">Bill Number (Z-A)</option>
+                      <option value="chalanNumber_asc">Chalan Number (A-Z)</option>
+                      <option value="chalanNumber_desc">Chalan Number (Z-A)</option>
+                      <option value="customerName_asc">Name (A-Z)</option>
+                      <option value="batteryModel_asc">Battery Model (A-Z)</option>
+                      <option value="batteryFitment_asc">Battery Fitment (A-Z)</option>
+                      <option value="vehicleType_asc">Vehicle Type (A-Z)</option>
+                      <option value="vehicleModel_asc">Vehicle Model (A-Z)</option>
+                      <option value="paidAmount_desc">Paid Amount (High-Low)</option>
+                      <option value="paidAmount_asc">Paid Amount (Low-High)</option>
+                    </select>
+                  </div>
+
+                  <label
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-200 px-2.5 py-1.5 rounded-xl cursor-pointer whitespace-nowrap shrink-0"
+                    title="Include archived past financial years when searching"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={includeArchived}
+                      onChange={(e) => setIncludeArchived(e.target.checked)}
+                    />
+                    <Archive className="w-3.5 h-3.5 text-amber-700" />
+                    <span>Archive</span>
+                  </label>
+                </div>
+
+                {filterField !== 'ALL' && quickFieldFilterValues.length > 0 && (
+                  <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                    <span className="font-bold text-zinc-500">Quick Picks ({CHALAN_FIELDS.find(f => f.key === filterField)?.label}):</span>
+                    {quickFieldFilterValues.map(val => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setSearch(search === val ? '' : val)}
+                        className={`px-2 py-0.5 rounded-lg border font-semibold cursor-pointer transition ${
+                          search.toLowerCase() === val.toLowerCase()
+                            ? 'bg-zinc-900 text-white border-zinc-900'
+                            : 'bg-white hover:bg-zinc-100 text-zinc-700 border-zinc-300'
+                        }`}
+                      >
+                        {val}
                       </button>
                     ))}
                   </div>
                 )}
               </div>
-            )}
 
-            {/* Status & Live Warranty Period Filter Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              {[
-                { id: 'ALL', label: 'Total Chalans', count: sales.length, activeClass: 'bg-zinc-900 text-white border-zinc-900' },
-                { id: 'IN_FREE', label: 'In Free Period', count: inFreeNowCount, activeClass: 'bg-emerald-800 text-white border-emerald-800' },
-                { id: 'IN_PRORATA', label: 'In Pro-Rata Now', count: inProrataNowSales.length, activeClass: 'bg-amber-600 text-white border-amber-600' },
-                {
-                  id: 'CLAIMED',
-                  label: 'Claimed / Replaced',
-                  count: salesWithLiveStage.filter(s => (s.liveBatteries || []).some(u => u.status === 'CLAIMED')).length,
-                  activeClass: 'bg-amber-900 text-white border-amber-900'
-                },
-                {
-                  id: 'EXPIRED',
-                  label: 'Expired',
-                  count: salesWithLiveStage.filter(s => (s.liveBatteries || []).some(u => u.status === 'EXPIRED')).length,
-                  activeClass: 'bg-zinc-700 text-white border-zinc-700'
-                }
-              ].map(card => (
-                <div
-                  key={card.id}
-                  onClick={() => {
-                    setStatusFilter(card.id);
-                    if (card.id !== 'CLAIMED') setClaimStatusSubFilter('ALL');
-                  }}
-                  className={`p-3.5 rounded-2xl border cursor-pointer transition ${
-                    statusFilter === card.id ? card.activeClass : 'bg-white border-zinc-200 text-zinc-800 hover:bg-zinc-50'
-                  }`}
-                >
-                  <span className="text-[11px] font-bold uppercase tracking-wider block opacity-75">{card.label}</span>
-                  <span className="text-2xl font-black font-mono mt-0.5 block">{card.count}</span>
-                </div>
-              ))}
-            </div>
-
-            {statusFilter === 'CLAIMED' && (
-              <div className="flex flex-wrap items-center gap-2 text-xs bg-amber-50/70 border border-amber-200 rounded-2xl px-4 py-2">
-                <span className="font-bold text-amber-950 text-[11px] uppercase tracking-wider mr-1">Claim Status:</span>
-                {[
-                  { id: 'ALL', label: 'All Claimed' },
-                  { id: 'PENDING', label: 'Pending' },
-                  { id: 'APPROVED', label: 'Approved' },
-                  { id: 'REJECTED', label: 'Rejected' }
-                ].map(st => {
-                  const cnt = st.id === 'ALL'
-                    ? salesWithLiveStage.filter(s => (s.liveBatteries || []).some(u => u.status === 'CLAIMED')).length
-                    : salesWithLiveStage.filter(s => (s.liveBatteries || []).some(u => u.status === 'CLAIMED' && ((u.claimStatus && u.claimStatus !== 'NONE') ? u.claimStatus : 'PENDING') === st.id)).length;
-                  return (
+              {/* Bulk Chalan Actions Bar */}
+              {selectedSaleIds.size > 0 && (
+                <div className="bg-zinc-900 text-white px-4 py-2 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs animate-pop">
+                  <div className="flex items-center gap-2.5">
+                    <span className="bg-blue-600 px-2 py-0.5 rounded-md font-mono font-bold">
+                      {selectedSaleIds.size} Selected
+                    </span>
                     <button
-                      key={st.id}
                       type="button"
-                      onClick={() => setClaimStatusSubFilter(st.id)}
-                      className={`px-3 py-1 rounded-xl font-bold border transition cursor-pointer ${
-                        claimStatusSubFilter === st.id
-                          ? 'bg-zinc-900 text-white border-zinc-900'
-                          : 'bg-white hover:bg-zinc-50 text-zinc-700 border-zinc-200'
-                      }`}
+                      onClick={toggleSelectAllChalans}
+                      className="text-blue-300 hover:underline font-bold cursor-pointer"
                     >
-                      {st.label} ({cnt})
+                      {allFilteredChalansSelected ? 'Clear All' : `Select All ${totalFiltered}`}
                     </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Filter by Particular Field + Search + Order By Filter */}
-            <div className="space-y-2">
-              <div className="flex flex-col lg:flex-row items-stretch lg:items-center gap-2.5">
-                <div className="flex items-center gap-2 bg-white border border-zinc-200/90 rounded-xl px-3 py-2 text-xs">
-                  <span className="font-bold text-zinc-500 text-[11px] uppercase whitespace-nowrap">Filter Field:</span>
-                  <select
-                    value={filterField}
-                    onChange={(e) => setFilterField(e.target.value)}
-                    className="font-bold text-zinc-900 bg-transparent focus:outline-none cursor-pointer"
-                  >
-                    <option value="ALL">All Fields</option>
-                    {CHALAN_FIELDS.map(f => (
-                      <option key={f.key} value={f.key}>{f.label}</option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="relative flex-1">
-                  <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={search}
-                    onChange={(e) => setSearch(e.target.value)}
-                    placeholder={
-                      filterField === 'ALL'
-                        ? 'Search ALL fields: Bill #, Chalan #, Date, Name, Address, Mobile, Fitment, Model, Serial #, Warranty, Paid ₹, Repl AH/Serial...'
-                        : `Filter specifically by ${CHALAN_FIELDS.find(f => f.key === filterField)?.label || filterField}...`
-                    }
-                    className="w-full bg-white border border-zinc-200/90 rounded-xl pl-10 pr-8 py-2.5 text-xs font-medium text-zinc-900 focus:outline-none focus:border-zinc-900 shadow-2xs"
-                  />
-                  {search && (
-                    <button onClick={() => setSearch('')} className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 cursor-pointer">
-                      <X className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 bg-white border border-zinc-200/90 rounded-xl px-3 py-2 text-xs">
-                  <span className="font-bold text-zinc-500 text-[11px] uppercase whitespace-nowrap">Order By:</span>
-                  <select
-                    value={sortBy}
-                    onChange={(e) => setSortBy(e.target.value)}
-                    className="font-bold text-zinc-900 bg-transparent focus:outline-none cursor-pointer"
-                  >
-                    <option value="saleDate_desc">Sale Date (Newest)</option>
-                    <option value="saleDate_asc">Sale Date (Oldest)</option>
-                    <option value="billNumber_asc">Bill Number (A-Z)</option>
-                    <option value="billNumber_desc">Bill Number (Z-A)</option>
-                    <option value="chalanNumber_asc">Chalan Number (A-Z)</option>
-                    <option value="chalanNumber_desc">Chalan Number (Z-A)</option>
-                    <option value="customerName_asc">Name (A-Z)</option>
-                    <option value="batteryModel_asc">Battery Model (A-Z)</option>
-                    <option value="batteryFitment_asc">Battery Fitment (A-Z)</option>
-                    <option value="vehicleType_asc">Vehicle Type (A-Z)</option>
-                    <option value="vehicleModel_asc">Vehicle Model (A-Z)</option>
-                    <option value="paidAmount_desc">Paid Amount (High-Low)</option>
-                    <option value="paidAmount_asc">Paid Amount (Low-High)</option>
-                  </select>
-                </div>
-
-                <label
-                  className="inline-flex items-center gap-1.5 text-[11px] font-bold text-amber-900 bg-amber-50 border border-amber-200 px-3 py-2 rounded-xl cursor-pointer whitespace-nowrap"
-                  title="Include archived past financial years when searching"
-                >
-                  <input
-                    type="checkbox"
-                    checked={includeArchived}
-                    onChange={(e) => setIncludeArchived(e.target.checked)}
-                  />
-                  <Archive className="w-3.5 h-3.5 text-amber-700" />
-                  <span>Old Years Archive</span>
-                </label>
-              </div>
-
-              {filterField !== 'ALL' && quickFieldFilterValues.length > 0 && (
-                <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
-                  <span className="font-bold text-zinc-500">Quick Picks ({CHALAN_FIELDS.find(f => f.key === filterField)?.label}):</span>
-                  {quickFieldFilterValues.map(val => (
+                  </div>
+                  <div className="flex items-center gap-2 flex-wrap">
                     <button
-                      key={val}
                       type="button"
-                      onClick={() => setSearch(search === val ? '' : val)}
-                      className={`px-2 py-0.5 rounded-lg border font-semibold cursor-pointer transition ${
-                        search.toLowerCase() === val.toLowerCase()
-                          ? 'bg-zinc-900 text-white border-zinc-900'
-                          : 'bg-white hover:bg-zinc-100 text-zinc-700 border-zinc-300'
-                      }`}
+                      disabled={isExporting}
+                      onClick={handleBulkExportSelectedChalans}
+                      className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer"
                     >
-                      {val}
+                      <FileSpreadsheet className="w-3.5 h-3.5" /> Export Selected
                     </button>
-                  ))}
+                    <button
+                      type="button"
+                      onClick={() => setShowBulkDeleteChalansConfirm(true)}
+                      className="px-3 py-1 bg-red-600 hover:bg-red-700 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> Delete Selected
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
 
-            {/* Bulk Chalan Actions Bar */}
-            {selectedSaleIds.size > 0 && (
-              <div className="bg-zinc-900 text-white px-4 py-2.5 rounded-2xl flex flex-wrap items-center justify-between gap-2 text-xs animate-pop">
-                <div className="flex items-center gap-2.5">
-                  <span className="bg-blue-600 px-2.5 py-0.5 rounded-md font-mono font-bold">
-                    {selectedSaleIds.size} Selected
-                  </span>
-                  <button
-                    type="button"
-                    onClick={toggleSelectAllChalans}
-                    className="text-blue-300 hover:underline font-bold cursor-pointer"
-                  >
-                    {allFilteredChalansSelected ? 'Clear All' : `Select All ${filteredAndSortedSales.length}`}
-                  </button>
-                </div>
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    disabled={isExporting}
-                    onClick={handleBulkExportSelectedChalans}
-                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <FileSpreadsheet className="w-3.5 h-3.5" /> Export Selected
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setShowBulkDeleteChalansConfirm(true)}
-                    className="px-3 py-1 bg-red-600 hover:bg-red-700 rounded-lg font-bold flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" /> Delete Selected
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Dynamic Ordered Chalan Table */}
-            <div className="bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-2xs">
-              <div className="px-4 py-2 bg-zinc-50/70 border-b border-zinc-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+            {/* Dynamic Ordered Chalan Table (Sticky thead + Pinned Bottom Pagination) */}
+            <div className="flex-1 min-h-0 flex flex-col bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-2xs print:overflow-visible">
+              <div className="shrink-0 px-3.5 py-1.5 bg-zinc-50/80 border-b border-zinc-200/70 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 print:hidden">
                 <div className="flex items-center gap-2 font-semibold">
-                  <span>Showing {filteredAndSortedSales.length} chalans</span>
-                  {filteredAndSortedSales.length > 0 && (
+                  <span>
+                    {totalFiltered === 0
+                      ? '0 chalans'
+                      : `Showing ${startIdx + 1}–${endIdx} of ${totalFiltered.toLocaleString('en-IN')} chalans`}
+                  </span>
+                  {totalFiltered > 0 && (
                     <button
                       type="button"
                       onClick={toggleSelectAllChalans}
@@ -3555,13 +3650,13 @@ export default function BatteryTracker({
                     </button>
                   )}
                 </div>
-                <span className="text-[11px] text-zinc-400">Double-click any row to edit</span>
+                <span className="text-[11px] text-zinc-400">Page {safePage} / {totalPages} • Double-click row to edit</span>
               </div>
-              <div className="overflow-auto max-h-[calc(100vh-220px)] custom-h-scroll print:overflow-visible print:max-h-none">
-                <table className="w-full text-left text-xs">
+              <div ref={tableScrollRef} className="flex-1 min-h-0 overflow-auto custom-h-scroll print:overflow-visible">
+                <table className="w-full text-left text-xs ssm-zebra-table">
                   <thead className="sticky top-0 z-10 bg-zinc-50 border-b border-zinc-200/80 shadow-[0_1px_0_0_#e4e4e7] text-zinc-600 font-bold uppercase text-[11px] print:static print:shadow-none">
                     <tr>
-                      <th className="py-3 px-3 w-8 text-center">
+                      <th className="py-2.5 px-3 w-8 text-center">
                         <input
                           type="checkbox"
                           checked={allFilteredChalansSelected}
@@ -3570,11 +3665,11 @@ export default function BatteryTracker({
                         />
                       </th>
                       {visibleColumnDefs.map(col => (
-                        <th key={col.key} className="py-3 px-3.5 whitespace-nowrap">
+                        <th key={col.key} className="py-2.5 px-3.5 whitespace-nowrap">
                           {col.label}
                         </th>
                       ))}
-                      <th className="py-3 px-3.5 text-right whitespace-nowrap">Actions</th>
+                      <th className="py-2.5 px-3.5 text-right whitespace-nowrap">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-100">
@@ -3596,14 +3691,14 @@ export default function BatteryTracker({
                       </tr>
                     )}
 
-                    {!loading && filteredAndSortedSales.slice(0, visibleRowLimit).map(item => {
+                    {!loading && pagedSales.map(item => {
                       const isArchived = Boolean(item._archiveFy);
                       return (
                       <tr
                         key={`${item._archiveFy || 'active'}_${item.saleId}`}
                         onClick={() => openFullDetailsModal(item)}
                         onDoubleClick={() => { openFullDetailsModal(item); if (!isArchived) setIsEditingDetail(true); }}
-                        className={`hover:bg-blue-50/40 cursor-pointer transition group ${selectedSaleIds.has(item.saleId) ? 'bg-blue-50/60' : ''} ${isArchived ? 'bg-amber-50/25' : ''}`}
+                        className={`hover:bg-blue-100 cursor-pointer transition group ${selectedSaleIds.has(item.saleId) ? 'bg-blue-50/70' : ''} ${isArchived ? 'bg-amber-50/35' : ''}`}
                         title={isArchived ? 'Archived Chalan — click to view or print' : 'Click to view • Double-click to edit Battery Chalan directly'}
                       >
                         <td
@@ -3716,416 +3811,1034 @@ export default function BatteryTracker({
                       );
                     })}
 
-                    {!loading && filteredAndSortedSales.length > visibleRowLimit && (
-                      <tr className="bg-zinc-50 border-t border-zinc-200">
-                        <td colSpan={visibleColumnDefs.length + 2} className="py-3 px-4 text-center">
-                          <div className="inline-flex flex-wrap items-center justify-center gap-2 text-xs">
-                            <span className="text-zinc-600 font-medium">
-                              Showing <strong>{visibleRowLimit.toLocaleString('en-IN')}</strong> of <strong>{filteredAndSortedSales.length.toLocaleString('en-IN')}</strong> chalans
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setVisibleRowLimit(v => v + 100)}
-                              className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-lg cursor-pointer"
-                            >
-                              Show +100 more
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setVisibleRowLimit(filteredAndSortedSales.length)}
-                              className="px-3 py-1.5 bg-white hover:bg-zinc-100 text-zinc-800 border border-zinc-300 font-bold rounded-lg cursor-pointer"
-                            >
-                              Show all ({filteredAndSortedSales.length.toLocaleString('en-IN')})
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
                   </tbody>
                 </table>
               </div>
+
+              {/* Pinned Bottom Pagination Bar */}
+              {!loading && totalFiltered > 0 && (
+                <div className="shrink-0 px-3.5 py-2 bg-zinc-50 border-t border-zinc-200 flex flex-wrap items-center justify-between gap-2 text-xs print:hidden">
+                  <div className="flex flex-wrap items-center gap-2 text-zinc-600">
+                    <span>
+                      <strong>{startIdx + 1}–{endIdx}</strong> of <strong>{totalFiltered.toLocaleString('en-IN')}</strong>
+                    </span>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-zinc-500 ml-1">
+                      <span>Rows:</span>
+                      <select
+                        value={pageSize}
+                        onChange={(e) => setPageSize(Number(e.target.value))}
+                        className="bg-white border border-zinc-300 rounded-lg px-2 py-0.5 font-bold text-zinc-900 cursor-pointer focus:outline-none focus:border-zinc-900"
+                      >
+                        {[25, 50, 100, 200].map(sz => (
+                          <option key={sz} value={sz}>{sz}</option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  <div className="flex items-center gap-1 flex-wrap">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => goToPage(safePage - 1)}
+                      className="px-2.5 py-1 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold text-zinc-700 inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                      <span>Prev</span>
+                    </button>
+
+                    {pageButtons.map((p, idx) =>
+                      p === '...' ? (
+                        <span key={`dots_${idx}`} className="px-1.5 text-zinc-400 font-bold">…</span>
+                      ) : (
+                        <button
+                          key={p}
+                          type="button"
+                          onClick={() => goToPage(p)}
+                          className={`min-w-[28px] px-2 py-1 rounded-lg font-mono font-bold text-[11px] border cursor-pointer transition ${
+                            p === safePage
+                              ? 'bg-zinc-900 text-white border-zinc-900'
+                              : 'bg-white hover:bg-zinc-100 text-zinc-700 border-zinc-200'
+                          }`}
+                        >
+                          {p}
+                        </button>
+                      )
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => goToPage(safePage + 1)}
+                      className="px-2.5 py-1 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 disabled:opacity-40 disabled:cursor-not-allowed font-bold text-zinc-700 inline-flex items-center gap-0.5 cursor-pointer"
+                    >
+                      <span>Next</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
       </div>
 
-      {/* NEW BATTERY CHALAN MODAL (Manual Date Entry, Fitment Custom, Model List + Auto Warranty + Other Items) */}
-      {showNewModal && (
-        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/60 p-4 animate-pop print:hidden">
-          <div className="bg-white rounded-3xl shadow-elevated border border-zinc-200/90 w-full max-w-4xl overflow-hidden flex flex-col max-h-[92vh]">
-            <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50">
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-zinc-900 text-white flex items-center justify-center">
-                  <BatteryCharging className="w-4 h-4 text-emerald-400" />
-                </div>
-                <div>
-                  <h3 className="text-sm font-extrabold text-zinc-900">New Battery Chalan</h3>
-                  <p className="text-[11px] text-zinc-500">Manual date (DD/MM/YYYY), auto warranty fetch from model, fitment & replacement tracking</p>
-                </div>
-              </div>
-              <button onClick={() => setShowNewModal(false)} className="text-zinc-400 hover:text-zinc-700 p-1 rounded-lg cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+      {/* NEW BATTERY CHALAN — Full-Screen Tally-Style Workspace (Full Enter / Backspace / Arrow Accessibility) */}
+      {showNewModal && (() => {
+        const units = formState.batteries || [];
+        const safeUnitIdx = activeBatUnitIdx < units.length ? activeBatUnitIdx : 0;
+        const activeUnit = units[safeUnitIdx] || {};
+        const modelQuery = String(sideModelSearch || activeUnit.batteryModel || '').trim().toLowerCase();
+        const modelTokens = modelQuery ? modelQuery.split(/\s+/).filter(Boolean) : [];
+        const panelModelMatches = (modelTokens.length === 0
+          ? modelCatalogOptions
+          : modelCatalogOptions.filter((opt) => {
+              const hay = `${opt.name || ''} ${opt.description || ''} ${opt.brand || ''} ${opt.warranty || ''} ${opt.capacityAh || ''}`.toLowerCase();
+              return modelTokens.every((t) => hay.includes(t));
+            })
+        ).slice(0, 80);
 
-            <form onSubmit={handleRegisterBattery} className="p-6 overflow-y-auto space-y-4 text-xs">
-              {/* Row 1: Bill Number, Chalan Number, Manual Sale Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block whitespace-nowrap">Bill Number (Auto E-1..)</label>
-                  <input
-                    type="text"
-                    value={formState.billNumber}
-                    onChange={(e) => setFormState(s => ({ ...s, billNumber: e.target.value }))}
-                    placeholder="E-1"
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold text-zinc-900"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block whitespace-nowrap">Chalan Number</label>
-                  <input
-                    ref={chalanNumberInputRef}
-                    type="text"
-                    value={formState.chalanNumber}
-                    onChange={(e) => setFormState(s => ({ ...s, chalanNumber: e.target.value }))}
-                    placeholder="CH-1"
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold text-zinc-900 focus:bg-white focus:border-blue-600 focus:outline-none"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block whitespace-nowrap">Sale Date (DD/MM/YYYY) *</label>
-                  <input
-                    type="text"
-                    required
-                    value={formState.saleDate}
-                    onChange={(e) => setFormState(s => ({ ...s, saleDate: formatTypedDate(e.target.value, s.saleDate) }))}
-                    placeholder="DD/MM/YYYY"
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold text-zinc-900"
-                  />
-                </div>
-              </div>
+        const batSum = units.reduce((a, b) => a + (Number(b.paidAmount) || 0), 0);
+        const othSum = (formState.otherItems || []).reduce((a, b) => a + (Number(b.amount) || (Math.max(1, Number(b.qty) || 1) * (Number(b.rate) || 0))), 0);
 
-              {/* Row 2: Name, Mobile Number, Address */}
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-t border-zinc-100 pt-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block">Customer Name</label>
-                  <input
-                    type="text"
-                    value={formState.customerName}
-                    onChange={(e) => setFormState(s => ({ ...s, customerName: e.target.value }))}
-                    placeholder="Full name"
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-semibold text-zinc-900"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block">Mobile Number</label>
-                  <input
-                    type="text"
-                    value={formState.customerPhone}
-                    onChange={(e) => setFormState(s => ({ ...s, customerPhone: e.target.value }))}
-                    placeholder="10-digit mobile"
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-semibold text-zinc-900"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block">Address</label>
-                  <input
-                    type="text"
-                    value={formState.customerAddress}
-                    onChange={(e) => setFormState(s => ({ ...s, customerAddress: e.target.value }))}
-                    placeholder="Village / Area / City"
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-medium text-zinc-900"
-                  />
-                </div>
-              </div>
+        const scrollModelIntoView = (idx) => {
+          setTimeout(() => {
+            const btn = sideModelListRef.current?.querySelector(`[data-bat-side-item="${idx}"]`);
+            if (btn && typeof btn.scrollIntoView === 'function') {
+              btn.scrollIntoView({ block: 'nearest' });
+            }
+          }, 0);
+        };
 
-              {/* Row 3: Battery Fitment + Vehicle Type / Model / Reg # */}
-              <div className="border-t border-zinc-100 pt-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block">Battery Fitment</label>
-                  <select
-                    value={formState.batteryFitment}
-                    onChange={(e) => setFormState(s => ({ ...s, batteryFitment: e.target.value }))}
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-bold text-zinc-900"
-                  >
-                    {fitmentOptions.map(f => <option key={f} value={f}>{f}</option>)}
-                    <option value="__CUSTOM__">+ Add Custom Fitment...</option>
-                  </select>
-                  {formState.batteryFitment === '__CUSTOM__' && (
+        const pickModelFromSidePanel = (opt) => {
+          handleSelectModelOption(opt, false, safeUnitIdx);
+          setSideModelSearch('');
+          setSideModelHighlightIdx(0);
+          setTimeout(() => {
+            const serialEl = chalanFormRef.current?.querySelector(`[data-bat-serial="${safeUnitIdx}"]`);
+            if (serialEl) {
+              serialEl.focus();
+              if (typeof serialEl.select === 'function') {
+                try { serialEl.select(); } catch (_) {}
+              }
+            }
+          }, 30);
+        };
+
+        const handleChalanFormKeyDown = (e) => {
+          if (e.ctrlKey && e.key === 'Enter') {
+            e.preventDefault();
+            handleRegisterBattery(e);
+            return;
+          }
+          const tag = e.target?.tagName;
+          const type = String(e.target?.type || '').toLowerCase();
+
+          // Tally Backspace:
+          // 1. On empty Battery Model of Battery #2+, delete that empty battery card & jump to previous Battery's Model
+          // 2. On any empty input/textarea, <select>, button, or checkbox, step back to the previous field
+          if (
+            e.key === 'Backspace' &&
+            !e.defaultPrevented &&
+            !e.ctrlKey && !e.metaKey && !e.altKey
+          ) {
+            const batModelAttr = e.target?.dataset?.batModel;
+            if (batModelAttr !== undefined && String(e.target.value || '') === '') {
+              const uIdx = Number(batModelAttr);
+              const u = units[uIdx];
+              const wTrim = String(u?.warranty || '').trim();
+              const isEmptyUnit = u &&
+                !String(u.batteryModel || '').trim() &&
+                !String(u.serialNumber || '').trim() &&
+                !String(u.paidAmount || '').trim() &&
+                (!wTrim || wTrim === '45F + 20P');
+              if (uIdx > 0 && units.length > 1 && isEmptyUnit) {
+                e.preventDefault();
+                e.stopPropagation();
+                const prevIdx = uIdx - 1;
+                setFormState(s => ({ ...s, batteries: s.batteries.filter((_, i) => i !== uIdx) }));
+                setActiveBatUnitIdx(prevIdx);
+                setSideModelSearch('');
+                setTimeout(() => {
+                  const prevEl = chalanFormRef.current?.querySelector(`[data-bat-model="${prevIdx}"]`);
+                  if (prevEl) {
+                    prevEl.focus();
+                    try {
+                      const len = prevEl.value.length;
+                      prevEl.setSelectionRange(len, len);
+                    } catch (_) {}
+                  }
+                }, 20);
+                return;
+              }
+            }
+
+            const isEmptyText =
+              (tag === 'INPUT' || tag === 'TEXTAREA') &&
+              !['checkbox', 'radio', 'button', 'submit', 'file'].includes(type) &&
+              String(e.target.value || '') === '';
+            const isNonText = tag === 'SELECT' || tag === 'BUTTON' || type === 'checkbox' || type === 'radio';
+
+            if (isEmptyText || isNonText) {
+              const moved = retreatFormFocus(e.target, chalanFormRef.current);
+              if (moved) {
+                e.preventDefault();
+                e.stopPropagation();
+                return;
+              }
+            }
+            return;
+          }
+
+          if (e.key !== 'Enter' || e.defaultPrevented || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+          if (type === 'submit' || tag === 'BUTTON') return;
+
+          // After the last battery's Paid Amount, jump straight to the single Save Battery Chalan button
+          const batPaidAttr = e.target?.dataset?.batPaid;
+          if (batPaidAttr !== undefined && Number(batPaidAttr) === units.length - 1) {
+            const saveBtn = chalanFormRef.current?.querySelector('[data-bat-save-btn="1"]');
+            if (saveBtn) {
+              e.preventDefault();
+              e.stopPropagation();
+              saveBtn.focus();
+              return;
+            }
+          }
+
+          if (advanceFormFocus(e.target, chalanFormRef.current)) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        };
+
+        return (
+          <div
+            data-ssm-modal="1"
+            role="dialog"
+            aria-modal="true"
+            aria-label="New Battery Chalan"
+            className="fixed inset-0 z-50 bg-zinc-100 flex flex-col w-screen h-dvh pb-14 overflow-hidden print:hidden"
+            ref={(el) => {
+              if (el) el.__ssmEscapeClose = () => setShowNewModal(false);
+            }}
+          >
+            {/* Wrap ENTIRE modal (header inputs + left form + right browser) so Enter/Backspace flow from Chalan # -> Save */}
+            <form
+              ref={chalanFormRef}
+              onSubmit={handleRegisterBattery}
+              onKeyDown={handleChalanFormKeyDown}
+              className="flex-1 min-h-0 flex flex-col overflow-hidden text-xs"
+            >
+              {/* Compact Full-Width Dark Header Bar */}
+              <div className="shrink-0 bg-zinc-900 text-white px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-8 h-8 rounded-lg bg-emerald-500 text-zinc-950 flex items-center justify-center shrink-0">
+                    <BatteryCharging className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-extrabold leading-tight truncate">New Battery Chalan</h3>
+                    <p className="text-[11px] text-zinc-400 hidden sm:block">
+                      <kbd className="px-1 bg-zinc-800 border border-zinc-700 rounded font-mono text-[10px] text-zinc-200">Enter</kbd> next field •{' '}
+                      <kbd className="px-1 bg-zinc-800 border border-zinc-700 rounded font-mono text-[10px] text-zinc-200">Backspace</kbd> (empty) previous / delete card •{' '}
+                      <kbd className="px-1 bg-zinc-800 border border-zinc-700 rounded font-mono text-[10px] text-zinc-200">↑/↓ + Enter</kbd> pick model •{' '}
+                      <kbd className="px-1 bg-zinc-800 border border-zinc-700 rounded font-mono text-[10px] text-zinc-200">Ctrl+Enter</kbd> save
+                    </p>
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-zinc-400 font-semibold whitespace-nowrap">Bill #:</span>
+                    <input
+                      type="text"
+                      value={formState.billNumber}
+                      onChange={(e) => setFormState(s => ({ ...s, billNumber: e.target.value }))}
+                      placeholder="E-1"
+                      className="w-24 px-2.5 py-1 bg-zinc-800 border border-zinc-700 rounded-lg font-mono font-bold text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-zinc-400 font-semibold whitespace-nowrap">Chalan #:</span>
+                    <input
+                      ref={chalanNumberInputRef}
+                      type="text"
+                      value={formState.chalanNumber}
+                      onChange={(e) => setFormState(s => ({ ...s, chalanNumber: e.target.value }))}
+                      placeholder="CH-1"
+                      className="w-24 px-2.5 py-1 bg-zinc-800 border border-zinc-700 rounded-lg font-mono font-bold text-white focus:outline-none focus:border-emerald-400"
+                    />
+                  </label>
+                  <label className="flex items-center gap-1.5">
+                    <span className="text-zinc-400 font-semibold whitespace-nowrap">Date:</span>
                     <input
                       type="text"
                       required
-                      placeholder="Type custom fitment (e.g. Harvester)"
-                      value={formState.customFitmentInput}
-                      onChange={(e) => setFormState(s => ({ ...s, customFitmentInput: e.target.value }))}
-                      className="mt-1.5 w-full bg-white border border-blue-400 rounded-xl px-3 py-1.5 font-semibold"
+                      value={formState.saleDate}
+                      onChange={(e) => setFormState(s => ({ ...s, saleDate: formatTypedDate(e.target.value, s.saleDate) }))}
+                      placeholder="DD/MM/YYYY"
+                      className="w-28 px-2.5 py-1 bg-zinc-800 border border-zinc-700 rounded-lg font-mono font-bold text-white focus:outline-none focus:border-emerald-400"
                     />
-                  )}
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block">Vehicle Type</label>
-                  <CustomSelectField
-                    value={formState.vehicleType || ''}
-                    onChange={(val) => setFormState(s => ({ ...s, vehicleType: val }))}
-                    options={vehicleTypeOptions}
-                    placeholder="-- Select Type --"
-                    customOptionLabel="+ Add Custom Vehicle Type..."
-                    customInputPlaceholder="e.g. Combine, JCB, Harvester..."
-                    onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
-                    selectClassName="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-bold text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block">Vehicle Model</label>
-                  <CustomSelectField
-                    value={formState.vehicleModel || ''}
-                    onChange={(val) => setFormState(s => ({ ...s, vehicleModel: val }))}
-                    options={vehicleModelOptions}
-                    placeholder="-- Select Model --"
-                    customOptionLabel="+ Add Custom Vehicle Model..."
-                    customInputPlaceholder="e.g. Mahindra Novo 605, Swaraj 963..."
-                    onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
-                    selectClassName="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-bold text-zinc-900 focus:bg-white focus:border-zinc-900 focus:outline-none"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label className="font-bold text-zinc-700 block">Vehicle Reg #</label>
-                  <input
-                    type="text"
-                    placeholder="e.g. MP 12 AB 1234"
-                    value={formState.vehicleNumber || ''}
-                    onChange={(e) => setFormState(s => ({ ...s, vehicleNumber: e.target.value }))}
-                    className="w-full bg-zinc-50 border border-zinc-300 rounded-xl px-3 py-2 font-mono font-bold uppercase text-zinc-900"
-                  />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowNewModal(false)}
+                    aria-label="Close new battery chalan"
+                    className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
               </div>
 
-              {/* Row 4: Batteries Included in This Single Chalan (Add 1 or More Batteries) */}
-              <div className="space-y-3 border-t border-zinc-100 pt-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <span className="font-extrabold text-zinc-900 text-xs">
-                      Batteries in Chalan ({(formState.batteries || []).length})
-                    </span>
-                    <span className="text-[11px] text-zinc-500 ml-2">
-                      Add multiple batteries in one chalan — warranty, pro-rata &amp; claims run separately for each battery
-                    </span>
+              {/* Two-Pane Body: Left Form | Right Live Battery Model Browser */}
+              <div className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden">
+                {/* LEFT PANE */}
+                <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white">
+                  {/* Lined-Up Customer + Vehicle Strip */}
+                  <div className="shrink-0 px-4 sm:px-5 py-3 border-b border-zinc-200 bg-zinc-50/80 space-y-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-4">
+                        <label className="font-bold text-zinc-700 block mb-1 text-[11px] uppercase tracking-wider">Customer Name</label>
+                        <input
+                          type="text"
+                          data-bat-customer="1"
+                          value={formState.customerName}
+                          onChange={(e) => setFormState(s => ({ ...s, customerName: e.target.value }))}
+                          placeholder="Full name"
+                          className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-1.5 font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="font-bold text-zinc-700 block mb-1 text-[11px] uppercase tracking-wider">Mobile Number</label>
+                        <input
+                          type="text"
+                          value={formState.customerPhone}
+                          onChange={(e) => setFormState(s => ({ ...s, customerPhone: e.target.value }))}
+                          placeholder="10-digit mobile"
+                          className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-1.5 font-mono font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
+                        />
+                      </div>
+                      <div className="sm:col-span-5">
+                        <label className="font-bold text-zinc-700 block mb-1 text-[11px] uppercase tracking-wider">Address</label>
+                        <input
+                          type="text"
+                          value={formState.customerAddress}
+                          onChange={(e) => setFormState(s => ({ ...s, customerAddress: e.target.value }))}
+                          placeholder="Village / Area / City"
+                          className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-1.5 font-medium text-zinc-900 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1">
+                      <div>
+                        <label className="font-semibold text-zinc-600 block mb-1 text-[11px]">Battery Fitment</label>
+                        <CustomSelectField
+                          value={formState.batteryFitment === '__CUSTOM__' ? '' : (formState.batteryFitment || '')}
+                          onChange={(val) => setFormState(s => ({ ...s, batteryFitment: val, customFitmentInput: '' }))}
+                          options={fitmentOptions}
+                          showPlaceholder={false}
+                          placeholder="-- Select Fitment --"
+                          customOptionLabel="+ Add Custom Fitment..."
+                          customInputPlaceholder="e.g. Harvester, Combine..."
+                          onAddCustomOption={(val) => handleSaveCustomVehicleOption('batteryFitments', fitmentOptions, val)}
+                          selectClassName="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-bold text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-zinc-600 block mb-1 text-[11px]">Vehicle Type</label>
+                        <CustomSelectField
+                          value={formState.vehicleType || ''}
+                          onChange={(val) => setFormState(s => ({ ...s, vehicleType: val }))}
+                          options={vehicleTypeOptions}
+                          placeholder="-- Select Type --"
+                          customOptionLabel="+ Add Custom Vehicle Type..."
+                          customInputPlaceholder="e.g. Combine, JCB, Harvester..."
+                          onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
+                          selectClassName="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-bold text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-zinc-600 block mb-1 text-[11px]">Vehicle Model</label>
+                        <CustomSelectField
+                          value={formState.vehicleModel || ''}
+                          onChange={(val) => setFormState(s => ({ ...s, vehicleModel: val }))}
+                          options={vehicleModelOptions}
+                          placeholder="-- Select Model --"
+                          customOptionLabel="+ Add Custom Vehicle Model..."
+                          customInputPlaceholder="e.g. Mahindra Novo 605, Swaraj 963..."
+                          onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
+                          selectClassName="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-bold text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="font-semibold text-zinc-600 block mb-1 text-[11px]">Vehicle Reg #</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. MP 12 AB 1234"
+                          value={formState.vehicleNumber || ''}
+                          onChange={(e) => setFormState(s => ({ ...s, vehicleNumber: e.target.value }))}
+                          className="w-full bg-white border border-zinc-300 rounded-xl px-2.5 py-1.5 font-mono font-bold uppercase text-zinc-900 focus:outline-none focus:border-zinc-900"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setFormState(s => ({
-                      ...s,
-                      batteries: [...(s.batteries || []), emptyBatteryUnitDraft()]
-                    }))}
-                    className="px-3 py-1.5 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl text-[11px] flex items-center gap-1 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5" /> Add Battery to Chalan
-                  </button>
+
+                  {/* Scrollable Batteries + Other Items Area */}
+                  <div className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <span className="font-extrabold text-zinc-900 text-xs">
+                          Batteries in Chalan ({units.length})
+                        </span>
+                        <span className="text-[11px] text-zinc-500 ml-2">
+                          Editing <strong className="text-blue-700">Battery #{safeUnitIdx + 1}</strong> — use <kbd className="px-1 bg-zinc-100 border border-zinc-200 rounded font-mono text-[10px]">↑/↓</kbd> + <kbd className="px-1 bg-zinc-100 border border-zinc-200 rounded font-mono text-[10px]">Enter</kbd> or click →
+                        </span>
+                      </div>
+                    </div>
+
+                    {units.map((unit, uIdx) => {
+                      const isActiveUnit = safeUnitIdx === uIdx;
+                      return (
+                        <div
+                          key={uIdx}
+                          onClick={() => setActiveBatUnitIdx(uIdx)}
+                          className={`border rounded-2xl p-3.5 space-y-3 transition-colors ${
+                            isActiveUnit ? 'border-blue-400 bg-blue-50/25 shadow-2xs' : 'border-zinc-200 bg-zinc-50/60'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-mono font-extrabold text-[11px] text-blue-800 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-200">
+                              Battery #{uIdx + 1}
+                            </span>
+                            {units.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setFormState(s => ({
+                                    ...s,
+                                    batteries: s.batteries.filter((_, idx) => idx !== uIdx)
+                                  }));
+                                  if (activeBatUnitIdx >= units.length - 1) {
+                                    setActiveBatUnitIdx(Math.max(0, units.length - 2));
+                                  }
+                                }}
+                                className="text-[11px] font-bold text-red-600 hover:underline flex items-center gap-0.5 cursor-pointer"
+                              >
+                                <X className="w-3.5 h-3.5" /> Remove Battery
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                            <div className="space-y-1 lg:col-span-2">
+                              <label className="font-bold text-zinc-700 block">Battery Model (List / Custom)</label>
+                              <div className="relative">
+                                <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-2 pointer-events-none" />
+                                <input
+                                  type="text"
+                                  data-bat-model={uIdx}
+                                  value={unit.batteryModel}
+                                  onFocus={() => {
+                                    setActiveBatUnitIdx(uIdx);
+                                    setSideModelSearch('');
+                                    setSideModelHighlightIdx(0);
+                                  }}
+                                  onChange={(e) => {
+                                    setActiveBatUnitIdx(uIdx);
+                                    setSideModelSearch('');
+                                    setSideModelHighlightIdx(0);
+                                    updateFormBatteryUnit(uIdx, { batteryModel: e.target.value });
+                                  }}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'ArrowDown') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      if (panelModelMatches.length > 0) {
+                                        const next = sideModelHighlightIdx < panelModelMatches.length - 1 ? sideModelHighlightIdx + 1 : 0;
+                                        setSideModelHighlightIdx(next);
+                                        scrollModelIntoView(next);
+                                      }
+                                      return;
+                                    }
+                                    if (e.key === 'ArrowUp') {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      if (panelModelMatches.length > 0) {
+                                        const prev = sideModelHighlightIdx > 0 ? sideModelHighlightIdx - 1 : panelModelMatches.length - 1;
+                                        setSideModelHighlightIdx(prev);
+                                        scrollModelIntoView(prev);
+                                      }
+                                      return;
+                                    }
+                                    if (e.key === 'Enter' && panelModelMatches[sideModelHighlightIdx]) {
+                                      const typed = String(unit.batteryModel || '').trim();
+                                      const exactHit = typed && modelCatalogOptions.some(m => String(m.name || '').toLowerCase() === typed.toLowerCase());
+                                      if (!exactHit && (typed || !unit.serialNumber)) {
+                                        e.preventDefault();
+                                        e.stopPropagation();
+                                        pickModelFromSidePanel(panelModelMatches[sideModelHighlightIdx]);
+                                      }
+                                    }
+                                  }}
+                                  placeholder="Type model or ↑/↓ + Enter from right panel →"
+                                  className="w-full pl-8 pr-3 py-1.5 bg-white border border-zinc-300 rounded-xl font-bold text-zinc-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
+                                />
+                              </div>
+                            </div>
+
+                            <div className="space-y-1 lg:col-span-2">
+                              <label className="font-bold text-zinc-700 block">Battery Serial Number *</label>
+                              <input
+                                type="text"
+                                required
+                                data-bat-serial={uIdx}
+                                value={unit.serialNumber}
+                                onFocus={() => setActiveBatUnitIdx(uIdx)}
+                                onChange={(e) => updateFormBatteryUnit(uIdx, { serialNumber: e.target.value })}
+                                placeholder="e.g. EXD-99201"
+                                className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-1.5 font-mono font-bold uppercase text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                              />
+                            </div>
+
+                            <div className="space-y-1 lg:col-span-2">
+                              <label className="font-bold text-purple-900 block">Warranty (Fetched / Manual)</label>
+                              <input
+                                type="text"
+                                value={unit.warranty}
+                                onFocus={() => setActiveBatUnitIdx(uIdx)}
+                                onChange={(e) => updateFormBatteryUnit(uIdx, { warranty: e.target.value })}
+                                placeholder="e.g. 45F + 20P"
+                                className="w-full bg-purple-50 border border-purple-300 rounded-xl px-3 py-1.5 font-mono font-bold text-purple-950 focus:outline-none focus:border-purple-600"
+                              />
+                            </div>
+
+                            <div className="space-y-1 lg:col-span-2">
+                              <label className="font-bold text-emerald-900 block">Paid Amount (₹)</label>
+                              <input
+                                type="number"
+                                step="any"
+                                data-bat-paid={uIdx}
+                                value={unit.paidAmount}
+                                onFocus={() => setActiveBatUnitIdx(uIdx)}
+                                onChange={(e) => updateFormBatteryUnit(uIdx, { paidAmount: e.target.value })}
+                                placeholder="0"
+                                className="w-full bg-emerald-50 border border-emerald-300 rounded-xl px-3 py-1.5 font-mono font-black text-emerald-950 focus:outline-none focus:border-emerald-600"
+                              />
+                            </div>
+                          </div>
+
+                          {String(unit.batteryModel || '').trim().length >= 2 &&
+                            !modelCatalogOptions.some(m => String(m.name || '').toLowerCase() === String(unit.batteryModel || '').trim().toLowerCase()) && (
+                            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                              <label className="inline-flex items-center gap-1.5 font-semibold text-zinc-700 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(unit.saveModelToCustomList)}
+                                  onChange={(e) => updateFormBatteryUnit(uIdx, { saveModelToCustomList: e.target.checked })}
+                                />
+                                <span>Save &quot;{String(unit.batteryModel).trim()}&quot; to model list</span>
+                              </label>
+                              <button
+                                type="button"
+                                onClick={() => openBatteryProductRegistration(unit, 'create', uIdx, false)}
+                                className="px-2 py-0.5 rounded bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 font-bold cursor-pointer"
+                              >
+                                + Register in Catalog
+                              </button>
+                            </div>
+                          )}
+
+                          <div className="border-t border-zinc-200/70 pt-2">
+                            {(() => {
+                              const replOpen = isReplPanelOpen(expandedReplUnits, uIdx, unit);
+                              return (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => setExpandedReplUnits(prev => ({ ...prev, [uIdx]: !replOpen }))}
+                                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-200"
+                                  >
+                                    <Plus className={`w-3.5 h-3.5 transition-transform ${replOpen ? 'rotate-45 text-zinc-700' : ''}`} />
+                                    <span>{replOpen ? 'Hide Replacement Battery' : 'Add Replacement'}</span>
+                                  </button>
+
+                                  {replOpen && (
+                                    <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-white border border-blue-200/80 rounded-xl p-3">
+                                      <div className="space-y-1 sm:col-span-2 lg:col-span-2">
+                                        <label className="font-bold text-zinc-700 block text-[11px]">Replacement Battery Model</label>
+                                        <BatteryModelAutocomplete
+                                          compact
+                                          value={unit.replacementBatteryModel || ''}
+                                          onChangeValue={(val) => updateFormBatteryUnit(uIdx, { replacementBatteryModel: val })}
+                                          onPickOption={(opt) => {
+                                            const patch = {
+                                              replacementBatteryModel: opt.name,
+                                              ...(opt.capacityAh && !unit.replacementBatteryAh ? { replacementBatteryAh: opt.capacityAh } : {})
+                                            };
+                                            const catProd = allProducts?.[opt.name];
+                                            const p = Number(catProd?.finalPriceWithTax || catProd?.mrp || opt.mrp || opt.paidAmount || 0);
+                                            if (p > 0 && !unit.replacementBatteryAmount) patch.replacementBatteryAmount = String(p);
+                                            updateFormBatteryUnit(uIdx, patch);
+                                          }}
+                                          options={modelCatalogOptions}
+                                          placeholder="Search replacement model..."
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="font-bold text-zinc-700 block text-[11px]">Repl. AH / Spec</label>
+                                        <input
+                                          type="text"
+                                          value={unit.replacementBatteryAh}
+                                          onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatteryAh: e.target.value })}
+                                          placeholder="e.g. 88Ah"
+                                          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-zinc-900"
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="font-bold text-zinc-700 block text-[11px]">Repl. Serial #</label>
+                                        <input
+                                          type="text"
+                                          value={unit.replacementBatterySerial}
+                                          onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatterySerial: e.target.value })}
+                                          placeholder="e.g. OLD-4421"
+                                          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-bold uppercase text-zinc-900"
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="font-bold text-zinc-700 block text-[11px]">Repl. Sale Date</label>
+                                        <input
+                                          type="text"
+                                          value={unit.replacementBatterySaleDate}
+                                          onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatterySaleDate: formatTypedDate(e.target.value, unit.replacementBatterySaleDate) })}
+                                          placeholder="DD/MM/YYYY"
+                                          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-zinc-900"
+                                        />
+                                      </div>
+                                      <div className="space-y-1">
+                                        <label className="font-bold text-zinc-700 block text-[11px]">Repl. Price / Amt (₹)</label>
+                                        <input
+                                          type="number"
+                                          step="any"
+                                          value={unit.replacementBatteryAmount}
+                                          onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatteryAmount: e.target.value })}
+                                          placeholder="e.g. 1500"
+                                          className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-bold text-zinc-900"
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
+                                </>
+                              );
+                            })()}
+                          </div>
+                        </div>
+                      );
+                    })}
+
+                    {/* Added Extra Items only (no duplicate banner; add actions live cleanly in the footer below) */}
+                    {(() => {
+                      const hasOtherItems = (formState.otherItems || []).length > 0;
+                      const OTHER_PRESETS = [
+                        { id: 'inverter', label: 'Inverter', desc: 'Search catalog', preset: { category: 'Inverter', name: '' }, cls: 'bg-indigo-600 text-white border-indigo-600' },
+                        { id: 'terminals', label: 'Terminals', desc: 'Pair of terminals', preset: { name: 'Battery Terminals (Pair)', category: 'Terminal', qty: 1, rate: '' }, cls: 'bg-emerald-600 text-white border-emerald-600' },
+                        { id: 'water', label: 'Water (5L)', desc: 'Distilled water', preset: { name: 'Distilled Water (5L)', category: 'Accessory', qty: 1, rate: '' }, cls: 'bg-sky-600 text-white border-sky-600' },
+                        { id: 'custom', label: 'Custom Item', desc: 'Trolley, cable, etc.', preset: {}, cls: 'bg-zinc-900 text-white border-zinc-900' }
+                      ];
+
+                      const pickOtherPreset = (itemDef) => {
+                        setShowOtherTypePicker(false);
+                        setShowOtherItemsSection(true);
+                        handleAddOtherItem(false, itemDef.preset);
+                        setTimeout(() => {
+                          const otherWrap = chalanFormRef.current?.querySelector('[data-bat-other-items="1"]');
+                          if (!otherWrap) return;
+                          otherWrap.scrollIntoView({ block: 'nearest' });
+                          const inputs = Array.from(otherWrap.querySelectorAll('input:not([disabled])'));
+                          const start = Math.max(0, inputs.length - 6);
+                          const targetEl = itemDef.preset?.name
+                            ? (inputs.find((el, i) => i >= start && el.type === 'number' && el.step === 'any') || inputs[start])
+                            : inputs[start];
+                          if (targetEl) {
+                            targetEl.focus();
+                            if (typeof targetEl.select === 'function') {
+                              try { targetEl.select(); } catch (_) {}
+                            }
+                          }
+                        }, 50);
+                      };
+
+                      return (
+                        <div className="space-y-3 pt-1">
+                          {hasOtherItems && (
+                            <div data-bat-other-items="1" className="space-y-2">
+                              <div className="flex items-center justify-between px-0.5">
+                                <span className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-800 flex items-center gap-1.5">
+                                  <Package className="w-3.5 h-3.5" />
+                                  Extra Items ({formState.otherItems.length})
+                                </span>
+                              </div>
+                              <ChalanOtherItemsSection
+                                compact
+                                items={formState.otherItems || []}
+                                options={otherItemCatalogOptions}
+                                onAddItem={(preset) => handleAddOtherItem(false, preset)}
+                                onUpdateItem={(oIdx, patch) => handleOtherItemChange(false, oIdx, patch)}
+                                onPickOption={(oIdx, opt) => handlePickOtherItemOption(false, oIdx, opt)}
+                                onRemoveItem={(oIdx) => handleRemoveOtherItem(false, oIdx)}
+                                onRegisterItemProduct={(oIdx) => openOtherItemProductRegistration(formState.otherItems?.[oIdx], 'create', oIdx)}
+                              />
+                            </div>
+                          )}
+
+                          {/* Inline Type Picker — shown only when user clicks / selects "+ Extra Item" */}
+                          {showOtherTypePicker && (
+                            <div
+                              tabIndex={0}
+                              role="radiogroup"
+                              aria-label="Choose extra item type"
+                              data-bat-other-picker="1"
+                              onKeyDown={(e) => {
+                                if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setOtherTypePickIdx(i => (i + 1) % OTHER_PRESETS.length);
+                                  return;
+                                }
+                                if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setOtherTypePickIdx(i => (i - 1 + OTHER_PRESETS.length) % OTHER_PRESETS.length);
+                                  return;
+                                }
+                                if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  pickOtherPreset(OTHER_PRESETS[otherTypePickIdx]);
+                                  return;
+                                }
+                                if (e.key === 'Escape' || e.key === 'Backspace') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setShowOtherTypePicker(false);
+                                  setTimeout(() => {
+                                    chalanFormRef.current?.querySelector('[data-bat-save-btn="1"]')?.focus();
+                                  }, 20);
+                                }
+                              }}
+                              className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3 space-y-2.5 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                <span className="font-extrabold text-indigo-950 flex items-center gap-1.5">
+                                  <Package className="w-4 h-4 text-indigo-600" />
+                                  Choose extra item to add
+                                </span>
+                                <div className="flex items-center gap-2 text-[11px] text-indigo-700">
+                                  <span className="hidden sm:inline">
+                                    <kbd className="px-1 bg-white border border-indigo-200 rounded font-mono text-[10px]">←/→</kbd> pick •{' '}
+                                    <kbd className="px-1 bg-white border border-indigo-200 rounded font-mono text-[10px]">Enter</kbd> add
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowOtherTypePicker(false)}
+                                    className="px-1.5 py-0.5 rounded text-indigo-700 hover:bg-indigo-100 font-bold cursor-pointer"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              </div>
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                                {OTHER_PRESETS.map((opt, idx) => {
+                                  const active = otherTypePickIdx === idx;
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      tabIndex={-1}
+                                      role="radio"
+                                      aria-checked={active}
+                                      onMouseEnter={() => setOtherTypePickIdx(idx)}
+                                      onClick={() => pickOtherPreset(opt)}
+                                      className={`px-3 py-2 rounded-xl border text-left transition cursor-pointer ${
+                                        active
+                                          ? `${opt.cls} shadow-xs`
+                                          : 'bg-white border-zinc-200 text-zinc-800 hover:border-indigo-300'
+                                      }`}
+                                    >
+                                      <div className="text-xs font-extrabold">{opt.label}</div>
+                                      <div className={`text-[10px] mt-0.5 ${active ? 'opacity-85' : 'text-zinc-500'}`}>
+                                        {opt.desc}
+                                      </div>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  {/* Single Sophisticated Pinned Footer: Totals | Add Battery / Extra Item | Cancel | ONE Save Button */}
+                  <div className="shrink-0 px-4 sm:px-5 py-2.5 border-t border-zinc-200 bg-zinc-50/95 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2.5 text-xs font-mono">
+                      <span className="text-zinc-500">Batteries <strong className="text-emerald-800">₹{formatRs(batSum)}</strong></span>
+                      {(formState.otherItems || []).length > 0 && (
+                        <span className="text-zinc-500">Extra <strong className="text-indigo-800">₹{formatRs(othSum)}</strong></span>
+                      )}
+                      <span className="px-3 py-1 rounded-xl bg-white border border-zinc-300 font-black text-zinc-950 text-sm shadow-2xs">
+                        ₹{formatRs(batSum + othSum)}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+                      <button
+                        type="button"
+                        data-bat-footer-add="1"
+                        onClick={() => {
+                          const nextIdx = units.length;
+                          setFormState(s => ({
+                            ...s,
+                            batteries: [...(s.batteries || []), emptyBatteryUnitDraft()]
+                          }));
+                          setActiveBatUnitIdx(nextIdx);
+                          setSideModelSearch('');
+                          setSideModelHighlightIdx(0);
+                          setShowOtherTypePicker(false);
+                          setTimeout(() => {
+                            const el = chalanFormRef.current?.querySelector(`[data-bat-model="${nextIdx}"]`);
+                            if (el) el.focus();
+                          }, 30);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            chalanFormRef.current?.querySelector('[data-bat-footer-other="1"]')?.focus();
+                          } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.currentTarget.click();
+                          }
+                        }}
+                        className="px-3 py-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      >
+                        <Plus className="w-3.5 h-3.5" /> Battery #{units.length + 1}
+                      </button>
+
+                      <button
+                        type="button"
+                        data-bat-footer-other="1"
+                        onClick={() => {
+                          setShowOtherTypePicker(prev => {
+                            const next = !prev;
+                            if (next) {
+                              setOtherTypePickIdx(0);
+                              setTimeout(() => {
+                                const picker = chalanFormRef.current?.querySelector('[data-bat-other-picker="1"]');
+                                if (picker) {
+                                  picker.scrollIntoView({ block: 'nearest' });
+                                  picker.focus();
+                                }
+                              }, 30);
+                            }
+                            return next;
+                          });
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            chalanFormRef.current?.querySelector('[data-bat-footer-add="1"]')?.focus();
+                          } else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            chalanFormRef.current?.querySelector('[data-bat-save-btn="1"]')?.focus();
+                          } else if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            e.currentTarget.click();
+                          }
+                        }}
+                        className="px-3 py-2 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 text-xs font-bold inline-flex items-center gap-1 cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-600"
+                      >
+                        <Package className="w-3.5 h-3.5" /> Extra Item
+                      </button>
+
+                      <span className="h-5 w-px bg-zinc-300 mx-0.5 hidden sm:inline-block" aria-hidden="true" />
+
+                      <button
+                        type="button"
+                        onClick={() => setShowNewModal(false)}
+                        className="px-3.5 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 rounded-xl text-zinc-700 font-bold cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+
+                      <button
+                        type="submit"
+                        data-bat-save-btn="1"
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            chalanFormRef.current?.querySelector('[data-bat-footer-other="1"]')?.focus();
+                          } else if (e.key === 'Backspace' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            const prevPaid = chalanFormRef.current?.querySelector(`[data-bat-paid="${units.length - 1}"]`);
+                            if (prevPaid) {
+                              prevPaid.focus();
+                              if (typeof prevPaid.select === 'function') {
+                                try { prevPaid.select(); } catch (_) {}
+                              }
+                            }
+                          }
+                        }}
+                        className="px-5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-extrabold rounded-xl inline-flex items-center gap-1.5 cursor-pointer shadow-xs focus:outline-none focus:ring-2 focus:ring-blue-600 focus:ring-offset-2"
+                      >
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Save Battery Chalan</span>
+                      </button>
+                    </div>
+                  </div>
                 </div>
 
-                {(formState.batteries || []).map((unit, uIdx) => (
-                  <div key={uIdx} className="border border-zinc-200 rounded-2xl p-3.5 bg-zinc-50/60 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="font-mono font-extrabold text-[11px] text-blue-800 bg-blue-50 px-2 py-0.5 rounded-lg border border-blue-200">
-                        Battery #{uIdx + 1}
+                {/* RIGHT PANE: Tally-Style Live Battery Model Browser Side Panel */}
+                <aside
+                  aria-label="Battery Model List Browser"
+                  data-ssm-skip-enter="1"
+                  className="w-full lg:w-[380px] xl:w-[420px] shrink-0 h-[32vh] lg:h-auto min-h-0 flex flex-col bg-slate-50 border-t lg:border-t-0 lg:border-l border-zinc-300"
+                >
+                  <div className="shrink-0 p-3 bg-white border-b border-zinc-200 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-extrabold text-zinc-900 flex items-center gap-1.5">
+                        <BatteryCharging className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Battery Models</span>
+                        <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
+                          Battery #{safeUnitIdx + 1}
+                        </span>
                       </span>
-                      {(formState.batteries || []).length > 1 && (
+                      <span className="text-[11px] font-mono text-zinc-500">
+                        {panelModelMatches.length} shown
+                      </span>
+                    </div>
+
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-2 pointer-events-none" />
+                      <input
+                        type="text"
+                        data-ssm-skip-enter="1"
+                        placeholder="Filter battery model, brand, warranty, Ah..."
+                        value={sideModelSearch}
+                        onChange={(e) => {
+                          setSideModelSearch(e.target.value);
+                          setSideModelHighlightIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'ArrowDown') {
+                            e.preventDefault();
+                            if (panelModelMatches.length > 0) {
+                              const next = sideModelHighlightIdx < panelModelMatches.length - 1 ? sideModelHighlightIdx + 1 : 0;
+                              setSideModelHighlightIdx(next);
+                              scrollModelIntoView(next);
+                            }
+                          } else if (e.key === 'ArrowUp') {
+                            e.preventDefault();
+                            if (panelModelMatches.length > 0) {
+                              const prev = sideModelHighlightIdx > 0 ? sideModelHighlightIdx - 1 : panelModelMatches.length - 1;
+                              setSideModelHighlightIdx(prev);
+                              scrollModelIntoView(prev);
+                            }
+                          } else if (e.key === 'Enter' && panelModelMatches[sideModelHighlightIdx]) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            pickModelFromSidePanel(panelModelMatches[sideModelHighlightIdx]);
+                          }
+                        }}
+                        className="w-full pl-8 pr-7 py-1.5 bg-zinc-50 border border-zinc-300 rounded-lg text-xs font-medium text-zinc-900 focus:bg-white focus:outline-none focus:border-blue-600"
+                      />
+                      {sideModelSearch && (
                         <button
                           type="button"
-                          onClick={() => setFormState(s => ({
-                            ...s,
-                            batteries: s.batteries.filter((_, idx) => idx !== uIdx)
-                          }))}
-                          className="text-[11px] font-bold text-red-600 hover:underline flex items-center gap-0.5 cursor-pointer"
+                          onClick={() => setSideModelSearch('')}
+                          className="absolute right-2 top-1.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
                         >
-                          <X className="w-3.5 h-3.5" /> Remove Battery
+                          <X className="w-3.5 h-3.5" />
                         </button>
                       )}
                     </div>
+                  </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <label className="font-bold text-zinc-700 block">Battery Model (List / Custom)</label>
-                        <BatteryModelAutocomplete
-                          compact
-                          value={unit.batteryModel}
-                          onChangeValue={(val) => updateFormBatteryUnit(uIdx, { batteryModel: val })}
-                          onPickOption={(opt) => handleSelectModelOption(opt, false, uIdx)}
-                          options={modelCatalogOptions}
-                          saveToCustomList={unit.saveModelToCustomList}
-                          onToggleSaveCustom={(checked) => updateFormBatteryUnit(uIdx, { saveModelToCustomList: checked })}
-                          onRegisterProduct={() => openBatteryProductRegistration(unit, 'create', uIdx, false)}
-                        />
+                  <div ref={sideModelListRef} className="flex-1 min-h-0 overflow-y-auto divide-y divide-zinc-200/80">
+                    {panelModelMatches.length === 0 ? (
+                      <div className="p-6 text-center text-xs text-zinc-500 space-y-1.5">
+                        <p>No matching battery model found.</p>
+                        <p className="text-[11px] text-zinc-400">Type the model name on the left to add it manually.</p>
                       </div>
-
-                      <div className="space-y-1">
-                        <label className="font-bold text-zinc-700 block">Battery Serial Number *</label>
-                        <input
-                          type="text"
-                          required
-                          value={unit.serialNumber}
-                          onChange={(e) => updateFormBatteryUnit(uIdx, { serialNumber: e.target.value })}
-                          placeholder="e.g. EXD-99201"
-                          className="w-full bg-white border border-zinc-300 rounded-xl px-3 py-1.5 font-mono font-bold uppercase text-zinc-900"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div className="space-y-1">
-                        <label className="font-bold text-purple-900 block">Warranty (Fetched / Manual)</label>
-                        <input
-                          type="text"
-                          value={unit.warranty}
-                          onChange={(e) => updateFormBatteryUnit(uIdx, { warranty: e.target.value })}
-                          placeholder="e.g. 45F + 20P"
-                          className="w-full bg-purple-50 border border-purple-300 rounded-xl px-3 py-1.5 font-mono font-bold text-purple-950"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label className="font-bold text-emerald-900 block">Paid Amount (₹)</label>
-                        <input
-                          type="number"
-                          step="any"
-                          value={unit.paidAmount}
-                          onChange={(e) => updateFormBatteryUnit(uIdx, { paidAmount: e.target.value })}
-                          placeholder="0"
-                          className="w-full bg-emerald-50 border border-emerald-300 rounded-xl px-3 py-1.5 font-mono font-black text-emerald-950"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="border-t border-zinc-200/70 pt-2">
-                      {(() => {
-                        const replOpen = isReplPanelOpen(expandedReplUnits, uIdx, unit);
+                    ) : (
+                      panelModelMatches.map((opt, mIdx) => {
+                        const priceNum = Number(opt.paidAmount || opt.mrp || 0);
+                        const isHighlighted = sideModelHighlightIdx === mIdx;
                         return (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setExpandedReplUnits(prev => ({ ...prev, [uIdx]: !replOpen }))}
-                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-[11px] font-bold cursor-pointer transition bg-blue-50 hover:bg-blue-100 text-blue-800 border-blue-200"
-                            >
-                              <Plus className={`w-3.5 h-3.5 transition-transform ${replOpen ? 'rotate-45 text-zinc-700' : ''}`} />
-                              <span>{replOpen ? 'Hide Replacement Battery' : 'Add Replacement'}</span>
-                            </button>
-
-                            {replOpen && (
-                              <div className="mt-2.5 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 bg-white border border-blue-200/80 rounded-xl p-3">
-                                <div className="space-y-1 sm:col-span-2 lg:col-span-2">
-                                  <label className="font-bold text-zinc-700 block text-[11px]">Replacement Battery Model</label>
-                                  <BatteryModelAutocomplete
-                                    compact
-                                    value={unit.replacementBatteryModel || ''}
-                                    onChangeValue={(val) => updateFormBatteryUnit(uIdx, { replacementBatteryModel: val })}
-                                    onPickOption={(opt) => {
-                                      const patch = {
-                                        replacementBatteryModel: opt.name,
-                                        ...(opt.capacityAh && !unit.replacementBatteryAh ? { replacementBatteryAh: opt.capacityAh } : {})
-                                      };
-                                      const catProd = allProducts?.[opt.name];
-                                      const p = Number(catProd?.finalPriceWithTax || catProd?.mrp || opt.mrp || opt.paidAmount || 0);
-                                      if (p > 0 && !unit.replacementBatteryAmount) patch.replacementBatteryAmount = String(p);
-                                      updateFormBatteryUnit(uIdx, patch);
-                                    }}
-                                    options={modelCatalogOptions}
-                                    placeholder="Search replacement model..."
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="font-bold text-zinc-700 block text-[11px]">Repl. AH / Spec</label>
-                                  <input
-                                    type="text"
-                                    value={unit.replacementBatteryAh}
-                                    onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatteryAh: e.target.value })}
-                                    placeholder="e.g. 88Ah"
-                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-zinc-900"
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="font-bold text-zinc-700 block text-[11px]">Repl. Serial #</label>
-                                  <input
-                                    type="text"
-                                    value={unit.replacementBatterySerial}
-                                    onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatterySerial: e.target.value })}
-                                    placeholder="e.g. OLD-4421"
-                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-bold uppercase text-zinc-900"
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="font-bold text-zinc-700 block text-[11px]">Repl. Sale Date</label>
-                                  <input
-                                    type="text"
-                                    value={unit.replacementBatterySaleDate}
-                                    onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatterySaleDate: formatTypedDate(e.target.value, unit.replacementBatterySaleDate) })}
-                                    placeholder="DD/MM/YYYY"
-                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-semibold text-zinc-900"
-                                  />
-                                </div>
-                                <div className="space-y-1">
-                                  <label className="font-bold text-zinc-700 block text-[11px]">Repl. Price / Amt (₹)</label>
-                                  <input
-                                    type="number"
-                                    step="any"
-                                    value={unit.replacementBatteryAmount}
-                                    onChange={(e) => updateFormBatteryUnit(uIdx, { replacementBatteryAmount: e.target.value })}
-                                    placeholder="e.g. 1500"
-                                    className="w-full bg-zinc-50 border border-zinc-200 rounded-lg px-2.5 py-1.5 font-mono font-bold text-zinc-900"
-                                  />
-                                </div>
+                          <button
+                            key={opt.id || opt.name}
+                            type="button"
+                            data-bat-side-item={mIdx}
+                            onMouseEnter={() => setSideModelHighlightIdx(mIdx)}
+                            onClick={() => pickModelFromSidePanel(opt)}
+                            className={`w-full px-3.5 py-2.5 text-left transition cursor-pointer flex flex-col gap-1 ${
+                              isHighlighted ? 'bg-blue-100/90 ring-1 ring-inset ring-blue-400' : 'bg-white hover:bg-blue-50'
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex flex-wrap items-center gap-1">
+                                <span className="font-mono font-bold text-xs text-blue-700 break-all">
+                                  {opt.name}
+                                </span>
+                                {opt.warranty && (
+                                  <span className="px-1.5 py-0.2 rounded bg-purple-50 text-purple-900 border border-purple-200 text-[10px] font-mono font-bold shrink-0">
+                                    {opt.warranty}
+                                  </span>
+                                )}
+                                {opt.isCustom && (
+                                  <span className="px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-600 text-[10px] font-semibold shrink-0">
+                                    Saved
+                                  </span>
+                                )}
+                              </div>
+                              {priceNum > 0 && (
+                                <span className="font-mono font-black text-xs text-emerald-700 whitespace-nowrap shrink-0">
+                                  ₹{formatRs(priceNum)}
+                                </span>
+                              )}
+                            </div>
+                            {opt.description && (
+                              <div className="text-xs text-zinc-700 font-medium leading-snug line-clamp-2">
+                                {opt.description}
                               </div>
                             )}
-                          </>
+                            {(opt.brand || opt.capacityAh) && (
+                              <div className="flex items-center gap-1.5 text-[10px] text-zinc-500">
+                                {opt.brand && <span className="font-semibold text-zinc-600">{opt.brand}</span>}
+                                {opt.capacityAh && <span>• {opt.capacityAh}</span>}
+                              </div>
+                            )}
+                          </button>
                         );
-                      })()}
-                    </div>
+                      })
+                    )}
                   </div>
-                ))}
+                </aside>
               </div>
-
-              {/* Row 5: Other Items (Inverters, Terminals, Water, Trolley) */}
-              <ChalanOtherItemsSection
-                items={formState.otherItems || []}
-                options={otherItemCatalogOptions}
-                onAddItem={(preset) => handleAddOtherItem(false, preset)}
-                onUpdateItem={(oIdx, patch) => handleOtherItemChange(false, oIdx, patch)}
-                onPickOption={(oIdx, opt) => handlePickOtherItemOption(false, oIdx, opt)}
-                onRemoveItem={(oIdx) => handleRemoveOtherItem(false, oIdx)}
-                onRegisterItemProduct={(oIdx) => openOtherItemProductRegistration(formState.otherItems?.[oIdx], 'create', oIdx)}
-              />
-
-              {(() => {
-                const batSum = (formState.batteries || []).reduce((a, b) => a + (Number(b.paidAmount) || 0), 0);
-                const othSum = (formState.otherItems || []).reduce((a, b) => a + (Number(b.amount) || (Math.max(1, Number(b.qty) || 1) * (Number(b.rate) || 0))), 0);
-                return (
-                  <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-zinc-200">
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono">
-                      <span className="text-zinc-600">Batteries: <strong className="text-emerald-800">₹{formatRs(batSum)}</strong></span>
-                      {(formState.otherItems || []).length > 0 && (
-                        <span className="text-zinc-600">Other Items: <strong className="text-indigo-800">₹{formatRs(othSum)}</strong></span>
-                      )}
-                      <span className="px-2.5 py-1 rounded-lg bg-zinc-100 border border-zinc-200 font-black text-zinc-900">
-                        Total: ₹{formatRs(batSum + othSum)}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2.5 ml-auto">
-                      <button type="button" onClick={() => setShowNewModal(false)} className="px-4 py-2 border border-zinc-200 rounded-xl text-zinc-600 font-semibold cursor-pointer">
-                        Cancel
-                      </button>
-                      <button type="submit" className="px-5 py-2 bg-zinc-900 hover:bg-zinc-800 text-white font-bold rounded-xl cursor-pointer">
-                        Save Battery Chalan
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
             </form>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* FULL CHALAN DETAILS + EDIT EVERYTHING MODAL */}
       {detailModalSale && editDraft && (
@@ -4503,13 +5216,17 @@ export default function BatteryTracker({
                     <div><label className="font-bold text-zinc-700 block mb-1">Address</label><input type="text" value={editDraft.customerAddress} onChange={(e) => setEditDraft(d => ({ ...d, customerAddress: e.target.value }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5" /></div>
                     <div>
                       <label className="font-bold text-zinc-700 block mb-1">Battery Fitment</label>
-                      <select value={fitmentOptions.includes(editDraft.batteryFitment) ? editDraft.batteryFitment : '__CUSTOM__'} onChange={(e) => setEditDraft(d => ({ ...d, batteryFitment: e.target.value }))} className="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-bold">
-                        {fitmentOptions.map(f => <option key={f} value={f}>{f}</option>)}
-                        <option value="__CUSTOM__">+ Custom...</option>
-                      </select>
-                      {editDraft.batteryFitment === '__CUSTOM__' && (
-                        <input type="text" placeholder="Type fitment" value={editDraft.customFitmentInput} onChange={(e) => setEditDraft(d => ({ ...d, customFitmentInput: e.target.value }))} className="mt-1 w-full border border-blue-400 rounded-xl px-2.5 py-1" />
-                      )}
+                      <CustomSelectField
+                        value={editDraft.batteryFitment === '__CUSTOM__' ? '' : (editDraft.batteryFitment || '')}
+                        onChange={(val) => setEditDraft(d => ({ ...d, batteryFitment: val, customFitmentInput: '' }))}
+                        options={fitmentOptions}
+                        showPlaceholder={false}
+                        placeholder="-- Select Fitment --"
+                        customOptionLabel="+ Custom..."
+                        customInputPlaceholder="Type fitment"
+                        onAddCustomOption={(val) => handleSaveCustomVehicleOption('batteryFitments', fitmentOptions, val)}
+                        selectClassName="w-full border border-zinc-300 rounded-xl px-2.5 py-1.5 font-bold bg-white focus:border-zinc-900 focus:outline-none"
+                      />
                     </div>
                     <div>
                       <label className="font-bold text-zinc-700 block mb-1">Vehicle Type</label>

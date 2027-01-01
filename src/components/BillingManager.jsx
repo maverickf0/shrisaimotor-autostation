@@ -27,8 +27,9 @@ import ExcelImportModal from './ExcelImportModal';
 import ImportToRegularModal from './ImportToRegularModal';
 import PhotoToBillModal from './PhotoToBillModal';
 import VoiceBillingAssistant from './VoiceBillingAssistant';
+import TablePaginationBar from './TablePaginationBar';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
-import { backdropCloseProps, advanceFormFocus } from '../utils/modalHelper';
+import { backdropCloseProps, advanceFormFocus, retreatFormFocus } from '../utils/modalHelper';
 import { formatTypedDate } from '../utils/dateHelper';
 
 const DEFAULT_VEHICLE_TYPES = [
@@ -110,7 +111,8 @@ export default function BillingManager({
   onClearIncomingBill,
   onCloseIncomingBillPreview,
   incomingPhotoBill = null,
-  onClearIncomingPhotoBill
+  onClearIncomingPhotoBill,
+  quickCreateNonce = 0
 }) {
   const taxSlabs = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0
     ? settings.taxSlabs
@@ -144,6 +146,14 @@ export default function BillingManager({
   const [includeArchived, setIncludeArchived] = useState(true);
   const [archivedHits, setArchivedHits] = useState([]);
   const [docTypeFilter, setDocTypeFilter] = useState('ALL'); // 'ALL' | 'ESTIMATE' | 'BILL'
+  const [billPageSize, setBillPageSize] = useState(50);
+  const [billCurrentPage, setBillCurrentPage] = useState(1);
+  const billTableScrollRef = useRef(null);
+
+  useEffect(() => {
+    setBillCurrentPage(1);
+    if (billTableScrollRef.current) billTableScrollRef.current.scrollTop = 0;
+  }, [search, docTypeFilter, includeArchived, billPageSize]);
   const [showNewModal, setShowNewModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
   const [showPhotoBillModal, setShowPhotoBillModal] = useState(false);
@@ -183,8 +193,10 @@ export default function BillingManager({
   const [includeBankDetails, setIncludeBankDetails] = useState(true);
   const [notes, setNotes] = useState('');
   const [lineItems, setLineItems] = useState([emptyLineItem()]);
-  const [activeSuggestRowIdx, setActiveSuggestRowIdx] = useState(null);
-  const [suggestHighlightIdx, setSuggestHighlightIdx] = useState(-1);
+  const [activeSuggestRowIdx, setActiveSuggestRowIdx] = useState(0);
+  const [suggestHighlightIdx, setSuggestHighlightIdx] = useState(0);
+  const [sideCatalogSearch, setSideCatalogSearch] = useState('');
+  const sideListRef = useRef(null);
 
   // Owner-only Catalog MRP / Price Sync Prompt when bill rate differs from catalog rate
   const [catalogSyncPrompt, setCatalogSyncPrompt] = useState(null); // { pendingInvoice, changes: [{ idx, partCode, description, oldRate, newRate, oldMrp, oldNdp, gst, action: 'FIXED_PRICE' | 'SET_NDP' | 'SKIP', customNdp }] }
@@ -199,12 +211,14 @@ export default function BillingManager({
   useEffect(() => {
     if (showNewModal) {
       const t = setTimeout(() => {
-        if (chalanInputRef.current) {
-          chalanInputRef.current.focus();
-          if (typeof chalanInputRef.current.select === 'function') chalanInputRef.current.select();
-        } else if (formRef.current) {
+        if (formRef.current) {
           const firstInput = formRef.current.querySelector('input:not([disabled]):not([type="hidden"])');
-          if (firstInput) firstInput.focus();
+          if (firstInput) {
+            firstInput.focus();
+            if (typeof firstInput.select === 'function') {
+              try { firstInput.select(); } catch (_) {}
+            }
+          }
         }
       }, 60);
       return () => clearTimeout(t);
@@ -228,6 +242,13 @@ export default function BillingManager({
     handleLoadPhotoExtractedIntoBill(incomingPhotoBill.extracted);
     if (onClearIncomingPhotoBill) onClearIncomingPhotoBill();
   }, [incomingPhotoBill]);
+
+  useEffect(() => {
+    if (!quickCreateNonce) return;
+    if (!showNewModal) {
+      openCreatorWithType('BILL');
+    }
+  }, [quickCreateNonce]);
 
   useEffect(() => {
     const q = search.trim();
@@ -314,7 +335,9 @@ export default function BillingManager({
     setIncludeBankDetails(true);
     setNotes('');
     setLineItems([emptyLineItem()]);
-    setActiveSuggestRowIdx(null);
+    setActiveSuggestRowIdx(0);
+    setSuggestHighlightIdx(0);
+    setSideCatalogSearch('');
     setIncludeMasterSearch(false);
     setShowMoreBillDetails(false);
     setMspError('');
@@ -372,7 +395,9 @@ export default function BillingManager({
       : [emptyLineItem()];
 
     setLineItems(mappedItems);
-    setActiveSuggestRowIdx(null);
+    setActiveSuggestRowIdx(0);
+    setSuggestHighlightIdx(0);
+    setSideCatalogSearch('');
     setIncludeMasterSearch(false);
     setMspError('');
     setShowMoreBillDetails(Boolean(inv?.chalanNumber || inv?.customerAddress || inv?.vehicleType || inv?.vehicleModel || inv?.vehicleNumber || inv?.billDescription));
@@ -446,6 +471,66 @@ export default function BillingManager({
     const effPct = prod.pricingOverride ? Number(prod.pricingOverride.value || 0) : (brandRule ? Number(brandRule.profitPercent || 0) : Number(settings?.defaultProfitPercent ?? 15));
 
     setMspError('');
+
+    const targetCode = String(prod.partCode || '').trim().toUpperCase();
+    const curRow = lineItems[idx];
+    const curHasSerialNote = Boolean(String(curRow?.subDescription || '').trim());
+
+    // Look for another row (or the same row if already filled with this exact SKU) without a separate serial/note
+    let mergeIdx = -1;
+    if (!curHasSerialNote && targetCode) {
+      mergeIdx = lineItems.findIndex((it, i) => {
+        if (i === idx) return false;
+        return (
+          String(it?.partCode || '').trim().toUpperCase() === targetCode &&
+          !String(it?.subDescription || '').trim()
+        );
+      });
+      if (
+        mergeIdx === -1 &&
+        curRow &&
+        String(curRow.partCode || '').trim().toUpperCase() === targetCode
+      ) {
+        mergeIdx = idx;
+      }
+    }
+
+    if (mergeIdx !== -1) {
+      const mergedRowIsDifferent = mergeIdx !== idx;
+      const addQty = mergedRowIsDifferent ? (Number(curRow?.qty) > 0 ? Number(curRow.qty) : 1) : 1;
+      const nextActiveIdx = mergedRowIsDifferent && idx < mergeIdx ? mergeIdx - 1 : mergeIdx;
+
+      setLineItems(prev => {
+        const updated = [...prev];
+        const target = updated[mergeIdx];
+        if (!target) return prev;
+        const nextQty = (Number(target.qty) || 0) + addQty;
+        const targetRate = target.rate === '' || target.rate === null || target.rate === undefined ? 0 : Number(target.rate) || 0;
+        updated[mergeIdx] = {
+          ...target,
+          qty: nextQty,
+          total: isMasterOnly && target.rate === '' ? 0 : Number((nextQty * targetRate).toFixed(2))
+        };
+        if (mergedRowIsDifferent && updated.length > 1) {
+          updated.splice(idx, 1);
+        }
+        return updated;
+      });
+      setActiveSuggestRowIdx(nextActiveIdx);
+      setSideCatalogSearch('');
+      setSuggestHighlightIdx(-1);
+      setTimeout(() => {
+        const el = formRef.current?.querySelector(`[data-row-qty="${nextActiveIdx}"]`);
+        if (el) {
+          el.focus();
+          if (typeof el.select === 'function') {
+            try { el.select(); } catch (_) {}
+          }
+        }
+      }, 30);
+      return;
+    }
+
     setLineItems(prev => {
       const updated = [...prev];
       const existingSub = updated[idx]?.subDescription || '';
@@ -469,26 +554,31 @@ export default function BillingManager({
       };
       return updated;
     });
-    setActiveSuggestRowIdx(null);
-    if (isMasterOnly) {
-      setTimeout(() => {
-        const rateEl = formRef.current?.querySelector(`[data-row-rate="${idx}"]`);
-        if (rateEl) rateEl.focus();
-      }, 30);
-    }
+    setSideCatalogSearch('');
+    setSuggestHighlightIdx(-1);
+    setTimeout(() => {
+      const selector = isMasterOnly ? `[data-row-rate="${idx}"]` : `[data-row-qty="${idx}"]`;
+      const el = formRef.current?.querySelector(selector);
+      if (el) {
+        el.focus();
+        if (typeof el.select === 'function') {
+          try { el.select(); } catch (_) {}
+        }
+      }
+    }, 30);
   };
 
-  const getRowCatalogMatches = (queryStr) => {
+  const getRowCatalogMatches = (queryStr, limit = 60) => {
     const q = String(queryStr || '').trim().toLowerCase();
     const pool = includeMasterSearch ? productsArr : regularProductsArr;
-    if (!q) return pool.slice(0, 25);
+    if (!q) return pool.slice(0, limit);
     const tokens = q.split(/\s+/).filter(Boolean);
     const matches = pool
       .filter(p => {
         const hay = `${p.partCode || ''} ${p.description || ''} ${p.brand || ''} ${(p.previousPartCodes || []).join(' ')}`.toLowerCase();
         return tokens.every(t => hay.includes(t));
       })
-      .slice(0, 25);
+      .slice(0, limit);
 
     // If Regular-only search didn't find anything, check exact Part Code / Old SKU in Master Catalog
     if (!includeMasterSearch) {
@@ -503,6 +593,9 @@ export default function BillingManager({
   const handleAddLine = (focusNewRow = false) => {
     const nextIdx = lineItems.length;
     setLineItems(prev => [...prev, emptyLineItem()]);
+    setActiveSuggestRowIdx(nextIdx);
+    setSideCatalogSearch('');
+    setSuggestHighlightIdx(0);
     if (focusNewRow) {
       setTimeout(() => {
         const el = formRef.current?.querySelector(`[data-part-search="${nextIdx}"]`);
@@ -836,20 +929,87 @@ export default function BillingManager({
     }
   };
 
-  // Enter-key navigation & dropdown close on open Part Code selector (#13)
+  // Tally-style keyboard navigation:
+  // - Enter advances cleanly through Customer Name -> Phone -> Address -> Item -> Qty -> Rate -> GST -> Next Row
+  // - Backspace on an empty input/textarea steps back to the previous editable field
+  // - Ctrl+Enter saves immediately from anywhere inside the bill voucher
   const handleBillFormKeyDown = (e) => {
-    if (e.key !== 'Enter' || e.defaultPrevented || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.ctrlKey && e.key === 'Enter') {
+      e.preventDefault();
+      handleSubmitBillForm(e);
+      return;
+    }
+
     const tag = e.target?.tagName;
-    const type = e.target?.type;
+    const type = String(e.target?.type || '').toLowerCase();
+
+    // Tally Backspace:
+    // 1. On an empty Part # input of row > 0 (when row has no part/description/note), delete that row & jump to previous row's Part #
+    // 2. On any other empty input/textarea (or GST <select>), step back to the previous editable field
+    if (
+      e.key === 'Backspace' &&
+      !e.defaultPrevented &&
+      !e.ctrlKey && !e.metaKey && !e.altKey
+    ) {
+      const partSearchAttr = e.target?.dataset?.partSearch;
+      if (partSearchAttr !== undefined && String(e.target.value || '') === '') {
+        const rowIdx = Number(partSearchAttr);
+        const curRow = lineItems[rowIdx];
+        const isRowEmpty = curRow &&
+          !String(curRow.partCode || '').trim() &&
+          !String(curRow.description || '').trim() &&
+          !String(curRow.subDescription || '').trim();
+        if (rowIdx > 0 && lineItems.length > 1 && isRowEmpty) {
+          e.preventDefault();
+          e.stopPropagation();
+          const prevIdx = rowIdx - 1;
+          setLineItems(prev => prev.filter((_, i) => i !== rowIdx));
+          setActiveSuggestRowIdx(prevIdx);
+          setSideCatalogSearch('');
+          setSuggestHighlightIdx(0);
+          setTimeout(() => {
+            const prevEl = formRef.current?.querySelector(`[data-part-search="${prevIdx}"]`);
+            if (prevEl) {
+              prevEl.focus();
+              try {
+                const len = prevEl.value.length;
+                prevEl.setSelectionRange(len, len);
+              } catch (_) {}
+            }
+          }, 20);
+          return;
+        }
+      }
+
+      const isEmptyTextField =
+        (tag === 'INPUT' || tag === 'TEXTAREA') &&
+        !['checkbox', 'radio', 'button', 'submit', 'file'].includes(type) &&
+        String(e.target.value || '') === '';
+      const isNonTextControl = tag === 'SELECT' || tag === 'BUTTON' || type === 'checkbox' || type === 'radio';
+
+      if (isEmptyTextField || isNonTextControl) {
+        const moved = retreatFormFocus(e.target, formRef.current);
+        if (moved) {
+          e.preventDefault();
+          e.stopPropagation();
+          return;
+        }
+      }
+    }
+
+    if (e.key !== 'Enter' || e.defaultPrevented || e.shiftKey || e.ctrlKey || e.metaKey || e.altKey) return;
     if (type === 'submit' || tag === 'BUTTON') return;
 
-    // If any Part Code / Catalog dropdown is open, pressing Enter handles selection or closes it immediately
-    if (activeSuggestRowIdx !== null) {
-      e.preventDefault();
-      e.stopPropagation();
-      setActiveSuggestRowIdx(null);
-      setSuggestHighlightIdx(-1);
-      return;
+    // On the last row's GST dropdown, Enter adds a fresh item row (if current row has content)
+    const rowGstIdx = e.target?.dataset?.rowGst;
+    if (rowGstIdx !== undefined && Number(rowGstIdx) === lineItems.length - 1) {
+      const curRow = lineItems[Number(rowGstIdx)];
+      if (curRow && (String(curRow.partCode || '').trim() || String(curRow.description || '').trim())) {
+        e.preventDefault();
+        e.stopPropagation();
+        handleAddLine(true);
+        return;
+      }
     }
 
     if (advanceFormFocus(e.target, formRef.current)) {
@@ -1060,10 +1220,10 @@ export default function BillingManager({
         </div>
       </div>
 
-      {/* Estimates & Bills Table (single vertical scroll container — thead always visible!) */}
+      {/* Estimates & Bills Table (single vertical scroll container — thead always visible + pinned pagination!) */}
       <div className="flex-1 flex flex-col min-h-0 bg-white border border-zinc-200/80 rounded-2xl overflow-hidden shadow-xs print:hidden">
-        <div className="flex-1 min-h-0 overflow-auto print:overflow-visible print:max-h-none">
-          <table className="w-full text-left border-collapse text-xs">
+        <div ref={billTableScrollRef} className="flex-1 min-h-0 overflow-auto print:overflow-visible print:max-h-none">
+          <table className="w-full text-left border-collapse text-xs ssm-zebra-table">
             <thead className="sticky top-0 z-10 bg-zinc-50 shadow-[0_1px_0_0_#e4e4e7] print:static print:shadow-none">
               <tr className="bg-zinc-50 border-b border-zinc-200/80 text-zinc-500 font-semibold uppercase tracking-wider text-[11px]">
                 <th className="py-3 px-4">Type / Doc #</th>
@@ -1089,7 +1249,12 @@ export default function BillingManager({
                   </td>
                 </tr>
               ) : (
-                displayedInvoices.map(inv => {
+                displayedInvoices
+                  .slice(
+                    (Math.min(billCurrentPage, Math.max(1, Math.ceil(displayedInvoices.length / billPageSize))) - 1) * billPageSize,
+                    Math.min(billCurrentPage, Math.max(1, Math.ceil(displayedInvoices.length / billPageSize))) * billPageSize
+                  )
+                  .map(inv => {
                   const est = isDocEstimate(inv);
                   const isArchived = Boolean(inv._archiveFy);
                   return (
@@ -1097,7 +1262,7 @@ export default function BillingManager({
                       key={`${inv._archiveFy || 'active'}_${inv.invoiceNumber}`}
                       onDoubleClick={() => (isArchived ? setActivePrintInvoice(inv) : openEditInvoice(inv))}
                       title={isArchived ? 'Archived record — double-click to view & print' : 'Double-click row to edit this Bill / Estimate'}
-                      className={`hover:bg-zinc-50/70 transition cursor-pointer ${isArchived ? 'bg-amber-50/25' : ''}`}
+                      className={`hover:bg-blue-100 transition cursor-pointer ${isArchived ? 'bg-amber-50/35' : ''}`}
                     >
                       <td className="py-3 px-4">
                         <div className="flex items-center gap-1.5">
@@ -1240,42 +1405,71 @@ export default function BillingManager({
             </tbody>
           </table>
         </div>
+        {!loading && (
+          <TablePaginationBar
+            totalItems={displayedInvoices.length}
+            currentPage={billCurrentPage}
+            pageSize={billPageSize}
+            onPageChange={setBillCurrentPage}
+            onPageSizeChange={(sz) => { setBillPageSize(sz); setBillCurrentPage(1); }}
+            scrollRef={billTableScrollRef}
+          />
+        )}
       </div>
 
-      {/* Create / Edit Estimate or Bill Modal */}
-      {showNewModal && (
-        <div {...backdropCloseProps(() => setShowNewModal(false))} className="fixed inset-0 z-50 flex items-center justify-center bg-zinc-950/45 p-3 sm:p-4 animate-pop print:hidden">
-          <div className="bg-white rounded-2xl shadow-2xl border border-zinc-200 w-full max-w-4xl overflow-hidden flex flex-col max-h-[94vh]">
-            <div className="px-6 py-4 border-b border-zinc-100 flex items-center justify-between bg-zinc-50 shrink-0">
-              <div className="flex items-center gap-2.5">
-                <div className={`w-8 h-8 rounded-lg text-white flex items-center justify-center ${docType === 'ESTIMATE' ? 'bg-amber-600' : 'bg-zinc-900'}`}>
+      {/* Create / Edit Estimate or Bill — Full-Screen Tally-Style Counter Workspace */}
+      {showNewModal && (() => {
+        const targetRowIdx = activeSuggestRowIdx !== null && activeSuggestRowIdx < lineItems.length
+          ? activeSuggestRowIdx
+          : 0;
+        const activeRow = lineItems[targetRowIdx] || lineItems[0];
+        const effectivePanelQuery = sideCatalogSearch || activeRow?.partCode || '';
+        const panelMatches = getRowCatalogMatches(effectivePanelQuery, 60);
+        const trimmedPanelCode = String(activeRow?.partCode || sideCatalogSearch || '').trim();
+        const panelExactMissing = trimmedPanelCode.length >= 2 && !findCatalogProduct(trimmedPanelCode);
+
+        const scrollHighlightedIntoView = (nextIdx) => {
+          setTimeout(() => {
+            const btn = sideListRef.current?.querySelector(`[data-side-item="${nextIdx}"]`);
+            if (btn && typeof btn.scrollIntoView === 'function') {
+              btn.scrollIntoView({ block: 'nearest' });
+            }
+          }, 0);
+        };
+
+        return (
+          <div
+            data-ssm-modal="1"
+            role="dialog"
+            aria-modal="true"
+            aria-label={editingInvoiceNumber ? `Editing ${editingInvoiceNumber}` : 'Create Counter Bill or Estimate'}
+            className="fixed inset-0 z-50 bg-zinc-100 flex flex-col w-screen h-dvh pb-14 overflow-hidden print:hidden"
+            ref={(el) => {
+              if (el) el.__ssmEscapeClose = () => setShowNewModal(false);
+            }}
+          >
+            {/* Compact Full-Width Voucher Header Bar */}
+            <div className="shrink-0 bg-zinc-900 text-white px-4 sm:px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 shadow-sm">
+              <div className="flex flex-wrap items-center gap-3 min-w-0">
+                <div className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${docType === 'ESTIMATE' ? 'bg-amber-500 text-zinc-950' : 'bg-emerald-500 text-zinc-950'}`}>
                   {docType === 'ESTIMATE' ? <FileText className="w-4 h-4" /> : <Receipt className="w-4 h-4" />}
                 </div>
-                <div>
-                  <h3 className="text-sm font-bold text-zinc-900">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold leading-tight truncate">
                     {editingInvoiceNumber
                       ? `Editing ${editingInvoiceNumber}`
-                      : (docType === 'ESTIMATE' ? 'Create Bill-Format Customer ESTIMATE' : 'Create Counter Tax Bill / Invoice')}
+                      : (docType === 'ESTIMATE' ? 'New Customer Estimate' : 'New Counter Tax Bill / Invoice')}
                   </h3>
-                  <p className="text-[11px] text-zinc-500">
-                    Press <kbd className="px-1 bg-zinc-200 rounded font-mono text-[11px]">Enter</kbd> to jump to next field • Search &amp; add parts directly inside each row
+                  <p className="text-[11px] text-zinc-400 hidden sm:block">
+                    <kbd className="px-1 bg-zinc-800 border border-zinc-700 rounded font-mono text-[10px] text-zinc-200">Enter</kbd> next field •{' '}
+                    <kbd className="px-1 bg-zinc-800 border border-zinc-700 rounded font-mono text-[10px] text-zinc-200">Backspace</kbd> (empty) previous •{' '}
+                    <kbd className="px-1 bg-zinc-800 border border-zinc-700 rounded font-mono text-[10px] text-zinc-200">↑/↓ + Enter</kbd> pick product •{' '}
+                    <kbd className="px-1 bg-zinc-800 border border-zinc-700 rounded font-mono text-[10px] text-zinc-200">Ctrl+Enter</kbd> save
                   </p>
                 </div>
-              </div>
-              <button onClick={() => setShowNewModal(false)} className="text-zinc-400 hover:text-zinc-700 p-1 rounded cursor-pointer">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
 
-            <form
-              ref={formRef}
-              onSubmit={handleSubmitBillForm}
-              onKeyDown={handleBillFormKeyDown}
-              className="p-6 space-y-4 overflow-y-auto flex-1 text-xs"
-            >
-              {/* Mode Selector + Manual Bill Number + Date */}
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-zinc-50 border border-zinc-200 rounded-xl p-2.5">
-                <div className="flex items-center gap-1.5">
+                {/* Inline Estimate / Tax Bill Switcher */}
+                <div className="inline-flex bg-zinc-800 p-0.5 rounded-lg border border-zinc-700 text-[11px] font-bold">
                   <button
                     type="button"
                     onClick={() => {
@@ -1285,11 +1479,11 @@ export default function BillingManager({
                         setManualBillNumber(getSuggestedDocNumber('ESTIMATE'));
                       }
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg font-extrabold cursor-pointer transition ${
-                      docType === 'ESTIMATE' ? 'bg-amber-600 text-white shadow-xs' : 'bg-white text-zinc-700 border border-zinc-200'
+                    className={`px-2.5 py-1 rounded-md cursor-pointer transition ${
+                      docType === 'ESTIMATE' ? 'bg-amber-500 text-zinc-950' : 'text-zinc-300 hover:text-white'
                     }`}
                   >
-                    ESTIMATE (Bill Layout)
+                    ESTIMATE
                   </button>
                   <button
                     type="button"
@@ -1300,616 +1494,709 @@ export default function BillingManager({
                         setManualBillNumber(getSuggestedDocNumber('BILL'));
                       }
                     }}
-                    className={`px-3.5 py-1.5 rounded-lg font-extrabold cursor-pointer transition ${
-                      docType === 'BILL' ? 'bg-zinc-900 text-white shadow-xs' : 'bg-white text-zinc-700 border border-zinc-200'
+                    className={`px-2.5 py-1 rounded-md cursor-pointer transition ${
+                      docType === 'BILL' ? 'bg-white text-zinc-950' : 'text-zinc-300 hover:text-white'
                     }`}
                   >
-                    TAX BILL / INVOICE
+                    TAX BILL
                   </button>
                 </div>
-
-                <div className="flex flex-wrap items-center gap-3">
-                  <div className="flex items-center gap-1.5">
-                    <label className="font-semibold text-zinc-600 whitespace-nowrap">
-                      {docType === 'ESTIMATE' ? 'Estimate #:' : 'Bill #:'}
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="Auto or Manual #"
-                      value={manualBillNumber}
-                      onChange={(e) => setManualBillNumber(e.target.value)}
-                      className="w-32 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold uppercase text-zinc-900"
-                    />
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <Calendar className="w-3.5 h-3.5 text-zinc-400" />
-                    <label className="font-semibold text-zinc-600">Date:</label>
-                    <input
-                      type="text"
-                      placeholder="DD/MM/YYYY"
-                      value={documentDate}
-                      onChange={(e) => setDocumentDate(prev => formatTypedDate(e.target.value, prev))}
-                      className="w-28 px-2.5 py-1 bg-white border border-zinc-300 rounded-lg font-mono font-bold text-zinc-900"
-                    />
-                  </div>
-                </div>
               </div>
 
-              {/* Essential Customer Details (fast 2-field entry) + Collapsible More Details */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="font-semibold text-zinc-700 block mb-1">Customer Name *</label>
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <label className="flex items-center gap-1.5">
+                  <span className="text-zinc-400 font-semibold whitespace-nowrap">{docType === 'ESTIMATE' ? 'Est #:' : 'Bill #:'}</span>
                   <input
                     type="text"
-                    placeholder="e.g. Ramesh Patel (or Walk-in)"
-                    value={customerName}
-                    onChange={(e) => setCustomerName(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900"
-                    required
+                    data-ssm-skip-enter="1"
+                    placeholder="Auto"
+                    value={manualBillNumber}
+                    onChange={(e) => setManualBillNumber(e.target.value)}
+                    className="w-32 px-2.5 py-1 bg-zinc-800 border border-zinc-700 rounded-lg font-mono font-bold uppercase text-white focus:outline-none focus:border-emerald-400"
                   />
-                </div>
-                <div>
-                  <label className="font-semibold text-zinc-700 block mb-1">Phone Number</label>
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <Calendar className="w-3.5 h-3.5 text-zinc-400" />
                   <input
                     type="text"
-                    placeholder="+91 98765 43210"
-                    value={customerPhone}
-                    onChange={(e) => setCustomerPhone(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl focus:bg-white focus:border-zinc-900 font-mono"
+                    data-ssm-skip-enter="1"
+                    placeholder="DD/MM/YYYY"
+                    value={documentDate}
+                    onChange={(e) => setDocumentDate(prev => formatTypedDate(e.target.value, prev))}
+                    className="w-28 px-2.5 py-1 bg-zinc-800 border border-zinc-700 rounded-lg font-mono font-bold text-white focus:outline-none focus:border-emerald-400"
                   />
-                </div>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowNewModal(false)}
+                  aria-label="Close billing screen"
+                  className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
               </div>
+            </div>
 
-              {/* Progressive Disclosure Toggle — keeps 100% of fields, zero clutter */}
-              <button
-                type="button"
-                onClick={() => setShowMoreBillDetails(v => !v)}
-                aria-expanded={showMoreBillDetails}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 text-xs font-bold text-zinc-700 cursor-pointer transition-colors"
-              >
-                <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showMoreBillDetails ? 'rotate-180' : ''}`} aria-hidden="true" />
-                <span>
-                  {showMoreBillDetails ? 'Hide Extra Details' : '+ More Details (Chalan #, Address, Vehicle, Tyre/Serial Note)'}
-                </span>
-                {!showMoreBillDetails && (chalanNumber || customerAddress || vehicleNumber || vehicleModel || billDescription) && (
-                  <span className="ml-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[11px] font-bold">Filled</span>
-                )}
-              </button>
-
-              {showMoreBillDetails && (
-                <div className="space-y-3 p-3.5 bg-zinc-50/70 border border-zinc-200 rounded-xl">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="font-semibold text-zinc-700 block mb-1" title="Internal manual chalan reference (not printed on bill)">
-                        Chalan # (Internal)
-                      </label>
+            {/* Two-Pane Full-Height Workspace: Left Voucher | Right Tally Catalog Side Panel */}
+            <form
+              ref={formRef}
+              onSubmit={handleSubmitBillForm}
+              onKeyDown={handleBillFormKeyDown}
+              className="flex-1 min-h-0 flex flex-col lg:flex-row overflow-hidden text-xs"
+            >
+              {/* LEFT PANE: Customer Strip + Spacious Line Items + Fixed Totals/Save Bar */}
+              <div className="flex-1 min-w-0 min-h-0 flex flex-col bg-white">
+                {/* Lined-Up Top Customer Strip (Name + Phone + Address always visible) */}
+                <div className="shrink-0 px-4 sm:px-5 py-3 border-b border-zinc-200 bg-zinc-50/80 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                    <div className="sm:col-span-4">
+                      <label className="font-bold text-zinc-700 block mb-1 text-[11px] uppercase tracking-wider">Customer Name *</label>
                       <input
-                        ref={chalanInputRef}
                         type="text"
-                        placeholder="Optional Chalan #"
-                        value={chalanNumber}
-                        onChange={(e) => setChalanNumber(e.target.value)}
-                        title="Optional manual chalan number for internal lookup (not printed on bill)"
-                        className="w-full px-3 py-1.5 bg-white border border-zinc-300 rounded-xl font-mono font-bold uppercase text-zinc-900 focus:border-blue-600 focus:outline-none"
+                        placeholder="e.g. Ramesh Patel (or Walk-in)"
+                        value={customerName}
+                        onChange={(e) => setCustomerName(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-xl font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
+                        required
                       />
                     </div>
-                    <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">Customer Address</label>
+                    <div className="sm:col-span-3">
+                      <label className="font-bold text-zinc-700 block mb-1 text-[11px] uppercase tracking-wider">Phone Number</label>
+                      <input
+                        type="text"
+                        placeholder="+91 98765 43210"
+                        value={customerPhone}
+                        onChange={(e) => setCustomerPhone(e.target.value)}
+                        className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-xl font-mono font-semibold text-zinc-900 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
+                      />
+                    </div>
+                    <div className="sm:col-span-5">
+                      <label className="font-bold text-zinc-700 block mb-1 text-[11px] uppercase tracking-wider">Customer Address</label>
                       <input
                         type="text"
                         placeholder="Village / Area / City"
                         value={customerAddress}
                         onChange={(e) => setCustomerAddress(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-white border border-zinc-200 rounded-xl focus:border-zinc-900"
+                        className="w-full px-3 py-2 bg-white border border-zinc-300 rounded-xl font-medium text-zinc-900 focus:outline-none focus:border-zinc-900 focus:ring-2 focus:ring-zinc-900/10"
                       />
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                    <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">Vehicle Type</label>
-                      <CustomSelectField
-                        value={vehicleType}
-                        onChange={setVehicleType}
-                        options={vehicleTypeOptions}
-                        placeholder="-- Select Vehicle Type --"
-                        customOptionLabel="+ Add Custom Vehicle Type..."
-                        customInputPlaceholder="e.g. Harvester, Combine, JCB..."
-                        onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
-                      />
-                    </div>
-                    <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">Vehicle Model (Make)</label>
-                      <CustomSelectField
-                        value={vehicleModel}
-                        onChange={setVehicleModel}
-                        options={vehicleModelOptions}
-                        placeholder="-- Select Vehicle Model --"
-                        customOptionLabel="+ Add Custom Vehicle Model..."
-                        customInputPlaceholder="e.g. Mahindra Novo 605, Swaraj 963..."
-                        onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
-                      />
-                    </div>
-                    <div>
-                      <label className="font-semibold text-zinc-700 block mb-1">Vehicle Reg #</label>
-                      <input
-                        type="text"
-                        placeholder="e.g. MP 12 AB 1234"
-                        value={vehicleNumber}
-                        onChange={(e) => setVehicleNumber(e.target.value)}
-                        className="w-full px-3 py-1.5 bg-white border border-zinc-200 rounded-xl focus:border-zinc-900 font-mono uppercase"
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="font-semibold text-purple-950 block mb-1">
-                      Bill Description / Tyre Number / Serials (Searchable in Bills List)
-                    </label>
-                    <input
-                      type="text"
-                      placeholder="e.g. Rear Tyre 13.6-28 S/N MRF-99412, Fitted on right side..."
-                      value={billDescription}
-                      onChange={(e) => setBillDescription(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-white border border-purple-200 rounded-xl focus:border-purple-600 font-medium"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Merged Inline Catalog Search + Part # + Description + Sub-Description Line Items */}
-              <div className="space-y-2 pt-2 border-t border-zinc-100">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="font-bold text-zinc-900">
-                    Line Items ({includeMasterSearch ? 'Regular + Master Catalog' : 'Store Regular List Only'})
-                  </span>
-                  <div className="flex items-center gap-2">
+                  {/* Collapsible Extra Details (keeps 100% of fields accessible without clutter) */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <button
                       type="button"
-                      onClick={() => setIncludeMasterSearch(v => !v)}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border flex items-center gap-1 cursor-pointer transition ${
-                        includeMasterSearch
-                          ? 'bg-amber-100 border-amber-300 text-amber-950'
-                          : 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
-                      }`}
-                      title="Include non-regular items from Master Catalog (enforces Minimum Selling Price = Cost + GST)"
+                      onClick={() => setShowMoreBillDetails(v => !v)}
+                      aria-expanded={showMoreBillDetails}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-[11px] font-bold text-zinc-700 cursor-pointer"
                     >
-                      <AlertTriangle className="w-3 h-3" />
-                      <span>{includeMasterSearch ? 'Showing Master Catalog ✓' : 'Search Master Catalog'}</span>
+                      <ChevronDown className={`w-3.5 h-3.5 transition-transform ${showMoreBillDetails ? 'rotate-180' : ''}`} aria-hidden="true" />
+                      <span>{showMoreBillDetails ? 'Hide Extra Details' : '+ More Details (Chalan #, Vehicle, Tyre/Serial Note)'}</span>
+                      {!showMoreBillDetails && (chalanNumber || vehicleNumber || vehicleModel || billDescription) && (
+                        <span className="ml-1 px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold">Filled</span>
+                      )}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAddLine(true)}
-                      className="px-2.5 py-1 bg-zinc-100 hover:bg-zinc-200 rounded-lg text-xs font-bold text-zinc-800 flex items-center gap-1 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" /> Add Row
-                    </button>
+
+                    <span className="text-[11px] text-zinc-500">
+                      Editing <strong className="text-zinc-900">Row #{targetRowIdx + 1}</strong> — pick products from the right panel →
+                    </span>
                   </div>
+
+                  {showMoreBillDetails && (
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 pt-2 border-t border-zinc-200/80">
+                      <div className="sm:col-span-2">
+                        <label className="font-semibold text-zinc-600 block mb-1 text-[11px]">Chalan # (Internal)</label>
+                        <input
+                          ref={chalanInputRef}
+                          type="text"
+                          placeholder="Optional #"
+                          value={chalanNumber}
+                          onChange={(e) => setChalanNumber(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg font-mono font-bold uppercase text-zinc-900 focus:border-blue-600 focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="font-semibold text-zinc-600 block mb-1 text-[11px]">Vehicle Type</label>
+                        <CustomSelectField
+                          value={vehicleType}
+                          onChange={setVehicleType}
+                          options={vehicleTypeOptions}
+                          placeholder="-- Select --"
+                          customOptionLabel="+ Add Custom Vehicle Type..."
+                          customInputPlaceholder="e.g. Harvester, Combine, JCB..."
+                          onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleTypes', DEFAULT_VEHICLE_TYPES, val)}
+                        />
+                      </div>
+                      <div className="sm:col-span-3">
+                        <label className="font-semibold text-zinc-600 block mb-1 text-[11px]">Vehicle Model</label>
+                        <CustomSelectField
+                          value={vehicleModel}
+                          onChange={setVehicleModel}
+                          options={vehicleModelOptions}
+                          placeholder="-- Select --"
+                          customOptionLabel="+ Add Custom Vehicle Model..."
+                          customInputPlaceholder="e.g. Mahindra Novo 605, Swaraj 963..."
+                          onAddCustomOption={(val) => handleSaveCustomVehicleOption('vehicleModels', DEFAULT_VEHICLE_MODELS, val)}
+                        />
+                      </div>
+                      <div className="sm:col-span-4">
+                        <label className="font-semibold text-zinc-600 block mb-1 text-[11px]">Vehicle Reg #</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. MP 12 AB 1234"
+                          value={vehicleNumber}
+                          onChange={(e) => setVehicleNumber(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg font-mono uppercase focus:border-zinc-900 focus:outline-none"
+                        />
+                      </div>
+                      <div className="sm:col-span-12">
+                        <label className="font-semibold text-purple-950 block mb-1 text-[11px]">Bill Description / Tyre Number / Serials (Searchable in Bills List)</label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Rear Tyre 13.6-28 S/N MRF-99412, Fitted on right side..."
+                          value={billDescription}
+                          onChange={(e) => setBillDescription(e.target.value)}
+                          className="w-full px-2.5 py-1.5 bg-white border border-purple-200 rounded-lg font-medium focus:border-purple-600 focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
                 </div>
 
-                <div ref={suggestWrapRef} className="border border-zinc-200 rounded-xl overflow-visible">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead className="bg-zinc-50 border-b border-zinc-200 text-zinc-500 font-semibold uppercase text-[11px]">
-                      <tr>
-                        <th className="py-2 px-3">Part #, Title &amp; Small Description</th>
-                        <th className="py-2 px-2 w-16 text-center">Qty</th>
-                        <th className="py-2 px-3 w-32 text-right">Rate (₹)</th>
-                        <th className="py-2 px-2 w-20 text-center">GST %</th>
-                        <th className="py-2 px-3 w-28 text-right">Total (₹)</th>
-                        <th className="py-2 px-2 w-8"></th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-zinc-100">
-                      {lineItems.map((item, idx) => {
-                        const rowQuery = item.partCode || item.description;
-                        const rowMatches = activeSuggestRowIdx === idx ? getRowCatalogMatches(rowQuery) : [];
-                        const matchedCat = item.partCode ? findCatalogProduct(item.partCode) : null;
-                        const effectiveIsMasterOnly = Boolean(item.isMasterOnly || (matchedCat && !matchedCat.isRegularlySold));
-                        const effectiveMsp = Number(item.msp || matchedCat?.msp || matchedCat?.tip || 0);
-                        const rateValNum = item.rate === '' || item.rate === null || item.rate === undefined ? NaN : Number(item.rate);
-                        const isBelowMsp = effectiveMsp > 0 && (Number.isNaN(rateValNum) || rateValNum < effectiveMsp);
-                        const isRateChangedByOwner = isOwner &&
-                          !effectiveIsMasterOnly &&
-                          item.catalogOriginalRate !== null &&
-                          Math.abs((Number(item.rate) || 0) - Number(item.catalogOriginalRate)) > 0.01;
+                {/* Spacious Line Items Table (No overlapping dropdowns!) */}
+                <div ref={suggestWrapRef} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-3">
+                  <div className="border border-zinc-200 rounded-xl overflow-hidden">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="bg-zinc-100 border-b border-zinc-200 text-zinc-600 font-bold uppercase text-[11px] sticky top-0 z-10">
+                        <tr>
+                          <th className="py-2.5 px-2 w-9 text-center">#</th>
+                          <th className="py-2.5 px-3">Part #, Title &amp; Description</th>
+                          <th className="py-2.5 px-2 w-20 text-center">Qty</th>
+                          <th className="py-2.5 px-3 w-36 text-right">Rate (₹)</th>
+                          <th className="py-2.5 px-2 w-24 text-center">GST %</th>
+                          <th className="py-2.5 px-3 w-28 text-right">Total (₹)</th>
+                          <th className="py-2.5 px-2 w-9"></th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-zinc-100">
+                        {lineItems.map((item, idx) => {
+                          const isActiveRow = targetRowIdx === idx;
+                          const matchedCat = item.partCode ? findCatalogProduct(item.partCode) : null;
+                          const effectiveIsMasterOnly = Boolean(item.isMasterOnly || (matchedCat && !matchedCat.isRegularlySold));
+                          const effectiveMsp = Number(item.msp || matchedCat?.msp || matchedCat?.tip || 0);
+                          const rateValNum = item.rate === '' || item.rate === null || item.rate === undefined ? NaN : Number(item.rate);
+                          const isBelowMsp = effectiveMsp > 0 && (Number.isNaN(rateValNum) || rateValNum < effectiveMsp);
+                          const isRateChangedByOwner = isOwner &&
+                            !effectiveIsMasterOnly &&
+                            item.catalogOriginalRate !== null &&
+                            Math.abs((Number(item.rate) || 0) - Number(item.catalogOriginalRate)) > 0.01;
 
-                        return (
-                          <tr key={idx} className="align-top">
-                            <td className="py-2 px-3 relative">
-                              <div className="space-y-1.5">
-                                {/* Top line inside row: Part Code / Inline Catalog Picker */}
-                                <div className="flex items-center gap-1.5">
-                                  <div className="relative flex-1">
-                                    <Search className="w-3 h-3 text-zinc-400 absolute left-2 top-2 pointer-events-none" />
+                          return (
+                            <tr
+                              key={idx}
+                              onClick={() => setActiveSuggestRowIdx(idx)}
+                              className={`align-top transition-colors ${isActiveRow ? 'bg-blue-50/40' : 'hover:bg-zinc-50/70'}`}
+                            >
+                              <td className="py-3 px-2 text-center font-mono font-bold text-zinc-400">
+                                {idx + 1}
+                              </td>
+                              <td className="py-2.5 px-3">
+                                <div className="space-y-1.5">
+                                  <div className="relative">
+                                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-2 pointer-events-none" />
                                     <input
                                       type="text"
                                       data-part-search={idx}
-                                      placeholder="Search Part #, Old SKU or Type Part # / Custom Name..."
+                                      placeholder="Type Part #, Old SKU or name (pick from right panel →)..."
                                       value={item.partCode}
                                       onFocus={() => {
                                         setActiveSuggestRowIdx(idx);
-                                        setSuggestHighlightIdx(-1);
+                                        setSideCatalogSearch('');
+                                        setSuggestHighlightIdx(0);
                                       }}
                                       onChange={(e) => {
                                         handleLineItemChange(idx, 'partCode', e.target.value);
                                         setActiveSuggestRowIdx(idx);
-                                        setSuggestHighlightIdx(-1);
+                                        setSideCatalogSearch('');
+                                        setSuggestHighlightIdx(0);
                                       }}
                                       onKeyDown={(e) => {
                                         if (e.key === 'ArrowDown') {
                                           e.preventDefault();
-                                          if (activeSuggestRowIdx !== idx) {
-                                            const freshMatches = getRowCatalogMatches(rowQuery);
-                                            setActiveSuggestRowIdx(idx);
-                                            setSuggestHighlightIdx(freshMatches.length > 0 ? 0 : -1);
-                                          } else if (rowMatches.length > 0) {
-                                            setSuggestHighlightIdx(prev => (prev < rowMatches.length - 1 ? prev + 1 : 0));
+                                          e.stopPropagation();
+                                          if (panelMatches.length > 0) {
+                                            const next = suggestHighlightIdx < panelMatches.length - 1 ? suggestHighlightIdx + 1 : 0;
+                                            setSuggestHighlightIdx(next);
+                                            scrollHighlightedIntoView(next);
                                           }
                                           return;
                                         }
                                         if (e.key === 'ArrowUp') {
                                           e.preventDefault();
-                                          if (activeSuggestRowIdx !== idx) {
-                                            const freshMatches = getRowCatalogMatches(rowQuery);
-                                            setActiveSuggestRowIdx(idx);
-                                            setSuggestHighlightIdx(freshMatches.length > 0 ? freshMatches.length - 1 : -1);
-                                          } else if (rowMatches.length > 0) {
-                                            setSuggestHighlightIdx(prev => (prev > 0 ? prev - 1 : rowMatches.length - 1));
+                                          e.stopPropagation();
+                                          if (panelMatches.length > 0) {
+                                            const prev = suggestHighlightIdx > 0 ? suggestHighlightIdx - 1 : panelMatches.length - 1;
+                                            setSuggestHighlightIdx(prev);
+                                            scrollHighlightedIntoView(prev);
                                           }
                                           return;
                                         }
-                                        if (e.key === 'Enter' && activeSuggestRowIdx === idx) {
-                                          e.preventDefault();
-                                          e.stopPropagation();
-                                          if (suggestHighlightIdx >= 0 && rowMatches[suggestHighlightIdx]) {
-                                            handleSelectCatalogForRow(idx, rowMatches[suggestHighlightIdx]);
+                                        if (e.key === 'Enter' && suggestHighlightIdx >= 0 && panelMatches[suggestHighlightIdx]) {
+                                          // Only auto-pick from side panel on Enter if user typed something OR highlighted via arrows
+                                          const typed = String(item.partCode || '').trim();
+                                          if (typed && !findCatalogProduct(typed)) {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            handleSelectCatalogForRow(idx, panelMatches[suggestHighlightIdx]);
+                                            return;
                                           }
-                                          setActiveSuggestRowIdx(null);
-                                          setSuggestHighlightIdx(-1);
-                                          return;
-                                        }
-                                        if (e.key === 'Escape' && activeSuggestRowIdx === idx) {
-                                          e.preventDefault();
-                                          e.stopPropagation();
-                                          setActiveSuggestRowIdx(null);
-                                          setSuggestHighlightIdx(-1);
+                                          if (!typed && suggestHighlightIdx >= 0 && panelMatches[suggestHighlightIdx] && !item.description) {
+                                            e.preventDefault();
+                                            e.stopPropagation();
+                                            handleSelectCatalogForRow(idx, panelMatches[suggestHighlightIdx]);
+                                            return;
+                                          }
                                         }
                                       }}
-                                      className="w-full pl-6 pr-6 py-1 bg-zinc-50 border border-zinc-200 rounded-lg font-mono font-bold text-zinc-900 focus:bg-white focus:border-blue-600 focus:outline-none"
+                                      className="w-full pl-8 pr-3 py-1.5 bg-white border border-zinc-300 rounded-lg font-mono font-bold text-zinc-900 focus:border-blue-600 focus:ring-2 focus:ring-blue-600/15 focus:outline-none"
                                     />
-                                    <button
-                                      type="button"
-                                      onClick={() => setActiveSuggestRowIdx(activeSuggestRowIdx === idx ? null : idx)}
-                                      className="absolute right-1.5 top-1 text-zinc-400 hover:text-zinc-800 cursor-pointer"
-                                      title="Pick from Catalog"
-                                    >
-                                      <ChevronDown className="w-3.5 h-3.5" />
-                                    </button>
                                   </div>
-                                </div>
 
-                                {/* Title / Description */}
-                                <input
-                                  type="text"
-                                  placeholder="Item Title / Description *"
-                                  value={item.description}
-                                  onFocus={() => {
-                                    if (!item.partCode && !item.description) setActiveSuggestRowIdx(idx);
-                                  }}
-                                  onChange={(e) => handleLineItemChange(idx, 'description', e.target.value)}
-                                  className="w-full px-2 py-1 bg-white border border-zinc-200 rounded-lg font-semibold text-zinc-900 focus:border-zinc-900 focus:outline-none"
-                                />
-
-                                  {/* Small Description / Tyre No / Note right below part inside line item */}
-                                <input
-                                  type="text"
-                                  placeholder="Small note below part (optional, e.g. Tyre S/N, Fitting detail...)"
-                                  value={item.subDescription || ''}
-                                  onChange={(e) => handleLineItemChange(idx, 'subDescription', e.target.value)}
-                                  className="w-full px-2 py-0.5 bg-zinc-50/70 border border-dashed border-zinc-200 rounded text-[11px] text-zinc-600 focus:bg-white focus:border-zinc-400 focus:outline-none"
-                                />
-
-                                {/* Non-Regular (Master Catalog) Warning + Minimum Selling Price (MSP = Cost+GST) */}
-                                {effectiveIsMasterOnly && (
-                                  <div className="flex flex-wrap items-center gap-1.5 px-2 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-[11px] font-bold">
-                                    <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
-                                    <span>
-                                      Not in Regular Store (Master List) • Min MSP (Cost+GST): ₹{formatExactCurrency(effectiveMsp)}
-                                    </span>
-                                    {isOwner && matchedCat && (
-                                      <button
-                                        type="button"
-                                        onClick={() => setRegularImportTarget({ partCodes: [matchedCat.partCode], initialBrand: matchedCat.brand || '' })}
-                                        className="ml-auto px-1.5 py-0.5 bg-white hover:bg-amber-100 border border-amber-400 rounded text-[11px] text-amber-900 cursor-pointer"
-                                      >
-                                        + Move to Regular
-                                      </button>
-                                    )}
+                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                                    <input
+                                      type="text"
+                                      placeholder="Item Title / Description *"
+                                      value={item.description}
+                                      onFocus={() => setActiveSuggestRowIdx(idx)}
+                                      onChange={(e) => handleLineItemChange(idx, 'description', e.target.value)}
+                                      className="w-full px-2.5 py-1 bg-white border border-zinc-200 rounded-lg font-semibold text-zinc-900 focus:border-zinc-900 focus:outline-none"
+                                    />
+                                    <input
+                                      type="text"
+                                      placeholder="Small note (optional, e.g. Tyre S/N, fitting...)"
+                                      value={item.subDescription || ''}
+                                      onFocus={() => setActiveSuggestRowIdx(idx)}
+                                      onChange={(e) => handleLineItemChange(idx, 'subDescription', e.target.value)}
+                                      className="w-full px-2.5 py-1 bg-zinc-50 border border-dashed border-zinc-300 rounded-lg text-[11px] text-zinc-600 focus:bg-white focus:border-zinc-500 focus:outline-none"
+                                    />
                                   </div>
-                                )}
 
-                                {/* Inline Quick Register trigger whenever an unrecognized Part # is entered */}
-                                {String(item.partCode || '').trim().length >= 2 && !findCatalogProduct(item.partCode) && (
-                                  <button
-                                    type="button"
-                                    onClick={() => openRegisterProductForRow(idx, false)}
-                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold cursor-pointer"
-                                  >
-                                    <Plus className="w-3 h-3" />
-                                    <span>&quot;{String(item.partCode).trim().toUpperCase()}&quot; not in catalog — Add as New Product</span>
-                                  </button>
-                                )}
-                              </div>
-
-                              {/* Inline Catalog Dropdown */}
-                              {activeSuggestRowIdx === idx && (
-                                <div className="absolute left-3 right-3 top-10 bg-white border border-blue-200 rounded-xl shadow-xl z-40 max-h-52 overflow-y-auto divide-y divide-slate-100">
-                                  <div className="px-2.5 py-1 bg-slate-50 text-[11px] font-bold uppercase text-slate-500 flex items-center justify-between gap-2 sticky top-0">
-                                    <span>
-                                      {includeMasterSearch ? `Master + Regular (${rowMatches.length})` : `Store Regular Matches (${rowMatches.length})`} — ↑/↓ Select
-                                    </span>
-                                    <div className="flex items-center gap-2">
-                                      <button
-                                        type="button"
-                                        onMouseDown={(e) => {
-                                          e.preventDefault();
-                                          setIncludeMasterSearch(v => !v);
-                                        }}
-                                        className="text-amber-700 hover:underline cursor-pointer normal-case font-bold"
-                                      >
-                                        {includeMasterSearch ? 'Regular Only' : 'Search Master Catalog'}
-                                      </button>
-                                      <button type="button" onClick={() => setActiveSuggestRowIdx(null)} className="text-slate-400 hover:text-slate-800 cursor-pointer">
-                                        Close
-                                      </button>
+                                  {effectiveIsMasterOnly && (
+                                    <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 text-[11px] font-bold">
+                                      <AlertTriangle className="w-3 h-3 text-amber-600 shrink-0" />
+                                      <span>
+                                        Master List • Min MSP (Cost+GST): ₹{formatExactCurrency(effectiveMsp)}
+                                      </span>
+                                      {isOwner && matchedCat && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setRegularImportTarget({ partCodes: [matchedCat.partCode], initialBrand: matchedCat.brand || '' })}
+                                          className="ml-auto px-1.5 py-0.5 bg-white hover:bg-amber-100 border border-amber-400 rounded text-[11px] text-amber-900 cursor-pointer"
+                                        >
+                                          + Move to Regular
+                                        </button>
+                                      )}
                                     </div>
-                                  </div>
+                                  )}
+
                                   {String(item.partCode || '').trim().length >= 2 && !findCatalogProduct(item.partCode) && (
                                     <button
                                       type="button"
-                                      onMouseDown={(e) => {
-                                        e.preventDefault();
-                                        setActiveSuggestRowIdx(null);
-                                        openRegisterProductForRow(idx, false);
-                                      }}
-                                      className="w-full px-2.5 py-2 text-left bg-blue-50 hover:bg-blue-100 text-blue-800 text-[11px] font-bold flex items-center justify-between gap-2 cursor-pointer"
+                                      onClick={() => openRegisterProductForRow(idx, false)}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[11px] font-bold cursor-pointer"
                                     >
-                                      <span className="flex items-center gap-1.5">
-                                        <Plus className="w-3.5 h-3.5" />
-                                        <span>Register &quot;{String(item.partCode).trim().toUpperCase()}&quot; as New Product in Catalog</span>
-                                      </span>
-                                      <span className="text-[11px] bg-blue-600 text-white px-2 py-0.5 rounded font-bold">Open Modal</span>
+                                      <Plus className="w-3 h-3" />
+                                      <span>&quot;{String(item.partCode).trim().toUpperCase()}&quot; not in catalog — Add as New Product</span>
                                     </button>
                                   )}
-                                  {rowMatches.length === 0 ? (
-                                    <div className="p-2.5 text-[11px] text-slate-500">
-                                      No catalog match. Click above to register in Catalog, or keep typing for this bill only.
-                                    </div>
-                                  ) : (
-                                    rowMatches.map((prod, mIdx) => {
-                                      const prodMasterOnly = !Boolean(prod.isRegularlySold);
-                                      const prodMsp = Number(prod.msp ?? prod.tip ?? prod.ndp ?? 0);
-                                      return (
-                                        <button
-                                          key={prod.partCode}
-                                          type="button"
-                                          onMouseDown={(e) => {
-                                            e.preventDefault();
-                                            handleSelectCatalogForRow(idx, prod);
-                                            setSuggestHighlightIdx(-1);
-                                          }}
-                                          className={`w-full px-2.5 py-1.5 text-left flex items-center justify-between gap-2 cursor-pointer ${
-                                            suggestHighlightIdx === mIdx ? 'bg-blue-100' : prodMasterOnly ? 'bg-amber-50/40 hover:bg-amber-50' : 'hover:bg-blue-50'
-                                          }`}
-                                        >
-                                          <div className="min-w-0">
-                                            <span className="font-mono font-bold text-blue-700 mr-2">{prod.partCode}</span>
-                                            {prodMasterOnly && (
-                                              <span className="text-[11px] bg-amber-100 text-amber-900 border border-amber-300 px-1 rounded font-bold mr-1.5">
-                                                Master Only
-                                              </span>
-                                            )}
-                                            {prod.previousPartCodes?.length > 0 && (
-                                              <span className="text-[11px] bg-amber-100 text-amber-800 px-1 rounded font-mono mr-1.5">
-                                                Old: {prod.previousPartCodes.join(', ')}
-                                              </span>
-                                            )}
-                                            <span className="text-slate-700 font-medium truncate">{prod.description}</span>
-                                          </div>
-                                          {prodMasterOnly ? (
-                                            <span className="font-mono font-bold text-amber-800 shrink-0">
-                                              MSP: ₹{formatExactCurrency(prodMsp)} ({prod.gst})
-                                            </span>
-                                          ) : (
-                                            <span className="font-mono font-bold text-emerald-700 shrink-0">
-                                              ₹{formatExactCurrency(prod.finalPriceWithTax || prod.mrp || 0)} ({prod.gst})
-                                            </span>
-                                          )}
-                                        </button>
-                                      );
-                                    })
-                                  )}
                                 </div>
-                              )}
-                            </td>
+                              </td>
 
-                            <td className="py-2 px-2">
-                              <input
-                                type="number"
-                                min="1"
-                                data-row-qty={idx}
-                                value={item.qty}
-                                onChange={(e) => handleLineItemChange(idx, 'qty', e.target.value)}
-                                className="w-full px-1.5 py-1.5 text-center font-mono font-bold bg-transparent border border-zinc-200 rounded-lg"
-                              />
-                            </td>
+                              <td className="py-2.5 px-2">
+                                <input
+                                  type="number"
+                                  min="1"
+                                  data-row-qty={idx}
+                                  value={item.qty}
+                                  onFocus={() => setActiveSuggestRowIdx(idx)}
+                                  onChange={(e) => handleLineItemChange(idx, 'qty', e.target.value)}
+                                  className="w-full px-1.5 py-1.5 text-center font-mono font-bold bg-white border border-zinc-300 rounded-lg focus:outline-none focus:border-zinc-900"
+                                />
+                              </td>
 
-                            <td className="py-2 px-3 text-right">
-                              <input
-                                type="number"
-                                step="0.01"
-                                data-row-rate={idx}
-                                placeholder={effectiveMsp > 0 ? `≥ ₹${formatExactCurrency(effectiveMsp)}` : '0'}
-                                value={item.rate}
-                                onChange={(e) => {
-                                  setMspError('');
-                                  handleLineItemChange(idx, 'rate', e.target.value);
-                                }}
-                                className={`w-full px-1.5 py-1.5 text-right font-mono font-bold bg-transparent border rounded-lg ${
-                                  isBelowMsp
-                                    ? 'border-red-500 bg-red-50 text-red-900'
-                                    : isRateChangedByOwner
-                                      ? 'border-amber-400 bg-amber-50/50 text-amber-950'
-                                      : 'border-zinc-200'
-                                }`}
-                              />
-                              {isBelowMsp && (
-                                <span className="text-[11px] text-red-700 font-extrabold block mt-0.5">
-                                  Min MSP: ₹{formatExactCurrency(effectiveMsp)}
-                                </span>
-                              )}
-                              {!isBelowMsp && isRateChangedByOwner && (
-                                <span className="text-[11px] text-amber-700 font-bold block mt-0.5">
-                                  Catalog: ₹{formatExactCurrency(item.catalogOriginalRate)}
-                                </span>
-                              )}
-                            </td>
+                              <td className="py-2.5 px-3 text-right">
+                                <input
+                                  type="number"
+                                  step="0.01"
+                                  data-row-rate={idx}
+                                  placeholder={effectiveMsp > 0 ? `≥ ₹${formatExactCurrency(effectiveMsp)}` : '0'}
+                                  value={item.rate}
+                                  onFocus={() => setActiveSuggestRowIdx(idx)}
+                                  onChange={(e) => {
+                                    setMspError('');
+                                    handleLineItemChange(idx, 'rate', e.target.value);
+                                  }}
+                                  className={`w-full px-2 py-1.5 text-right font-mono font-bold rounded-lg border focus:outline-none ${
+                                    isBelowMsp
+                                      ? 'border-red-500 bg-red-50 text-red-900'
+                                      : isRateChangedByOwner
+                                        ? 'border-amber-400 bg-amber-50/50 text-amber-950'
+                                        : 'bg-white border-zinc-300 focus:border-zinc-900'
+                                  }`}
+                                />
+                                {isBelowMsp && (
+                                  <span className="text-[11px] text-red-700 font-extrabold block mt-0.5">
+                                    Min MSP: ₹{formatExactCurrency(effectiveMsp)}
+                                  </span>
+                                )}
+                                {!isBelowMsp && isRateChangedByOwner && (
+                                  <span className="text-[11px] text-amber-700 font-bold block mt-0.5">
+                                    Catalog: ₹{formatExactCurrency(item.catalogOriginalRate)}
+                                  </span>
+                                )}
+                              </td>
 
-                            <td className="py-2 px-2 text-center">
-                              <select
-                                value={item.gst}
-                                onChange={(e) => handleLineItemChange(idx, 'gst', e.target.value)}
-                                className="px-1 py-1.5 bg-transparent border border-zinc-200 rounded-lg text-[11px] font-bold"
-                              >
-                                {taxSlabs.map(s => <option key={s} value={s}>{s}</option>)}
-                                {!taxSlabs.includes(item.gst) && <option value={item.gst}>{item.gst}</option>}
-                              </select>
-                            </td>
+                              <td className="py-2.5 px-2 text-center">
+                                <CustomSelectField
+                                  value={item.gst}
+                                  options={taxSlabs.includes(item.gst) ? taxSlabs : [...taxSlabs, item.gst]}
+                                  showPlaceholder={false}
+                                  allowCustom={false}
+                                  compact
+                                  triggerDataAttrs={{ 'data-row-gst': idx }}
+                                  onFocus={() => setActiveSuggestRowIdx(idx)}
+                                  onChange={(val) => handleLineItemChange(idx, 'gst', val)}
+                                  onAfterSelect={() => {
+                                    if (idx === lineItems.length - 1) {
+                                      const curRow = lineItems[idx];
+                                      if (curRow && (String(curRow.partCode || '').trim() || String(curRow.description || '').trim())) {
+                                        handleAddLine(true);
+                                        return true;
+                                      }
+                                    }
+                                    return false;
+                                  }}
+                                  selectClassName="w-full px-1.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-[11px] font-bold focus:outline-none focus:border-zinc-900"
+                                />
+                              </td>
 
-                            <td className="py-2 px-3 text-right font-mono font-bold pt-3">
-                              ₹{Number(item.total || 0).toFixed(2)}
-                            </td>
+                              <td className="py-3 px-3 text-right font-mono font-black text-zinc-900 whitespace-nowrap">
+                                ₹{Number(item.total || 0).toFixed(2)}
+                              </td>
 
-                            <td className="py-2 px-2 text-center pt-2.5">
-                              {lineItems.length > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveLine(idx)}
-                                  className="text-zinc-400 hover:text-red-600 p-1 cursor-pointer"
-                                >
-                                  <X className="w-3.5 h-3.5" />
-                                </button>
-                              )}
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Payment, Bank Toggle & Totals */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-3 border-t border-zinc-100">
-                <div className="space-y-2.5">
-                  <div>
-                    <label className="font-semibold text-zinc-700 block mb-1">Payment Mode</label>
-                    <div className="flex gap-2">
-                      {['CASH', 'UPI', 'CARD', 'CREDIT'].map(m => (
-                        <button
-                          key={m}
-                          type="button"
-                          onClick={() => setPaymentMode(m)}
-                          className={`px-3 py-1 rounded-lg border font-semibold text-xs cursor-pointer ${
-                            paymentMode === m
-                              ? 'bg-zinc-900 text-white border-zinc-900'
-                              : 'bg-zinc-50 hover:bg-zinc-100 text-zinc-700 border-zinc-200'
-                          }`}
-                        >
-                          {m}
-                        </button>
-                      ))}
-                    </div>
+                              <td className="py-2.5 px-2 text-center">
+                                {lineItems.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveLine(idx)}
+                                    className="text-zinc-400 hover:text-red-600 p-1 rounded cursor-pointer"
+                                    title="Remove row"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
 
-                  {docType === 'ESTIMATE' && (
-                    <input
-                      type="text"
-                      placeholder="Estimate validity note (Optional, e.g. Valid for 7 days)"
-                      value={validityText}
-                      onChange={(e) => setValidityText(e.target.value)}
-                      className="w-full px-3 py-1.5 bg-amber-50/50 border border-amber-200 rounded-xl"
-                    />
+                  <div className="mt-2.5 flex items-center justify-between">
+                    <button
+                      type="button"
+                      onClick={() => handleAddLine(true)}
+                      className="px-3.5 py-1.5 bg-zinc-100 hover:bg-zinc-200 border border-zinc-300 rounded-xl text-xs font-bold text-zinc-800 inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" /> Add Another Item Row
+                    </button>
+                    <span className="text-[11px] text-zinc-400">
+                      Press <kbd className="px-1 bg-zinc-100 border border-zinc-200 rounded font-mono">Enter</kbd> on GST % to add next row automatically
+                    </span>
+                  </div>
+                </div>
+
+                {/* Fixed Bottom Payment, Totals & Save Bar */}
+                <div className="shrink-0 px-4 sm:px-5 py-3 border-t border-zinc-200 bg-zinc-50 space-y-2.5">
+                  {mspError && (
+                    <div className="p-2.5 bg-red-50 border border-red-300 rounded-xl text-red-900 font-bold text-xs flex items-center gap-2">
+                      <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
+                      <span>{mspError}</span>
+                    </div>
                   )}
 
-                  <input
-                    type="text"
-                    placeholder="Remarks / payment reference (Optional)"
-                    value={notes}
-                    onChange={(e) => setNotes(e.target.value)}
-                    className="w-full px-3 py-1.5 bg-zinc-50 border border-zinc-200 rounded-xl"
-                  />
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[260px]">
+                      <div className="flex items-center gap-1">
+                        {['CASH', 'UPI', 'CARD', 'CREDIT'].map(m => (
+                          <button
+                            key={m}
+                            type="button"
+                            onClick={() => setPaymentMode(m)}
+                            className={`px-2.5 py-1.5 rounded-lg border font-bold text-[11px] cursor-pointer transition ${
+                              paymentMode === m
+                                ? 'bg-zinc-900 text-white border-zinc-900'
+                                : 'bg-white hover:bg-zinc-100 text-zinc-700 border-zinc-300'
+                            }`}
+                          >
+                            {m}
+                          </button>
+                        ))}
+                      </div>
 
-                  <div className="flex items-center justify-between gap-2 bg-blue-50/60 border border-blue-200 rounded-xl px-3 py-2">
-                    <label className="flex items-center gap-2 font-semibold text-blue-950 cursor-pointer">
+                      {docType === 'ESTIMATE' && (
+                        <input
+                          type="text"
+                          placeholder="Validity (e.g. Valid 7 days)"
+                          value={validityText}
+                          onChange={(e) => setValidityText(e.target.value)}
+                          className="w-40 px-2.5 py-1.5 bg-amber-50/70 border border-amber-300 rounded-lg text-[11px]"
+                        />
+                      )}
+
                       <input
-                        type="checkbox"
-                        checked={includeBankDetails}
-                        onChange={(e) => setIncludeBankDetails(e.target.checked)}
+                        type="text"
+                        placeholder="Remarks / payment ref..."
+                        value={notes}
+                        onChange={(e) => setNotes(e.target.value)}
+                        className="flex-1 min-w-[150px] max-w-xs px-2.5 py-1.5 bg-white border border-zinc-300 rounded-lg text-[11px]"
                       />
-                      <span>Show Bank Details on Print</span>
-                    </label>
-                  </div>
-                </div>
 
-                <div className="bg-zinc-50 border border-zinc-200 rounded-xl p-3 space-y-1.5 font-mono text-xs h-fit">
-                  <div className="flex justify-between text-zinc-500">
-                    <span>Taxable Base:</span>
-                    <span>₹{subtotal.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between text-zinc-500">
-                    <span>Total GST Tax:</span>
-                    <span>₹{totalTax.toFixed(2)}</span>
-                  </div>
-                  <div className="flex justify-between font-bold text-zinc-950 text-base pt-1 border-t border-zinc-200">
-                    <span>Grand Total:</span>
-                    <span>₹{grandTotal.toFixed(2)}</span>
+                      <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-950 bg-blue-50 border border-blue-200 px-2.5 py-1.5 rounded-lg cursor-pointer whitespace-nowrap">
+                        <input
+                          type="checkbox"
+                          checked={includeBankDetails}
+                          onChange={(e) => setIncludeBankDetails(e.target.checked)}
+                        />
+                        <span>Bank on Print</span>
+                      </label>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-4 ml-auto">
+                      <div className="text-right font-mono leading-tight">
+                        <div className="text-[11px] text-zinc-500">
+                          Base ₹{subtotal.toFixed(2)} • GST ₹{totalTax.toFixed(2)}
+                        </div>
+                        <div className="text-xl font-black text-zinc-950">
+                          ₹{grandTotal.toFixed(2)}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setShowNewModal(false)}
+                          className="px-4 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 rounded-xl text-zinc-700 font-bold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={isSavingBill}
+                          className={`px-5 py-2 text-white font-extrabold rounded-xl shadow-xs cursor-pointer ${
+                            docType === 'ESTIMATE' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-zinc-900 hover:bg-zinc-800'
+                          }`}
+                        >
+                          {editingInvoiceNumber
+                            ? (isSavingBill ? 'Updating...' : 'Update & Preview')
+                            : (docType === 'ESTIMATE' ? 'Save ESTIMATE' : 'Save & Preview Bill')}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              {mspError && (
-                <div className="p-3 bg-red-50 border border-red-300 rounded-xl text-red-900 font-bold text-xs flex items-center gap-2">
-                  <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
-                  <span>{mspError}</span>
-                </div>
-              )}
+              {/* RIGHT PANE: Tally-Style Live Catalog Browser Side Panel */}
+              <aside
+                aria-label="Product List Browser"
+                data-ssm-skip-enter="1"
+                className="w-full lg:w-[390px] xl:w-[440px] shrink-0 h-[32vh] lg:h-auto min-h-0 flex flex-col bg-slate-50 border-t lg:border-t-0 lg:border-l border-zinc-300"
+              >
+                <div className="shrink-0 p-3 bg-white border-b border-zinc-200 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-extrabold text-zinc-900 flex items-center gap-1.5">
+                      <Search className="w-3.5 h-3.5 text-blue-600" />
+                      <span>List of Products</span>
+                      <span className="text-[11px] font-mono font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
+                        Row #{targetRowIdx + 1}
+                      </span>
+                    </span>
+                    <span className="text-[11px] font-mono text-zinc-500">
+                      {panelMatches.length} shown
+                    </span>
+                  </div>
 
-              {/* Submit Buttons */}
-              <div className="pt-3 border-t border-zinc-100 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowNewModal(false)}
-                  className="px-4 py-2 border border-zinc-200 rounded-xl hover:bg-zinc-50 text-zinc-700 font-semibold cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingBill}
-                  className={`px-5 py-2 text-white font-bold rounded-xl shadow-xs cursor-pointer ${
-                    docType === 'ESTIMATE' ? 'bg-amber-600 hover:bg-amber-700' : 'bg-zinc-900 hover:bg-zinc-800'
-                  }`}
-                >
-                  {editingInvoiceNumber
-                    ? (isSavingBill ? 'Updating...' : 'Update & Preview')
-                    : (docType === 'ESTIMATE' ? 'Save & Preview ESTIMATE' : 'Save & Preview Tax Bill')}
-                </button>
-              </div>
+                  {/* Regular vs Master Switcher */}
+                  <div className="grid grid-cols-2 gap-1 bg-zinc-100 p-1 rounded-xl border border-zinc-200 text-[11px] font-bold">
+                    <button
+                      type="button"
+                      onClick={() => { setIncludeMasterSearch(false); setSuggestHighlightIdx(0); }}
+                      className={`py-1.5 px-2 rounded-lg cursor-pointer transition ${
+                        !includeMasterSearch ? 'bg-white text-zinc-900 shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
+                      }`}
+                    >
+                      Regular Store ({regularProductsArr.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setIncludeMasterSearch(true); setSuggestHighlightIdx(0); }}
+                      className={`py-1.5 px-2 rounded-lg cursor-pointer transition ${
+                        includeMasterSearch ? 'bg-amber-100 text-amber-950 shadow-2xs' : 'text-zinc-600 hover:text-zinc-900'
+                      }`}
+                    >
+                      + Master ({productsArr.length})
+                    </button>
+                  </div>
+
+                  {/* Independent Side Panel Search */}
+                  <div className="relative">
+                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-2 pointer-events-none" />
+                    <input
+                      type="text"
+                      data-ssm-skip-enter="1"
+                      placeholder="Filter product list by SKU, name, brand..."
+                      value={sideCatalogSearch}
+                      onChange={(e) => {
+                        setSideCatalogSearch(e.target.value);
+                        setSuggestHighlightIdx(0);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'ArrowDown') {
+                          e.preventDefault();
+                          if (panelMatches.length > 0) {
+                            const next = suggestHighlightIdx < panelMatches.length - 1 ? suggestHighlightIdx + 1 : 0;
+                            setSuggestHighlightIdx(next);
+                            scrollHighlightedIntoView(next);
+                          }
+                        } else if (e.key === 'ArrowUp') {
+                          e.preventDefault();
+                          if (panelMatches.length > 0) {
+                            const prev = suggestHighlightIdx > 0 ? suggestHighlightIdx - 1 : panelMatches.length - 1;
+                            setSuggestHighlightIdx(prev);
+                            scrollHighlightedIntoView(prev);
+                          }
+                        } else if (e.key === 'Enter' && panelMatches[suggestHighlightIdx]) {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          handleSelectCatalogForRow(targetRowIdx, panelMatches[suggestHighlightIdx]);
+                        }
+                      }}
+                      className="w-full pl-8 pr-7 py-1.5 bg-zinc-50 border border-zinc-300 rounded-lg text-xs font-medium text-zinc-900 focus:bg-white focus:outline-none focus:border-blue-600"
+                    />
+                    {sideCatalogSearch && (
+                      <button
+                        type="button"
+                        onClick={() => setSideCatalogSearch('')}
+                        className="absolute right-2 top-1.5 text-zinc-400 hover:text-zinc-700 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {/* Scrollable Non-Overlapping Product Cards */}
+                <div ref={sideListRef} className="flex-1 min-h-0 overflow-y-auto divide-y divide-zinc-200/80">
+                  {panelExactMissing && (
+                    <button
+                      type="button"
+                      onClick={() => openRegisterProductForRow(targetRowIdx, false)}
+                      className="w-full px-3.5 py-2.5 text-left bg-blue-50 hover:bg-blue-100 text-blue-900 text-xs font-bold flex items-center justify-between gap-2 cursor-pointer"
+                    >
+                      <span className="truncate">+ Register &quot;{trimmedPanelCode.toUpperCase()}&quot;</span>
+                      <span className="px-2 py-0.5 bg-blue-600 text-white rounded text-[11px] shrink-0">New</span>
+                    </button>
+                  )}
+
+                  {panelMatches.length === 0 ? (
+                    <div className="p-6 text-center text-xs text-zinc-500 space-y-2">
+                      <p>No matching products in {includeMasterSearch ? 'Master + Regular' : 'Regular Store'}.</p>
+                      {!includeMasterSearch && (
+                        <button
+                          type="button"
+                          onClick={() => setIncludeMasterSearch(true)}
+                          className="px-3 py-1.5 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold rounded-lg cursor-pointer"
+                        >
+                          Search Master Catalog Instead
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    panelMatches.map((prod, mIdx) => {
+                      const prodMasterOnly = !Boolean(prod.isRegularlySold);
+                      const prodMsp = Number(prod.msp ?? prod.tip ?? prod.ndp ?? 0);
+                      const isHighlighted = suggestHighlightIdx === mIdx;
+                      return (
+                        <button
+                          key={prod.partCode}
+                          type="button"
+                          data-side-item={mIdx}
+                          onMouseEnter={() => setSuggestHighlightIdx(mIdx)}
+                          onClick={() => handleSelectCatalogForRow(targetRowIdx, prod)}
+                          className={`w-full px-3.5 py-2.5 text-left transition cursor-pointer flex flex-col gap-1 ${
+                            isHighlighted
+                              ? 'bg-blue-100/90 ring-1 ring-inset ring-blue-400'
+                              : prodMasterOnly
+                                ? 'bg-amber-50/40 hover:bg-amber-50'
+                                : 'bg-white hover:bg-zinc-50'
+                          }`}
+                        >
+                          {/* Row 1: SKU + Badges (left) | Price (right, NEVER overlaps!) */}
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 flex flex-wrap items-center gap-1">
+                              <span className="font-mono font-bold text-xs text-blue-700 break-all">
+                                {prod.partCode}
+                              </span>
+                              {prodMasterOnly && (
+                                <span className="px-1.5 py-0.2 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold shrink-0">
+                                  Master
+                                </span>
+                              )}
+                              {!prodMasterOnly && (
+                                <span className="px-1.5 py-0.2 rounded bg-zinc-100 text-zinc-600 text-[10px] font-semibold shrink-0">
+                                  {prod.gst}
+                                </span>
+                              )}
+                            </div>
+
+                            {prodMasterOnly ? (
+                              <span className="font-mono font-extrabold text-xs text-amber-900 whitespace-nowrap shrink-0">
+                                MSP ₹{formatExactCurrency(prodMsp)}
+                              </span>
+                            ) : (
+                              <span className="font-mono font-black text-xs text-emerald-700 whitespace-nowrap shrink-0">
+                                ₹{formatExactCurrency(prod.finalPriceWithTax || prod.mrp || 0)}
+                              </span>
+                            )}
+                          </div>
+
+                          {/* Row 2: Full readable description */}
+                          <div className="text-xs text-zinc-700 font-medium leading-snug line-clamp-2">
+                            {prod.description || '—'}
+                          </div>
+
+                          {/* Row 3: Optional metadata */}
+                          {(prod.brand || prod.previousPartCodes?.length > 0 || prod.warranty) && (
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-zinc-500">
+                              {prod.brand && <span className="font-semibold text-zinc-600">{prod.brand}</span>}
+                              {prod.warranty && <span className="text-purple-700 font-semibold">• {prod.warranty}</span>}
+                              {prod.previousPartCodes?.length > 0 && (
+                                <span className="font-mono text-amber-800">• Old: {prod.previousPartCodes.join(', ')}</span>
+                              )}
+                            </div>
+                          )}
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </aside>
             </form>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* Popup Prompt: Register New Part Number(s) Found in Estimate / Bill */}
       {newPartPrompt && (

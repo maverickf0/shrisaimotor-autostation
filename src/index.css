@@ -40,6 +40,30 @@
     outline: 2px solid #2563EB;
     outline-offset: 0px;
   }
+
+  /* Opt-in alternating zebra-striped rows + clear hover (list tables only; never affects form-entry or print tables) */
+  @media screen {
+    .ssm-zebra-table tbody > tr:nth-child(odd) {
+      background-color: #FFFFFF;
+    }
+    .ssm-zebra-table tbody > tr:nth-child(even) {
+      background-color: #EEF2F6;
+    }
+    .ssm-zebra-table tbody > tr:hover {
+      background-color: #DBEAFE;
+    }
+  }
+}
+
+/* Slightly darker fill on active/focused light form fields (beats Tailwind bg-white / focus:bg-white) */
+@media screen {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.text-white):not(.bg-transparent):focus,
+  select:not(.text-white):not(.bg-transparent):focus,
+  textarea:not(.text-white):not(.bg-transparent):focus,
+  [data-ssm-select-trigger="1"]:focus {
+    background-color: #E7EEF7;
+    border-color: #1D4ED8;
+  }
 }
 
 /* Smooth glass chrome utility (never applied over dense ₹ tables) */

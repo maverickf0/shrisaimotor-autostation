@@ -59,16 +59,32 @@ export default function App() {
   const [stationModule, setStationModule] = useState('spares');
   const [visitedModules, setVisitedModules] = useState(() => ({ spares: true }));
   const [batterySubView, setBatterySubView] = useState('register'); // 'register' | 'calculator' | 'claims'
+  const [quickCreateNonces, setQuickCreateNonces] = useState({ billing: 0, quotes: 0, battery: 0, workshop: 0 });
   const [salesIncludeTypes, setSalesIncludeTypes] = useState(() => loadSavedIncludeTypes());
-
-  const handleChangeSalesIncludeTypes = useCallback((nextTypes) => {
-    setSalesIncludeTypes(nextTypes);
-    saveIncludeTypes(nextTypes);
-  }, []);
 
   const activateModule = useCallback((mod) => {
     setVisitedModules(prev => (prev[mod] ? prev : { ...prev, [mod]: true }));
     setStationModule(mod);
+  }, []);
+
+  const handleQuickAccess = useCallback((mod) => {
+    if (mod === 'spares') {
+      activateModule('spares');
+      setActiveTab('catalog');
+      return;
+    }
+    if (mod === 'battery') {
+      setBatterySubView('register');
+    }
+    if (mod === 'billing' || mod === 'quotes' || mod === 'battery' || mod === 'workshop') {
+      setQuickCreateNonces(prev => ({ ...prev, [mod]: Date.now() }));
+    }
+    activateModule(mod);
+  }, [activateModule]);
+
+  const handleChangeSalesIncludeTypes = useCallback((nextTypes) => {
+    setSalesIncludeTypes(nextTypes);
+    saveIncludeTypes(nextTypes);
   }, []);
 
   // Clean Spares sub-tabs: 'catalog', 'history' (Settings moved to right gear!)
@@ -134,11 +150,11 @@ export default function App() {
         setSidebarCollapsed(c => !c);
         return;
       }
-      if (e.key === 'F1') { e.preventDefault(); activateModule('billing'); return; }
-      if (e.key === 'F4') { e.preventDefault(); activateModule('spares'); setActiveTab('catalog'); return; }
-      if (e.key === 'F6') { e.preventDefault(); activateModule('quotes'); return; }
-      if (e.key === 'F7') { e.preventDefault(); activateModule('battery'); return; }
-      if (e.key === 'F8') { e.preventDefault(); activateModule('workshop'); return; }
+      if (e.key === 'F1') { e.preventDefault(); handleQuickAccess('billing'); return; }
+      if (e.key === 'F4') { e.preventDefault(); handleQuickAccess('spares'); return; }
+      if (e.key === 'F6') { e.preventDefault(); handleQuickAccess('quotes'); return; }
+      if (e.key === 'F7') { e.preventDefault(); handleQuickAccess('battery'); return; }
+      if (e.key === 'F8') { e.preventDefault(); handleQuickAccess('workshop'); return; }
       if ((e.key === '/' || (e.ctrlKey && e.key.toLowerCase() === 'k')) && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
         e.preventDefault();
         handleFocusSearch();
@@ -1073,6 +1089,7 @@ export default function App() {
                     settings={settingsObj}
                     onRefreshData={loadData}
                     branchDetails={branchDetails}
+                    quickCreateNonce={quickCreateNonces.quotes}
                   />
                 </div>
               )}
@@ -1091,6 +1108,7 @@ export default function App() {
                     onCloseIncomingBillPreview={handleBillPreviewClosed}
                     incomingPhotoBill={incomingPhotoBill}
                     onClearIncomingPhotoBill={handleClearIncomingPhotoBill}
+                    quickCreateNonce={quickCreateNonces.billing}
                   />
                 </div>
               )}
@@ -1108,6 +1126,7 @@ export default function App() {
                     onConvertedToBill={handleConvertedToBill}
                     incomingPhotoChalan={incomingPhotoChalan}
                     onClearIncomingPhotoChalan={handleClearIncomingPhotoChalan}
+                    quickCreateNonce={quickCreateNonces.battery}
                   />
                 </div>
               )}
@@ -1120,6 +1139,7 @@ export default function App() {
                     branchDetails={branchDetails}
                     settings={settingsObj}
                     onSettingsUpdated={loadData}
+                    quickCreateNonce={quickCreateNonces.workshop}
                   />
                 </div>
               )}
@@ -1319,8 +1339,8 @@ export default function App() {
       )}
       </div>
 
-      {/* Floating F-Key Shortcut Dock */}
-      <nav aria-label="Quick module shortcuts" className="fixed left-1/2 bottom-3 -translate-x-1/2 z-30 bg-zinc-900/95 border border-white/15 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 shadow-xl print:hidden">
+      {/* Floating F-Key Shortcut Dock (visible above full-screen billing, below confirm popups) */}
+      <nav aria-label="Quick module shortcuts" className="fixed left-1/2 bottom-2.5 -translate-x-1/2 z-[55] bg-zinc-900/95 border border-white/15 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 shadow-xl print:hidden">
         {[
           ['F1', 'Bill', 'billing'],
           ['F4', 'Price Book', 'spares'],
@@ -1331,7 +1351,7 @@ export default function App() {
           <button
             key={k}
             type="button"
-            onClick={() => activateModule(mod)}
+            onClick={() => handleQuickAccess(mod)}
             aria-current={stationModule === mod ? 'page' : undefined}
             className={`px-2.5 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors border ${
               stationModule === mod

@@ -824,16 +824,38 @@ export default function PriceCatalog({
               </button>
             )}
 
-            {/* Add Selected to Store Regular List -> Opens Brand + Profit Bracket Modal */}
-            {viewMode === 'ALL' && isOwner && (
-              <button
-                onClick={(e) => handleOpenImportBracketModal(Array.from(selectedCodes), selectedBrand !== 'ALL' ? selectedBrand : '', e)}
-                className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg transition flex items-center gap-1.5 cursor-pointer"
-              >
-                <Star className="w-3.5 h-3.5 fill-amber-200 text-amber-100" />
-                <span>Add to Regular List</span>
-              </button>
-            )}
+            {/* Smart Regular List Bulk Actions (checks whether selected items are already Regular) */}
+            {viewMode === 'ALL' && isOwner && (() => {
+              const selectedItemsList = allItems.filter(it => selectedCodes.has(it.partCode));
+              const selectedRegularCodes = selectedItemsList.filter(it => Boolean(it.isRegularlySold)).map(it => it.partCode);
+              const selectedNonRegularCodes = selectedItemsList.filter(it => !it.isRegularlySold).map(it => it.partCode);
+              const isMixed = selectedRegularCodes.length > 0 && selectedNonRegularCodes.length > 0;
+              return (
+                <>
+                  {selectedNonRegularCodes.length > 0 && (
+                    <button
+                      onClick={(e) => handleOpenImportBracketModal(selectedNonRegularCodes, selectedBrand !== 'ALL' ? selectedBrand : '', e)}
+                      className="px-3 py-1.5 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5 fill-amber-200 text-amber-100" />
+                      <span>{isMixed ? `Add ${selectedNonRegularCodes.length} New to Regular` : 'Add to Regular List'}</span>
+                    </button>
+                  )}
+                  {selectedRegularCodes.length > 0 && (
+                    <button
+                      onClick={() => {
+                        onBulkSetRegularlySold(selectedRegularCodes, false);
+                        setSelectedCodes(new Set());
+                      }}
+                      className="px-3 py-1.5 bg-amber-900/60 hover:bg-amber-800 border border-amber-400/50 text-amber-100 font-semibold rounded-lg transition flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Star className="w-3.5 h-3.5 text-amber-300" />
+                      <span>{isMixed ? `Remove ${selectedRegularCodes.length} from Regular` : 'Remove from Regular List'}</span>
+                    </button>
+                  )}
+                </>
+              );
+            })()}
 
             {/* Delete Selected from Master Catalog */}
             {viewMode === 'ALL' && isOwner && (
@@ -973,7 +995,7 @@ export default function PriceCatalog({
           onScroll={handleTableScroll}
           className="flex-1 min-h-0 overflow-auto custom-h-scroll print:overflow-visible print:max-h-none"
         >
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse ssm-zebra-table">
             
             <thead className="sticky top-0 z-10 bg-slate-100 shadow-[0_1px_0_0_#e2e8f0] print:static print:shadow-none">
               <tr className="bg-slate-100 border-b border-slate-200 text-slate-600 font-bold uppercase tracking-wider text-[11px]">
@@ -1039,7 +1061,7 @@ export default function PriceCatalog({
                       key={item.partCode}
                       onDoubleClick={() => isOwner && onEditItem && onEditItem(item)}
                       title={isOwner ? 'Double-click row to open Edit Panel' : undefined}
-                      className={`hover:bg-blue-50/30 transition group ${
+                      className={`hover:bg-blue-100 transition group ${
                         isOwner ? 'cursor-pointer' : ''
                       } ${isSelected ? 'bg-blue-50/50' : ''}`}
                     >
