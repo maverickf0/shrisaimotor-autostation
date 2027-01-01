@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   Receipt, Plus, Printer, Trash2, Search, ArrowRightLeft, Edit3,
-  FileText, X, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive, UploadCloud, AlertTriangle, Star, Camera, Mic
+  FileText, X, Minus, RefreshCw, Landmark, Calendar, ChevronDown, Check, Sparkles, Archive, UploadCloud, AlertTriangle, Star, Camera, Mic
 } from 'lucide-react';
 import {
   fetchInvoicesApi,
@@ -28,6 +28,7 @@ import ImportToRegularModal from './ImportToRegularModal';
 import PhotoToBillModal from './PhotoToBillModal';
 import VoiceBillingAssistant from './VoiceBillingAssistant';
 import TablePaginationBar from './TablePaginationBar';
+import UnsavedChangesModal from './UnsavedChangesModal';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps, advanceFormFocus, retreatFormFocus } from '../utils/modalHelper';
 import { formatTypedDate } from '../utils/dateHelper';
@@ -112,7 +113,10 @@ export default function BillingManager({
   onCloseIncomingBillPreview,
   incomingPhotoBill = null,
   onClearIncomingPhotoBill,
-  quickCreateNonce = 0
+  quickCreateNonce = 0,
+  onDraftStatusChange,
+  draftActionReq = null,
+  onMinimizeNavigate
 }) {
   const taxSlabs = Array.isArray(settings?.taxSlabs) && settings.taxSlabs.length > 0
     ? settings.taxSlabs
@@ -203,6 +207,96 @@ export default function BillingManager({
   const [newPartPrompt, setNewPartPrompt] = useState(null); // { pendingPayload, items: [{ idx, partCode, description, rate, gst }] }
   const [registerProductModal, setRegisterProductModal] = useState(null); // { rowIdx, fromSavePrompt, initialValues }
   const [isSavingBill, setIsSavingBill] = useState(false);
+  const [isBillMinimized, setIsBillMinimized] = useState(false);
+  const [showBillUnsavedModal, setShowBillUnsavedModal] = useState(false);
+  const billBaselineRef = useRef(null);
+  const lastBillDraftReqRef = useRef(0);
+
+  const getBillSnapshot = () => JSON.stringify({
+    docType,
+    manualBillNumber: String(manualBillNumber || '').trim(),
+    chalanNumber: String(chalanNumber || '').trim(),
+    documentDate: String(documentDate || '').trim(),
+    customerName: String(customerName || '').trim(),
+    customerPhone: String(customerPhone || '').trim(),
+    customerAddress: String(customerAddress || '').trim(),
+    vehicleType: String(vehicleType || '').trim(),
+    vehicleModel: String(vehicleModel || '').trim(),
+    vehicleNumber: String(vehicleNumber || '').trim(),
+    billDescription: String(billDescription || '').trim(),
+    paymentMode,
+    includeBankDetails,
+    notes: String(notes || '').trim(),
+    items: (lineItems || []).map(it => ({
+      p: String(it.partCode || '').trim(),
+      d: String(it.description || '').trim(),
+      s: String(it.subDescription || '').trim(),
+      q: Number(it.qty) || 0,
+      r: Number(it.rate) || 0,
+      g: String(it.gst || '')
+    }))
+  });
+
+  const isBillDirty = Boolean(
+    showNewModal &&
+    billBaselineRef.current !== null &&
+    getBillSnapshot() !== billBaselineRef.current
+  );
+
+  useEffect(() => {
+    if (showNewModal) {
+      setIsBillMinimized(false);
+      // Capture initial snapshot after state settles when opening create/edit modal
+      const t = setTimeout(() => {
+        billBaselineRef.current = getBillSnapshot();
+      }, 40);
+      return () => clearTimeout(t);
+    }
+    billBaselineRef.current = null;
+    setIsBillMinimized(false);
+    setShowBillUnsavedModal(false);
+  }, [showNewModal, editingInvoiceNumber]);
+
+  const requestCloseBill = () => {
+    if (isBillDirty) {
+      setShowBillUnsavedModal(true);
+    } else {
+      setShowNewModal(false);
+    }
+  };
+
+  const handleMinimizeBill = () => {
+    setIsBillMinimized(true);
+    if (onMinimizeNavigate) onMinimizeNavigate();
+  };
+
+  useEffect(() => {
+    if (!onDraftStatusChange) return;
+    if (!showNewModal) {
+      onDraftStatusChange(null);
+      return;
+    }
+    const filledCount = (lineItems || []).filter(it => String(it.partCode || '').trim() || String(it.description || '').trim()).length;
+    const prefix = docType === 'ESTIMATE' ? 'Estimate' : 'Bill';
+    const who = customerName.trim() || (editingInvoiceNumber || 'Walk-in');
+    onDraftStatusChange({
+      open: true,
+      minimized: isBillMinimized,
+      dirty: isBillDirty,
+      label: `${prefix} • ${who}${filledCount > 0 ? ` (${filledCount})` : ''}`
+    });
+  }, [showNewModal, isBillMinimized, isBillDirty, docType, customerName, editingInvoiceNumber, lineItems, onDraftStatusChange]);
+
+  useEffect(() => {
+    if (!draftActionReq || !draftActionReq.ts || draftActionReq.ts === lastBillDraftReqRef.current) return;
+    lastBillDraftReqRef.current = draftActionReq.ts;
+    if (draftActionReq.type === 'restore' && showNewModal) {
+      setIsBillMinimized(false);
+    } else if (draftActionReq.type === 'close' && showNewModal) {
+      setIsBillMinimized(false);
+      setTimeout(() => requestCloseBill(), 20);
+    }
+  }, [draftActionReq]);
 
   const formRef = useRef(null);
   const suggestWrapRef = useRef(null);
@@ -1439,13 +1533,13 @@ export default function BillingManager({
 
         return (
           <div
-            data-ssm-modal="1"
+            data-ssm-modal={isBillMinimized ? undefined : '1'}
             role="dialog"
             aria-modal="true"
             aria-label={editingInvoiceNumber ? `Editing ${editingInvoiceNumber}` : 'Create Counter Bill or Estimate'}
-            className="fixed inset-0 z-50 bg-zinc-100 flex flex-col w-screen h-dvh pb-14 overflow-hidden print:hidden"
+            className={isBillMinimized ? 'hidden' : 'fixed inset-0 z-50 bg-zinc-100 flex flex-col w-screen h-dvh pb-14 overflow-hidden print:hidden'}
             ref={(el) => {
-              if (el) el.__ssmEscapeClose = () => setShowNewModal(false);
+              if (el) el.__ssmEscapeClose = () => requestCloseBill();
             }}
           >
             {/* Compact Full-Width Voucher Header Bar */}
@@ -1528,7 +1622,17 @@ export default function BillingManager({
                 </label>
                 <button
                   type="button"
-                  onClick={() => setShowNewModal(false)}
+                  onClick={handleMinimizeBill}
+                  aria-label="Minimize bill to check prices"
+                  title="Minimize draft & open Price Book (F4)"
+                  className="px-2 py-1 rounded-lg text-zinc-300 hover:text-white hover:bg-zinc-800 cursor-pointer inline-flex items-center gap-1 text-[11px] font-bold"
+                >
+                  <Minus className="w-4 h-4" />
+                  <span className="hidden sm:inline">Minimize</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={requestCloseBill}
                   aria-label="Close billing screen"
                   className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
                 >
@@ -1986,7 +2090,7 @@ export default function BillingManager({
                       <div className="flex items-center gap-2">
                         <button
                           type="button"
-                          onClick={() => setShowNewModal(false)}
+                          onClick={requestCloseBill}
                           className="px-4 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 rounded-xl text-zinc-700 font-bold cursor-pointer"
                         >
                           Cancel
@@ -2638,6 +2742,24 @@ export default function BillingManager({
         type="danger"
         onConfirm={executeDeleteInvoice}
         onCancel={() => setInvoiceToDelete(null)}
+      />
+
+      <UnsavedChangesModal
+        isOpen={showBillUnsavedModal}
+        title={docType === 'ESTIMATE' ? 'Unsaved Estimate Changes' : 'Unsaved Bill Changes'}
+        message={`Save your ${docType === 'ESTIMATE' ? 'estimate' : 'bill'} for ${customerName.trim() || 'Walk-in'} before closing?`}
+        saving={isSavingBill}
+        onSave={() => {
+          setShowBillUnsavedModal(false);
+          if (formRef.current && typeof formRef.current.requestSubmit === 'function') {
+            formRef.current.requestSubmit();
+          }
+        }}
+        onDiscard={() => {
+          setShowBillUnsavedModal(false);
+          setShowNewModal(false);
+        }}
+        onKeepEditing={() => setShowBillUnsavedModal(false)}
       />
 
     </div>

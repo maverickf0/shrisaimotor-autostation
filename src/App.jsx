@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { 
   Boxes, FileText, History, UploadCloud, RefreshCw, AlertCircle,
   Building2, Calculator, Receipt, BatteryCharging, Wrench, Settings, Download, X,
-  ChevronRight, ChevronLeft, Menu, Search, Camera, Tablet, IndianRupee
+  ChevronRight, ChevronLeft, Menu, Search, Camera, Tablet, IndianRupee, Minus
 } from 'lucide-react';
 
 import { 
@@ -60,12 +60,47 @@ export default function App() {
   const [visitedModules, setVisitedModules] = useState(() => ({ spares: true }));
   const [batterySubView, setBatterySubView] = useState('register'); // 'register' | 'calculator' | 'claims'
   const [quickCreateNonces, setQuickCreateNonces] = useState({ billing: 0, quotes: 0, battery: 0, workshop: 0 });
+  const [minimizedDrafts, setMinimizedDrafts] = useState({});
+  const [draftActionReqs, setDraftActionReqs] = useState({ billing: null, battery: null, quotes: null });
   const [salesIncludeTypes, setSalesIncludeTypes] = useState(() => loadSavedIncludeTypes());
+
+  const handleDraftStatusChange = useCallback((mod, info) => {
+    setMinimizedDrafts(prev => {
+      const cur = prev[mod];
+      if (!info && !cur) return prev;
+      if (info && cur && cur.label === info.label && cur.dirty === info.dirty && cur.open === info.open && cur.minimized === info.minimized) return prev;
+      if (!info) {
+        const next = { ...prev };
+        delete next[mod];
+        return next;
+      }
+      return { ...prev, [mod]: info };
+    });
+  }, []);
+
+  const handleQuoteDraftStatus = useCallback((info) => handleDraftStatusChange('quotes', info), [handleDraftStatusChange]);
+  const handleBillDraftStatus = useCallback((info) => handleDraftStatusChange('billing', info), [handleDraftStatusChange]);
+  const handleBatteryDraftStatus = useCallback((info) => handleDraftStatusChange('battery', info), [handleDraftStatusChange]);
 
   const activateModule = useCallback((mod) => {
     setVisitedModules(prev => (prev[mod] ? prev : { ...prev, [mod]: true }));
     setStationModule(mod);
   }, []);
+
+  const handleRestoreDraft = useCallback((mod) => {
+    activateModule(mod);
+    setDraftActionReqs(prev => ({ ...prev, [mod]: { type: 'restore', ts: Date.now() } }));
+  }, [activateModule]);
+
+  const handleCloseDraftChip = useCallback((mod) => {
+    activateModule(mod);
+    setDraftActionReqs(prev => ({ ...prev, [mod]: { type: 'close', ts: Date.now() } }));
+  }, [activateModule]);
+
+  const handleMinimizeToSpares = useCallback(() => {
+    activateModule('spares');
+    setActiveTab('catalog');
+  }, [activateModule]);
 
   const handleQuickAccess = useCallback((mod) => {
     if (mod === 'spares') {
@@ -76,11 +111,21 @@ export default function App() {
     if (mod === 'battery') {
       setBatterySubView('register');
     }
+    // If that module already has an open/minimized draft, restore it directly!
+    if ((mod === 'billing' || mod === 'quotes' || mod === 'battery') && minimizedDrafts[mod]?.open) {
+      handleRestoreDraft(mod);
+      return;
+    }
     if (mod === 'billing' || mod === 'quotes' || mod === 'battery' || mod === 'workshop') {
       setQuickCreateNonces(prev => ({ ...prev, [mod]: Date.now() }));
     }
     activateModule(mod);
-  }, [activateModule]);
+  }, [activateModule, minimizedDrafts, handleRestoreDraft]);
+
+  const handleQuickAccessRef = useRef(handleQuickAccess);
+  useEffect(() => {
+    handleQuickAccessRef.current = handleQuickAccess;
+  }, [handleQuickAccess]);
 
   const handleChangeSalesIncludeTypes = useCallback((nextTypes) => {
     setSalesIncludeTypes(nextTypes);
@@ -150,11 +195,11 @@ export default function App() {
         setSidebarCollapsed(c => !c);
         return;
       }
-      if (e.key === 'F1') { e.preventDefault(); handleQuickAccess('billing'); return; }
-      if (e.key === 'F4') { e.preventDefault(); handleQuickAccess('spares'); return; }
-      if (e.key === 'F6') { e.preventDefault(); handleQuickAccess('quotes'); return; }
-      if (e.key === 'F7') { e.preventDefault(); handleQuickAccess('battery'); return; }
-      if (e.key === 'F8') { e.preventDefault(); handleQuickAccess('workshop'); return; }
+      if (e.key === 'F1') { e.preventDefault(); handleQuickAccessRef.current('billing'); return; }
+      if (e.key === 'F4') { e.preventDefault(); handleQuickAccessRef.current('spares'); return; }
+      if (e.key === 'F6') { e.preventDefault(); handleQuickAccessRef.current('quotes'); return; }
+      if (e.key === 'F7') { e.preventDefault(); handleQuickAccessRef.current('battery'); return; }
+      if (e.key === 'F8') { e.preventDefault(); handleQuickAccessRef.current('workshop'); return; }
       if ((e.key === '/' || (e.ctrlKey && e.key.toLowerCase() === 'k')) && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement?.tagName)) {
         e.preventDefault();
         handleFocusSearch();
@@ -1090,6 +1135,9 @@ export default function App() {
                     onRefreshData={loadData}
                     branchDetails={branchDetails}
                     quickCreateNonce={quickCreateNonces.quotes}
+                    onDraftStatusChange={handleQuoteDraftStatus}
+                    draftActionReq={draftActionReqs.quotes}
+                    onMinimizeNavigate={handleMinimizeToSpares}
                   />
                 </div>
               )}
@@ -1109,6 +1157,9 @@ export default function App() {
                     incomingPhotoBill={incomingPhotoBill}
                     onClearIncomingPhotoBill={handleClearIncomingPhotoBill}
                     quickCreateNonce={quickCreateNonces.billing}
+                    onDraftStatusChange={handleBillDraftStatus}
+                    draftActionReq={draftActionReqs.billing}
+                    onMinimizeNavigate={handleMinimizeToSpares}
                   />
                 </div>
               )}
@@ -1127,6 +1178,9 @@ export default function App() {
                     incomingPhotoChalan={incomingPhotoChalan}
                     onClearIncomingPhotoChalan={handleClearIncomingPhotoChalan}
                     quickCreateNonce={quickCreateNonces.battery}
+                    onDraftStatusChange={handleBatteryDraftStatus}
+                    draftActionReq={draftActionReqs.battery}
+                    onMinimizeNavigate={handleMinimizeToSpares}
                   />
                 </div>
               )}
@@ -1338,6 +1392,56 @@ export default function App() {
         />
       )}
       </div>
+
+      {/* Minimized / Dirty Background Draft Chips (sits cleanly beside the bottom F-key dock — zero overlap with Totals bar!) */}
+      {(() => {
+        const activeChips = Object.entries(minimizedDrafts).filter(
+          ([mod, info]) => info && info.open && (info.minimized || (stationModule !== mod && info.dirty))
+        );
+        if (activeChips.length === 0) return null;
+        const meta = {
+          billing: { dot: 'bg-emerald-400', ring: 'border-emerald-500/40', Icon: Receipt },
+          battery: { dot: 'bg-teal-400', ring: 'border-teal-500/40', Icon: BatteryCharging },
+          quotes: { dot: 'bg-blue-400', ring: 'border-blue-500/40', Icon: FileText }
+        };
+        return (
+          <div
+            aria-label="Minimized drafts"
+            className="fixed right-3 bottom-2.5 z-[56] flex items-center gap-1.5 max-w-[38vw] overflow-x-auto print:hidden"
+          >
+            {activeChips.map(([mod, info]) => {
+              const m = meta[mod] || meta.billing;
+              const Icon = m.Icon;
+              return (
+                <div
+                  key={mod}
+                  className={`inline-flex items-center bg-zinc-900/95 text-white border ${m.ring} rounded-xl shadow-lg overflow-hidden text-[11px] shrink-0`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleRestoreDraft(mod)}
+                    className="px-2.5 py-1.5 flex items-center gap-1.5 hover:bg-white/10 cursor-pointer transition-colors"
+                    title="Click to resume this saved-in-memory draft"
+                  >
+                    <span className={`w-2 h-2 rounded-full ${info.dirty ? 'bg-amber-400' : m.dot} shrink-0`} />
+                    <Icon className="w-3.5 h-3.5 text-zinc-200 shrink-0" />
+                    <span className="font-bold whitespace-nowrap max-w-[160px] truncate">{info.label}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCloseDraftChip(mod)}
+                    aria-label={`Close ${info.label}`}
+                    title="Close draft"
+                    className="px-1.5 py-1.5 border-l border-white/10 text-zinc-400 hover:text-white hover:bg-red-600/80 cursor-pointer transition-colors"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        );
+      })()}
 
       {/* Floating F-Key Shortcut Dock (visible above full-screen billing, below confirm popups) */}
       <nav aria-label="Quick module shortcuts" className="fixed left-1/2 bottom-2.5 -translate-x-1/2 z-[55] bg-zinc-900/95 border border-white/15 rounded-xl px-2.5 py-1.5 flex items-center gap-1.5 shadow-xl print:hidden">

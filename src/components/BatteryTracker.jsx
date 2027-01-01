@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
-  BatteryCharging, Plus, Search, ShieldCheck, User, Phone, X, Tag, RefreshCw,
+  BatteryCharging, Plus, Search, ShieldCheck, User, Phone, X, Minus, Tag, RefreshCw,
   FileCheck2, ShieldAlert, Printer, Edit3, FileSpreadsheet, ArrowUp, ArrowDown,
   Calculator, SlidersHorizontal, Trash2, MapPin, Check, ChevronDown, ChevronLeft, ChevronRight, Archive, FileText, Package, ArrowRightLeft, UploadCloud
 } from 'lucide-react';
@@ -17,6 +17,7 @@ import {
   convertChalanToBillApi
 } from '../api';
 import ConfirmModal from './ConfirmModal';
+import UnsavedChangesModal from './UnsavedChangesModal';
 import AddProductModal from './AddProductModal';
 import ExideClaimSheet from './ExideClaimSheet';
 import CustomSelectField from './CustomSelectField';
@@ -1186,7 +1187,10 @@ export default function BatteryTracker({
   onConvertedToBill,
   incomingPhotoChalan = null,
   onClearIncomingPhotoChalan,
-  quickCreateNonce = 0
+  quickCreateNonce = 0,
+  onDraftStatusChange,
+  draftActionReq = null,
+  onMinimizeNavigate
 }) {
   const [localSubView, setLocalSubView] = useState('register'); // 'register' | 'calculator' | 'claims'
   const subView = activeSubView || localSubView;
@@ -1202,6 +1206,10 @@ export default function BatteryTracker({
   const [showOtherItemsSection, setShowOtherItemsSection] = useState(false);
   const [showOtherTypePicker, setShowOtherTypePicker] = useState(false);
   const [otherTypePickIdx, setOtherTypePickIdx] = useState(0);
+  const [isChalanMinimized, setIsChalanMinimized] = useState(false);
+  const [showChalanUnsavedModal, setShowChalanUnsavedModal] = useState(false);
+  const chalanBaselineRef = useRef(null);
+  const lastChalanDraftReqRef = useRef(0);
   const chalanFormRef = useRef(null);
   const sideModelListRef = useRef(null);
   const [sales, setSales] = useState([]);
@@ -1454,6 +1462,7 @@ export default function BatteryTracker({
 
   useEffect(() => {
     if (showNewModal) {
+      setIsChalanMinimized(false);
       const t = setTimeout(() => {
         const custEl = chalanFormRef.current?.querySelector('[data-bat-customer="1"]');
         if (custEl) {
@@ -1465,9 +1474,89 @@ export default function BatteryTracker({
           chalanNumberInputRef.current.focus();
         }
       }, 60);
-      return () => clearTimeout(t);
+      const snapTimer = setTimeout(() => {
+        chalanBaselineRef.current = JSON.stringify({
+          billNumber: formState.billNumber,
+          chalanNumber: formState.chalanNumber,
+          saleDate: formState.saleDate,
+          customerName: formState.customerName,
+          customerPhone: formState.customerPhone,
+          customerAddress: formState.customerAddress,
+          batteryFitment: formState.batteryFitment,
+          vehicleType: formState.vehicleType,
+          vehicleModel: formState.vehicleModel,
+          vehicleNumber: formState.vehicleNumber,
+          batteries: formState.batteries,
+          otherItems: formState.otherItems
+        });
+      }, 45);
+      return () => { clearTimeout(t); clearTimeout(snapTimer); };
     }
+    chalanBaselineRef.current = null;
+    setIsChalanMinimized(false);
+    setShowChalanUnsavedModal(false);
   }, [showNewModal]);
+
+  const currentChalanSnapshot = showNewModal ? JSON.stringify({
+    billNumber: formState.billNumber,
+    chalanNumber: formState.chalanNumber,
+    saleDate: formState.saleDate,
+    customerName: formState.customerName,
+    customerPhone: formState.customerPhone,
+    customerAddress: formState.customerAddress,
+    batteryFitment: formState.batteryFitment,
+    vehicleType: formState.vehicleType,
+    vehicleModel: formState.vehicleModel,
+    vehicleNumber: formState.vehicleNumber,
+    batteries: formState.batteries,
+    otherItems: formState.otherItems
+  }) : null;
+
+  const isChalanDirty = Boolean(
+    showNewModal &&
+    chalanBaselineRef.current !== null &&
+    currentChalanSnapshot !== chalanBaselineRef.current
+  );
+
+  const requestCloseChalan = () => {
+    if (isChalanDirty) {
+      setShowChalanUnsavedModal(true);
+    } else {
+      setShowNewModal(false);
+    }
+  };
+
+  const handleMinimizeChalan = () => {
+    setIsChalanMinimized(true);
+    if (onMinimizeNavigate) onMinimizeNavigate();
+  };
+
+  useEffect(() => {
+    if (!onDraftStatusChange) return;
+    if (!showNewModal) {
+      onDraftStatusChange(null);
+      return;
+    }
+    const batCount = (formState.batteries || []).length;
+    const who = String(formState.customerName || '').trim() || 'Walk-in';
+    onDraftStatusChange({
+      open: true,
+      minimized: isChalanMinimized,
+      dirty: isChalanDirty,
+      label: `Chalan • ${who} (${batCount})`
+    });
+  }, [showNewModal, isChalanMinimized, isChalanDirty, formState.customerName, formState.batteries, onDraftStatusChange]);
+
+  useEffect(() => {
+    if (!draftActionReq || !draftActionReq.ts || draftActionReq.ts === lastChalanDraftReqRef.current) return;
+    lastChalanDraftReqRef.current = draftActionReq.ts;
+    if (draftActionReq.type === 'restore' && showNewModal) {
+      setIsChalanMinimized(false);
+    } else if (draftActionReq.type === 'close' && showNewModal) {
+      setIsChalanMinimized(false);
+      setTimeout(() => requestCloseChalan(), 20);
+    }
+  }, [draftActionReq]);
 
   useEffect(() => {
     if (Array.isArray(settings?.batteryChalanColumns) && settings.batteryChalanColumns.length > 0) {
@@ -4015,13 +4104,13 @@ export default function BatteryTracker({
 
         return (
           <div
-            data-ssm-modal="1"
+            data-ssm-modal={isChalanMinimized ? undefined : '1'}
             role="dialog"
             aria-modal="true"
             aria-label="New Battery Chalan"
-            className="fixed inset-0 z-50 bg-zinc-100 flex flex-col w-screen h-dvh pb-14 overflow-hidden print:hidden"
+            className={isChalanMinimized ? 'hidden' : 'fixed inset-0 z-50 bg-zinc-100 flex flex-col w-screen h-dvh pb-14 overflow-hidden print:hidden'}
             ref={(el) => {
-              if (el) el.__ssmEscapeClose = () => setShowNewModal(false);
+              if (el) el.__ssmEscapeClose = () => requestCloseChalan();
             }}
           >
             {/* Wrap ENTIRE modal (header inputs + left form + right browser) so Enter/Backspace flow from Chalan # -> Save */}
@@ -4083,7 +4172,17 @@ export default function BatteryTracker({
                   </label>
                   <button
                     type="button"
-                    onClick={() => setShowNewModal(false)}
+                    onClick={handleMinimizeChalan}
+                    aria-label="Minimize battery chalan to check prices"
+                    title="Minimize draft & open Price Book (F4)"
+                    className="px-2 py-1 rounded-lg text-zinc-300 hover:text-white hover:bg-zinc-800 cursor-pointer inline-flex items-center gap-1 text-[11px] font-bold"
+                  >
+                    <Minus className="w-4 h-4" />
+                    <span className="hidden sm:inline">Minimize</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={requestCloseChalan}
                     aria-label="Close new battery chalan"
                     className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
                   >
@@ -4673,7 +4772,7 @@ export default function BatteryTracker({
 
                       <button
                         type="button"
-                        onClick={() => setShowNewModal(false)}
+                        onClick={requestCloseChalan}
                         className="px-3.5 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 rounded-xl text-zinc-700 font-bold cursor-pointer"
                       >
                         Cancel
@@ -5744,6 +5843,23 @@ export default function BatteryTracker({
           loadSales();
           if (onRefreshData) onRefreshData();
         }}
+      />
+
+      <UnsavedChangesModal
+        isOpen={showChalanUnsavedModal}
+        title="Unsaved Battery Chalan"
+        message={`Save your battery chalan for ${String(formState.customerName || '').trim() || 'Walk-in'} before closing?`}
+        onSave={() => {
+          setShowChalanUnsavedModal(false);
+          if (chalanFormRef.current && typeof chalanFormRef.current.requestSubmit === 'function') {
+            chalanFormRef.current.requestSubmit();
+          }
+        }}
+        onDiscard={() => {
+          setShowChalanUnsavedModal(false);
+          setShowNewModal(false);
+        }}
+        onKeepEditing={() => setShowChalanUnsavedModal(false)}
       />
 
     </div>

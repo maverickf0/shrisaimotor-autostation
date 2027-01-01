@@ -4,6 +4,7 @@ import {
   Package, Percent, DollarSign, PercentCircle, GitFork, Share2, MapPin
 } from 'lucide-react';
 import ConfirmModal from './ConfirmModal';
+import UnsavedChangesModal from './UnsavedChangesModal';
 import LocationField from './LocationField';
 import PricingRulePicker from './PricingRulePicker';
 import { backdropCloseProps, retreatFormFocus } from '../utils/modalHelper';
@@ -87,6 +88,7 @@ export default function ItemPriceModal({
   const [activeTab, setActiveTab] = useState('pricing');
   const [isSaving, setIsSaving] = useState(false);
   const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [showUnsavedModal, setShowUnsavedModal] = useState(false);
 
   const resolvedBrand = brandSelect === 'CUSTOM' ? (customBrand.trim() || 'Custom') : brandSelect;
 
@@ -168,8 +170,34 @@ export default function ItemPriceModal({
     }
   };
 
+  const isItemDirty =
+    partCodeInput.trim().toUpperCase() !== String(safeItem.partCode || '').trim().toUpperCase() ||
+    oldSkusInput.trim() !== (Array.isArray(safeItem.previousPartCodes) ? safeItem.previousPartCodes.join(', ') : '').trim() ||
+    mode !== (currentOverride ? normalizePricingMode(currentOverride.mode) : 'GLOBAL') ||
+    Number(value) !== Number(currentOverride ? currentOverride.value : (globalSettings?.defaultProfitPercent ?? 15)) ||
+    gst !== (safeItem.gst || '18%') ||
+    description !== (safeItem.description || '') ||
+    Number(ndp) !== Number(safeItem.ndp ?? 0) ||
+    Number(mrp) !== Number(safeItem.mrp ?? 0) ||
+    Boolean(ndpIncludesGst) !== Boolean(safeItem.ndpIncludesGst) ||
+    hsn !== (safeItem.hsn || '84329090') ||
+    warranty !== (safeItem.warranty || '') ||
+    location !== (safeItem.location || '') ||
+    resolvedBrand !== initialBrand ||
+    categoryOverride !== (safeItem.category || '') ||
+    Boolean(customCategoryInput.trim()) ||
+    JSON.stringify(customFields) !== JSON.stringify(safeItem.customFields || {});
+
+  const requestClose = () => {
+    if (isItemDirty) {
+      setShowUnsavedModal(true);
+    } else {
+      onClose();
+    }
+  };
+
   return (
-    <div {...backdropCloseProps(onClose)} className="fixed inset-0 z-50 flex flex-col w-screen h-dvh pb-14 bg-zinc-100 overflow-hidden animate-pop">
+    <div {...backdropCloseProps(requestClose)} className="fixed inset-0 z-50 flex flex-col w-screen h-dvh pb-14 bg-zinc-100 overflow-hidden animate-pop">
       <div className="flex-1 min-h-0 flex flex-col w-full bg-white overflow-hidden">
         
         {/* Header */}
@@ -201,7 +229,7 @@ export default function ItemPriceModal({
             </h2>
           </div>
           <button 
-            onClick={onClose}
+            onClick={requestClose}
             className="text-zinc-400 hover:text-white p-2 rounded-xl hover:bg-zinc-800 transition cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
@@ -679,7 +707,7 @@ export default function ItemPriceModal({
                 <div className="flex items-center gap-2.5">
                   <button
                     type="button"
-                    onClick={onClose}
+                    onClick={requestClose}
                     className="px-4 py-2 border border-slate-300 rounded-xl font-semibold text-slate-700 hover:bg-slate-100 transition text-xs cursor-pointer"
                   >
                     Cancel
@@ -762,6 +790,22 @@ export default function ItemPriceModal({
           )}
         </div>
       </ConfirmModal>
+
+      <UnsavedChangesModal
+        isOpen={showUnsavedModal}
+        title="Unsaved Product Changes"
+        message={`Save your edits to ${partCodeInput.trim().toUpperCase() || item.partCode} before closing?`}
+        saving={isSaving}
+        onSave={() => {
+          setShowUnsavedModal(false);
+          executeSave();
+        }}
+        onDiscard={() => {
+          setShowUnsavedModal(false);
+          onClose();
+        }}
+        onKeepEditing={() => setShowUnsavedModal(false)}
+      />
     </div>
   );
 }

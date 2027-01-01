@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   FileText, Printer, Copy, Check, Trash2, Plus, Search, User, Phone,
-  X, Edit3, Save, ListFilter, ChevronDown, MapPin, Calendar,
+  X, Minus, Edit3, Save, ListFilter, ChevronDown, MapPin, Calendar,
   History, RefreshCw, ArrowLeft
 } from 'lucide-react';
 import {
@@ -11,6 +11,7 @@ import {
 } from '../api';
 import ConfirmModal from './ConfirmModal';
 import TablePaginationBar from './TablePaginationBar';
+import UnsavedChangesModal from './UnsavedChangesModal';
 import { DEFAULT_TAX_SLABS } from '../utils/pricing';
 import { previewOrPrint, exportAsPdf } from '../utils/printHelper';
 import { backdropCloseProps, advanceFormFocus, retreatFormFocus } from '../utils/modalHelper';
@@ -44,7 +45,10 @@ export default function QuoteSlip({
   allProducts,
   settings = {},
   branchDetails = {},
-  quickCreateNonce = 0
+  quickCreateNonce = 0,
+  onDraftStatusChange,
+  draftActionReq = null,
+  onMinimizeNavigate
 }) {
   const [quoteView, setQuoteView] = useState('history'); // Opens Saved Quotations List first -> Create Quotation
   const quickCreateHandledRef = useRef(0);
@@ -63,6 +67,10 @@ export default function QuoteSlip({
   const [savingQuote, setSavingQuote] = useState(false);
   const [quoteSaveMsg, setQuoteSaveMsg] = useState('');
   const [quoteToDelete, setQuoteToDelete] = useState(null);
+  const [isQuoteMinimized, setIsQuoteMinimized] = useState(false);
+  const [showQuoteUnsavedModal, setShowQuoteUnsavedModal] = useState(false);
+  const quoteBaselineRef = useRef(null);
+  const lastQuoteDraftReqRef = useRef(0);
 
   const [quoteDate, setQuoteDate] = useState(getTodayDmy);
   const [customerName, setCustomerName] = useState('');
@@ -425,6 +433,81 @@ export default function QuoteSlip({
       previewOrPrint(`Quotation_${q.quoteNumber}_${q.customerName || 'Customer'}`);
     }
   };
+
+  const getQuoteSnapshot = () => JSON.stringify({
+    quoteDate: String(quoteDate || '').trim(),
+    customerName: String(customerName || '').trim(),
+    customerPhone: String(customerPhone || '').trim(),
+    customerAddress: String(customerAddress || '').trim(),
+    validityText: String(validityText || '').trim(),
+    items: (quoteItems || []).map(it => ({
+      p: String(it.partCode || '').trim(),
+      d: String(it.description || '').trim(),
+      q: Number(it.qty) || 0,
+      r: Number(it.finalPriceWithTax) || 0,
+      g: String(it.gst || '')
+    }))
+  });
+
+  const isQuoteDirty = Boolean(
+    quoteView === 'slip' &&
+    quoteBaselineRef.current !== null &&
+    getQuoteSnapshot() !== quoteBaselineRef.current
+  );
+
+  useEffect(() => {
+    if (quoteView === 'slip') {
+      setIsQuoteMinimized(false);
+      const t = setTimeout(() => {
+        quoteBaselineRef.current = getQuoteSnapshot();
+      }, 40);
+      return () => clearTimeout(t);
+    }
+    quoteBaselineRef.current = null;
+    setIsQuoteMinimized(false);
+    setShowQuoteUnsavedModal(false);
+  }, [quoteView, activeQuoteNumber]);
+
+  const requestCloseQuote = () => {
+    if (editingRow || itemToRemove || showClearConfirm) return;
+    if (isQuoteDirty) {
+      setShowQuoteUnsavedModal(true);
+    } else {
+      setQuoteView('history');
+      loadSavedQuotes();
+    }
+  };
+
+  const handleMinimizeQuote = () => {
+    setIsQuoteMinimized(true);
+    if (onMinimizeNavigate) onMinimizeNavigate();
+  };
+
+  useEffect(() => {
+    if (!onDraftStatusChange) return;
+    if (quoteView !== 'slip') {
+      onDraftStatusChange(null);
+      return;
+    }
+    const who = customerName.trim() || (activeQuoteNumber || 'Walk-in');
+    onDraftStatusChange({
+      open: true,
+      minimized: isQuoteMinimized,
+      dirty: isQuoteDirty,
+      label: `Quote • ${who}${quoteItems.length > 0 ? ` (${quoteItems.length})` : ''}`
+    });
+  }, [quoteView, isQuoteMinimized, isQuoteDirty, customerName, activeQuoteNumber, quoteItems.length, onDraftStatusChange]);
+
+  useEffect(() => {
+    if (!draftActionReq || !draftActionReq.ts || draftActionReq.ts === lastQuoteDraftReqRef.current) return;
+    lastQuoteDraftReqRef.current = draftActionReq.ts;
+    if (draftActionReq.type === 'restore' && quoteView === 'slip') {
+      setIsQuoteMinimized(false);
+    } else if (draftActionReq.type === 'close' && quoteView === 'slip') {
+      setIsQuoteMinimized(false);
+      setTimeout(() => requestCloseQuote(), 20);
+    }
+  }, [draftActionReq]);
 
   const handleStartNewQuote = () => {
     setActiveQuoteNumber(null);
@@ -852,18 +935,14 @@ export default function QuoteSlip({
         <>
         {/* Full-Screen Tally-Style Quotation Workspace (matches New Bill & New Battery Chalan) */}
         <div
-          data-ssm-modal="1"
+          data-ssm-modal={isQuoteMinimized ? undefined : '1'}
           role="dialog"
           aria-modal="true"
           aria-label="Quotation Editor"
           ref={(el) => {
-            if (el) el.__ssmEscapeClose = () => {
-              if (editingRow || itemToRemove || showClearConfirm) return;
-              setQuoteView('history');
-              loadSavedQuotes();
-            };
+            if (el) el.__ssmEscapeClose = () => requestCloseQuote();
           }}
-          className="fixed inset-0 z-50 bg-zinc-100 flex flex-col w-screen h-dvh pb-14 overflow-hidden print:hidden"
+          className={isQuoteMinimized ? 'hidden' : 'fixed inset-0 z-50 bg-zinc-100 flex flex-col w-screen h-dvh pb-14 overflow-hidden print:hidden'}
         >
           <div
             ref={quoteFormRef}
@@ -952,7 +1031,17 @@ export default function QuoteSlip({
                 </button>
                 <button
                   type="button"
-                  onClick={() => { setQuoteView('history'); loadSavedQuotes(); }}
+                  onClick={handleMinimizeQuote}
+                  aria-label="Minimize quotation to check prices"
+                  title="Minimize draft & open Price Book (F4)"
+                  className="px-2 py-1 rounded-lg text-zinc-300 hover:text-white hover:bg-zinc-800 cursor-pointer inline-flex items-center gap-1 text-[11px] font-bold"
+                >
+                  <Minus className="w-4 h-4" />
+                  <span className="hidden sm:inline">Minimize</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={requestCloseQuote}
                   aria-label="Close quotation editor"
                   className="p-1.5 rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 cursor-pointer"
                 >
@@ -1111,7 +1200,7 @@ export default function QuoteSlip({
                   <div className="flex items-center gap-2 ml-auto">
                     <button
                       type="button"
-                      onClick={() => { setQuoteView('history'); loadSavedQuotes(); }}
+                      onClick={requestCloseQuote}
                       className="px-4 py-2 border border-zinc-300 bg-white hover:bg-zinc-100 rounded-xl text-zinc-700 font-bold cursor-pointer"
                     >
                       Back
@@ -1851,6 +1940,28 @@ export default function QuoteSlip({
         type="danger"
         onConfirm={executeDeleteSavedQuotation}
         onCancel={() => setQuoteToDelete(null)}
+      />
+
+      <UnsavedChangesModal
+        isOpen={showQuoteUnsavedModal}
+        title="Unsaved Quotation Changes"
+        message={
+          quoteItems.length > 0
+            ? `Save your quotation for ${customerName.trim() || 'Walk-in'} before closing?`
+            : 'You entered customer details without saving. Discard this draft or keep editing?'
+        }
+        saving={savingQuote}
+        onSave={quoteItems.length > 0 ? async () => {
+          setShowQuoteUnsavedModal(false);
+          await handleSaveCurrentQuotation();
+          setQuoteView('history');
+        } : undefined}
+        onDiscard={() => {
+          setShowQuoteUnsavedModal(false);
+          setQuoteView('history');
+          loadSavedQuotes();
+        }}
+        onKeepEditing={() => setShowQuoteUnsavedModal(false)}
       />
 
     </div>

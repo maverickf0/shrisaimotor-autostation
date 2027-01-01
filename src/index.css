@@ -57,12 +57,28 @@
 
 /* Slightly darker fill on active/focused light form fields (beats Tailwind bg-white / focus:bg-white) */
 @media screen {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.text-white),
+  textarea:not(.text-white),
+  select:not(.text-white) {
+    color-scheme: light;
+    caret-color: #0F172A;
+  }
+  /* Crisp dark I-beam cursor with thin white halo (prevents Electron/Windows white XOR I-beam on light inputs) */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="button"]):not([type="submit"]):not([type="file"]):not(.text-white),
+  textarea:not(.text-white) {
+    cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='22' viewBox='0 0 16 22'%3E%3Cpath d='M4 2h8M4 20h8M8 2v18' stroke='%23ffffff' stroke-width='3.5' stroke-linecap='round'/%3E%3Cpath d='M4 2h8M4 20h8M8 2v18' stroke='%230f172a' stroke-width='1.8' stroke-linecap='round'/%3E%3C/svg%3E") 8 11, text;
+  }
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not(.text-white):not(.bg-transparent):focus,
   select:not(.text-white):not(.bg-transparent):focus,
   textarea:not(.text-white):not(.bg-transparent):focus,
   [data-ssm-select-trigger="1"]:focus {
     background-color: #E7EEF7;
     border-color: #1D4ED8;
+    caret-color: #0F172A;
+  }
+  input.text-white,
+  textarea.text-white {
+    caret-color: #FFFFFF;
   }
 }
 
